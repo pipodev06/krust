@@ -34,6 +34,8 @@ pub fn bytes_de_eventos(eventos: &[Event]) -> Vec<u8> {
                     Key::End => b"\x1b[F",
                     Key::Insert => b"\x1b[2~",
                     Key::Delete => b"\x1b[3~",
+                    // Mayús+RePág y Mayús+AvPág mueven el historial, no van al shell.
+                    Key::PageUp | Key::PageDown if modifiers.shift => continue,
                     Key::PageUp => b"\x1b[5~",
                     Key::PageDown => b"\x1b[6~",
                     _ => continue,
@@ -44,4 +46,26 @@ pub fn bytes_de_eventos(eventos: &[Event]) -> Vec<u8> {
         }
     }
     bytes
+}
+
+/// Páginas que el usuario pidió mover el historial con Mayús+RePág (+1) o Mayús+AvPág (-1).
+pub fn paginas_de_historial(eventos: &[Event]) -> isize {
+    eventos
+        .iter()
+        .map(|evento| match evento {
+            Event::Key {
+                key: Key::PageUp,
+                pressed: true,
+                modifiers,
+                ..
+            } if modifiers.shift => 1,
+            Event::Key {
+                key: Key::PageDown,
+                pressed: true,
+                modifiers,
+                ..
+            } if modifiers.shift => -1,
+            _ => 0,
+        })
+        .sum()
 }

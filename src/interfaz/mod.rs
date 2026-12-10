@@ -21,6 +21,7 @@ pub struct AplicacionColmena {
     sesion: Option<SesionPty>,
     /// Mensaje que se muestra en la barra de estado (error o fin del shell).
     aviso: Option<String>,
+    vista: vista_terminal::EstadoVista,
 }
 
 impl AplicacionColmena {
@@ -43,6 +44,7 @@ impl AplicacionColmena {
             emulador: Emulador::nuevo(),
             sesion,
             aviso,
+            vista: Default::default(),
         }
     }
 
@@ -70,9 +72,20 @@ impl AplicacionColmena {
     }
 
     fn enviar_entrada(&mut self, ctx: &egui::Context) {
-        let bytes = ctx.input(|i| entrada::bytes_de_eventos(&i.events));
-        if let (false, Some(sesion)) = (bytes.is_empty(), &mut self.sesion) {
-            sesion.escribir(&bytes);
+        let (bytes, paginas) = ctx.input(|i| {
+            (
+                entrada::bytes_de_eventos(&i.events),
+                entrada::paginas_de_historial(&i.events),
+            )
+        });
+        let pagina = self.grilla.filas.saturating_sub(1).max(1) as isize;
+        self.grilla.desplazar_vista(paginas * pagina);
+        if !bytes.is_empty() {
+            // Al escribir, la vista vuelve a la pantalla en vivo.
+            self.grilla.ir_al_final();
+            if let Some(sesion) = &mut self.sesion {
+                sesion.escribir(&bytes);
+            }
         }
     }
 }
@@ -116,7 +129,13 @@ impl eframe::App for AplicacionColmena {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
-                let medidas = vista_terminal::dibujar(ui, &self.grilla, paleta, TAMANO_FUENTE);
+                let medidas = vista_terminal::dibujar(
+                    ui,
+                    &mut self.grilla,
+                    paleta,
+                    TAMANO_FUENTE,
+                    &mut self.vista,
+                );
                 let (columnas, filas) = (medidas.columnas, medidas.filas);
                 let cambio = columnas > 0
                     && filas > 0

@@ -68,9 +68,10 @@ fn colores_de(estilo: Estilo, paleta: &Paleta) -> (Color32, Option<Color32>) {
 /// columnas y filas caben.
 pub fn dibujar(
     ui: &mut egui::Ui,
-    grilla: &Grilla,
+    grilla: &mut Grilla,
     paleta: &Paleta,
     tamano_fuente: f32,
+    estado: &mut EstadoVista,
 ) -> Dimensiones {
     let fuente = FontId::monospace(tamano_fuente);
     let ancho_celda = ui
@@ -81,6 +82,13 @@ pub fn dibujar(
     let alto_celda = (tamano_fuente * INTERLINEADO).round();
 
     let (area, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+    if ui.rect_contains_pointer(area) {
+        // Las fracciones de línea se acumulan para que el scroll lento del trackpad funcione.
+        estado.resto_rueda += ui.input(|i| i.smooth_scroll_delta.y) / alto_celda;
+        let lineas = estado.resto_rueda.trunc();
+        estado.resto_rueda -= lineas;
+        grilla.desplazar_vista(lineas as isize);
+    }
     let pintor = ui.painter_at(area);
     pintor.rect_filled(area, 0.0, paleta.fondo);
 
@@ -99,11 +107,11 @@ pub fn dibujar(
         // Se agrupan celdas contiguas con el mismo estilo para dibujar menos textos.
         let mut columna = 0;
         while columna < columnas {
-            let estilo = grilla.celda(columna, fila).estilo;
+            let estilo = grilla.celda_visible(columna, fila).estilo;
             let inicio = columna;
             let mut tramo = String::new();
-            while columna < columnas && grilla.celda(columna, fila).estilo == estilo {
-                tramo.push(grilla.celda(columna, fila).caracter);
+            while columna < columnas && grilla.celda_visible(columna, fila).estilo == estilo {
+                tramo.push(grilla.celda_visible(columna, fila).caracter);
                 columna += 1;
             }
 
@@ -149,7 +157,11 @@ pub fn dibujar(
     }
 
     let (col_cursor, fila_cursor) = grilla.cursor;
-    if grilla.cursor_visible && col_cursor < columnas && fila_cursor < filas {
+    if grilla.cursor_visible
+        && grilla.desplazamiento() == 0
+        && col_cursor < columnas
+        && fila_cursor < filas
+    {
         let esquina = Pos2::new(
             origen.x + col_cursor as f32 * ancho_celda,
             origen.y + fila_cursor as f32 * alto_celda,
@@ -171,5 +183,28 @@ pub fn dibujar(
         }
     }
 
+    dibujar_barra(&pintor, area, grilla, paleta);
     dimensiones
+}
+
+/// Indicador de posición dentro del historial, visible solo si hay historial.
+fn dibujar_barra(pintor: &egui::Painter, area: Rect, grilla: &Grilla, paleta: &Paleta) {
+    let historial = grilla.lineas_historial();
+    if historial == 0 {
+        return;
+    }
+    let total = (historial + grilla.filas) as f32;
+    let alto_pista = area.height() - MARGEN;
+    let alto_barra = (alto_pista * grilla.filas as f32 / total).max(24.0);
+    // 0 = arriba del todo; el desplazamiento 0 (pantalla en vivo) es abajo del todo.
+    let avance = 1.0 - grilla.desplazamiento() as f32 / historial as f32;
+    let y = area.min.y + MARGEN / 2.0 + (alto_pista - alto_barra) * avance;
+    let barra = Rect::from_min_size(Pos2::new(area.max.x - 10.0, y), Vec2::new(6.0, alto_barra));
+    pintor.rect_filled(barra, 3.0, paleta.borde);
+}
+
+/// Estado del dibujo que persiste entre cuadros.
+#[derive(Default)]
+pub struct EstadoVista {
+    resto_rueda: f32,
 }

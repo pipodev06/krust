@@ -1,5 +1,7 @@
 //! Grilla de celdas: lo que la terminal muestra en pantalla.
 
+use std::collections::VecDeque;
+
 /// Color de una celda; se resuelve contra la paleta del tema al dibujar.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum Color {
@@ -61,10 +63,22 @@ pub struct Grilla {
     /// Estilo con el que se escribe el texto nuevo (el «lápiz» de SGR).
     pub estilo_actual: Estilo,
     cursor_guardado: (usize, usize),
+    /// Líneas que salieron por arriba de la pantalla, de la más antigua a la más reciente.
+    historial: VecDeque<Vec<Celda>>,
+    limite_historial: usize,
+    /// Cuántas líneas hacia atrás está mirando el usuario (0 = pantalla en vivo).
+    desplazamiento: usize,
 }
+
+/// Líneas de historial que se conservan por defecto.
+pub const LIMITE_HISTORIAL: usize = 10_000;
 
 impl Grilla {
     pub fn nueva(columnas: usize, filas: usize) -> Self {
+        Self::con_limite(columnas, filas, LIMITE_HISTORIAL)
+    }
+
+    pub fn con_limite(columnas: usize, filas: usize, limite_historial: usize) -> Self {
         Self {
             columnas,
             filas,
@@ -73,29 +87,105 @@ impl Grilla {
             cursor_visible: true,
             estilo_actual: Estilo::default(),
             cursor_guardado: (0, 0),
+            historial: VecDeque::new(),
+            limite_historial,
+            desplazamiento: 0,
         }
     }
 
+    /// Celda de la pantalla en vivo (ignora el desplazamiento).
     pub fn celda(&self, columna: usize, fila: usize) -> Celda {
         self.celdas[fila * self.columnas + columna]
     }
 
-    /// Cambia el tamaño conservando lo que cabe desde la esquina superior izquierda.
+    /// Celda tal como se ve ahora, teniendo en cuenta lo que el usuario retrocedió.
+    pub fn celda_visible(&self, columna: usize, fila: usize) -> Celda {
+        let global = self.historial.len() - self.desplazamiento + fila;
+        if global < self.historial.len() {
+            self.historial[global]
+                .get(columna)
+                .copied()
+                .unwrap_or(Celda::VACIA)
+        } else {
+            self.celda(columna, global - self.historial.len())
+        }
+    }
+
+    pub fn lineas_historial(&self) -> usize {
+        self.historial.len()
+    }
+
+    pub fn desplazamiento(&self) -> usize {
+        self.desplazamiento
+    }
+
+    /// Mueve la vista: positivo hacia el pasado, negativo hacia lo reciente.
+    pub fn desplazar_vista(&mut self, lineas: isize) {
+        let nuevo = self.desplazamiento as isize + lineas;
+        self.desplazamiento = nuevo.clamp(0, self.historial.len() as isize) as usize;
+    }
+
+    pub fn ir_al_final(&mut self) {
+        self.desplazamiento = 0;
+    }
+
+    fn guardar_en_historial(&mut self, linea: Vec<Celda>) {
+        if self.limite_historial == 0 {
+            return;
+        }
+        self.historial.push_back(linea);
+        if self.historial.len() > self.limite_historial {
+            self.historial.pop_front();
+        }
+    }
+
+    /// Cambia el tamaño. Al achicar la altura, lo que sobra arriba pasa al historial;
+    /// al agrandarla, se recuperan líneas del historial. El ancho recorta o rellena
+    /// cada línea (no hay reflujo de líneas largas).
     pub fn redimensionar(&mut self, columnas: usize, filas: usize) {
-        let mut nueva = Self::nueva(columnas, filas);
-        for fila in 0..filas.min(self.filas) {
-            for columna in 0..columnas.min(self.columnas) {
-                nueva.celdas[fila * columnas + columna] = self.celda(columna, fila);
+        let mut lineas: Vec<Vec<Celda>> = self
+            .celdas
+            .chunks(self.columnas)
+            .map(<[Celda]>::to_vec)
+            .collect();
+        let mut fila_cursor = self.cursor.1;
+
+        if filas < lineas.len() {
+            let exceso = lineas.len() - filas;
+            // Primero se descartan filas vacías bajo el cursor; el resto sube al historial.
+            let debajo = lineas.len() - 1 - fila_cursor;
+            let quitar_abajo = exceso.min(debajo);
+            lineas.truncate(lineas.len() - quitar_abajo);
+            let quitar_arriba = exceso - quitar_abajo;
+            let salientes: Vec<Vec<Celda>> = lineas.drain(..quitar_arriba).collect();
+            for linea in salientes {
+                self.guardar_en_historial(linea);
+            }
+            fila_cursor -= quitar_arriba;
+        } else {
+            while lineas.len() < filas {
+                match self.historial.pop_back() {
+                    Some(linea) => {
+                        lineas.insert(0, linea);
+                        fila_cursor += 1;
+                    }
+                    None => lineas.push(Vec::new()),
+                }
             }
         }
-        nueva.cursor = (
+
+        for linea in &mut lineas {
+            linea.resize(columnas, Celda::VACIA);
+        }
+        self.celdas = lineas.concat();
+        self.columnas = columnas;
+        self.filas = filas;
+        self.cursor = (
             self.cursor.0.min(columnas.saturating_sub(1)),
-            self.cursor.1.min(filas.saturating_sub(1)),
+            fila_cursor.min(filas.saturating_sub(1)),
         );
-        nueva.cursor_visible = self.cursor_visible;
-        nueva.estilo_actual = self.estilo_actual;
-        nueva.cursor_guardado = nueva.limitar(self.cursor_guardado);
-        *self = nueva;
+        self.cursor_guardado = self.limitar(self.cursor_guardado);
+        self.desplazamiento = self.desplazamiento.min(self.historial.len());
     }
 
     fn limitar(&self, (columna, fila): (usize, usize)) -> (usize, usize) {
@@ -137,7 +227,14 @@ impl Grilla {
         }
     }
 
+    /// Sube todo una línea; la primera pasa al historial. Si el usuario estaba
+    /// mirando el pasado, su vista se queda en el mismo texto.
     pub fn desplazar_arriba(&mut self) {
+        let primera = self.celdas[..self.columnas].to_vec();
+        self.guardar_en_historial(primera);
+        if self.desplazamiento > 0 {
+            self.desplazamiento = (self.desplazamiento + 1).min(self.historial.len());
+        }
         self.celdas.copy_within(self.columnas.., 0);
         let inicio_ultima = (self.filas - 1) * self.columnas;
         self.celdas[inicio_ultima..].fill(Celda::VACIA);
@@ -241,5 +338,113 @@ impl Grilla {
         self.cursor = (0, 0);
         self.cursor_visible = true;
         self.estilo_actual = Estilo::default();
+    }
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+
+    fn escribir(grilla: &mut Grilla, texto: &str) {
+        for c in texto.chars() {
+            match c {
+                '\n' => {
+                    grilla.cursor.0 = 0;
+                    grilla.salto_linea();
+                }
+                c => grilla.poner_caracter(c),
+            }
+        }
+    }
+
+    fn texto_fila(grilla: &Grilla, fila: usize) -> String {
+        (0..grilla.columnas)
+            .map(|c| grilla.celda_visible(c, fila).caracter)
+            .collect::<String>()
+            .trim_end()
+            .to_owned()
+    }
+
+    #[test]
+    fn las_lineas_que_salen_van_al_historial() {
+        let mut g = Grilla::nueva(5, 2);
+        escribir(&mut g, "a\nb\nc\nd");
+        assert_eq!(g.lineas_historial(), 2);
+        assert_eq!(texto_fila(&g, 0), "c");
+        g.desplazar_vista(2);
+        assert_eq!(texto_fila(&g, 0), "a");
+        assert_eq!(texto_fila(&g, 1), "b");
+    }
+
+    #[test]
+    fn el_desplazamiento_se_limita_al_historial() {
+        let mut g = Grilla::nueva(5, 2);
+        escribir(&mut g, "a\nb\nc");
+        g.desplazar_vista(100);
+        assert_eq!(g.desplazamiento(), 1);
+        g.desplazar_vista(-100);
+        assert_eq!(g.desplazamiento(), 0);
+    }
+
+    #[test]
+    fn la_vista_retrocedida_no_se_mueve_cuando_llega_salida_nueva() {
+        let mut g = Grilla::nueva(5, 2);
+        escribir(&mut g, "a\nb\nc");
+        g.desplazar_vista(1);
+        assert_eq!(texto_fila(&g, 0), "a");
+        escribir(&mut g, "\nd\ne");
+        assert_eq!(texto_fila(&g, 0), "a");
+    }
+
+    #[test]
+    fn el_historial_respeta_su_limite() {
+        let mut g = Grilla::con_limite(5, 2, 3);
+        escribir(&mut g, "1\n2\n3\n4\n5\n6\n7");
+        assert_eq!(g.lineas_historial(), 3);
+        g.desplazar_vista(3);
+        assert_eq!(texto_fila(&g, 0), "3");
+    }
+
+    #[test]
+    fn al_achicar_la_altura_lo_de_arriba_pasa_al_historial() {
+        let mut g = Grilla::nueva(5, 4);
+        escribir(&mut g, "a\nb\nc\nd");
+        g.redimensionar(5, 2);
+        assert_eq!(texto_fila(&g, 0), "c");
+        assert_eq!(texto_fila(&g, 1), "d");
+        assert_eq!(g.cursor.1, 1);
+        assert_eq!(g.lineas_historial(), 2);
+    }
+
+    #[test]
+    fn al_achicar_se_descartan_primero_las_filas_vacias_bajo_el_cursor() {
+        let mut g = Grilla::nueva(5, 5);
+        escribir(&mut g, "a\nb");
+        g.redimensionar(5, 3);
+        assert_eq!(g.lineas_historial(), 0);
+        assert_eq!(texto_fila(&g, 0), "a");
+        assert_eq!(texto_fila(&g, 1), "b");
+    }
+
+    #[test]
+    fn al_agrandar_se_recuperan_lineas_del_historial() {
+        let mut g = Grilla::nueva(5, 2);
+        escribir(&mut g, "a\nb\nc\nd");
+        g.redimensionar(5, 4);
+        assert_eq!(g.lineas_historial(), 0);
+        assert_eq!(texto_fila(&g, 0), "a");
+        assert_eq!(texto_fila(&g, 3), "d");
+        assert_eq!(g.cursor.1, 3);
+    }
+
+    #[test]
+    fn al_cambiar_el_ancho_se_recorta_o_se_rellena() {
+        let mut g = Grilla::nueva(6, 2);
+        escribir(&mut g, "abcdef");
+        g.redimensionar(3, 2);
+        assert_eq!(texto_fila(&g, 0), "abc");
+        g.redimensionar(8, 2);
+        assert_eq!(texto_fila(&g, 0), "abc");
+        assert_eq!(g.columnas, 8);
     }
 }
