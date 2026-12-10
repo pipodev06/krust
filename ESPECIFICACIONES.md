@@ -118,4 +118,4 @@ Requisito descubierto: ConPTY consulta la posición del cursor (`ESC[6n`) y no c
 - [x] Nombre del proyecto: colmena.
 - [x] Licencia: MIT.
 - [ ] Fuente monoespaciada incluida por defecto.
-- [ ] Mecanismo de compartir la grilla entre hilos.
+- [x] Compartir la grilla entre hilos: no se comparte; el PTY envía bytes por un canal.
