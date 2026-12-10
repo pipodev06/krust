@@ -1,260 +1,577 @@
-//! Ventana de ajustes: edita la configuración y la aplica en vivo.
+//! Ajustes como pestaña: secciones a la izquierda y las opciones a la derecha. Editan una
+//! copia de la configuración; «Guardar» la escribe y la aplica en vivo.
+
+use std::path::PathBuf;
 
 use eframe::egui;
 
-use crate::configuracion::{AnchoPestanas, Configuracion, Tema};
+use super::atajos;
+use crate::configuracion::{AnchoPestanas, Configuracion, Perfil, Tema};
 use crate::terminal::grilla::FormaCursor;
 
-/// Lo que el usuario pidió en la ventana de ajustes.
+/// Lo que el usuario pidió en la pestaña de ajustes.
 pub enum Resultado {
     /// Pulsó «Guardar»: esta es la configuración nueva, ya escrita en el archivo.
     Guardada(Box<Configuracion>),
     /// Pulsó «Recargar»: hay que leer de nuevo el archivo.
     Recargar,
+    /// Pulsó «Descartar y cerrar».
+    Cerrar,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Seccion {
+    #[default]
+    Apariencia,
+    Terminal,
+    Perfiles,
+    Atajos,
+    Avanzado,
+}
+
+impl Seccion {
+    const TODAS: [(Seccion, &'static str); 5] = [
+        (Seccion::Apariencia, "Apariencia"),
+        (Seccion::Terminal, "Terminal"),
+        (Seccion::Perfiles, "Perfiles"),
+        (Seccion::Atajos, "Atajos"),
+        (Seccion::Avanzado, "Avanzado"),
+    ];
 }
 
 #[derive(Default)]
 pub struct Ajustes {
-    pub abierta: bool,
     borrador: Configuracion,
     mensaje: Option<String>,
+    seccion: Seccion,
+    /// Fuentes `.ttf`/`.otf` encontradas: (nombre, ruta).
+    fuentes: Vec<(String, String)>,
+}
+
+/// Carpetas donde se buscan fuentes propias, además de la ruta escrita a mano.
+fn carpetas_de_fuentes() -> Vec<PathBuf> {
+    let mut carpetas = Vec::new();
+    if let Some(ruta) = Configuracion::ruta().and_then(|r| r.parent().map(|p| p.join("fuentes"))) {
+        carpetas.push(ruta);
+    }
+    if let Ok(actual) = std::env::current_dir() {
+        carpetas.push(actual.join("recursos").join("fuentes"));
+    }
+    carpetas
+}
+
+fn buscar_fuentes() -> Vec<(String, String)> {
+    let mut encontradas: Vec<(String, String)> = Vec::new();
+    for carpeta in carpetas_de_fuentes() {
+        let Ok(entradas) = std::fs::read_dir(carpeta) else {
+            continue;
+        };
+        for entrada in entradas.flatten() {
+            let ruta = entrada.path();
+            let extension = ruta
+                .extension()
+                .map(|e| e.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            if matches!(extension.as_str(), "ttf" | "otf")
+                && let Some(nombre) = ruta.file_stem()
+            {
+                let ruta = ruta.to_string_lossy().into_owned();
+                if !encontradas.iter().any(|(_, r)| *r == ruta) {
+                    encontradas.push((nombre.to_string_lossy().into_owned(), ruta));
+                }
+            }
+        }
+    }
+    encontradas.sort();
+    encontradas
 }
 
 impl Ajustes {
-    /// Abre la ventana con una copia de la configuración vigente.
+    /// Empieza a editar una copia de la configuración vigente.
     pub fn abrir(&mut self, actual: &Configuracion) {
         self.borrador = actual.clone();
         self.mensaje = None;
-        self.abierta = true;
+        self.fuentes = buscar_fuentes();
     }
 
-    /// Dibuja la ventana. Devuelve la configuración nueva cuando el usuario pulsa «Guardar».
-    pub fn mostrar(
-        &mut self,
-        ctx: &egui::Context,
-        atajos: &[(&'static str, String)],
-    ) -> Option<Resultado> {
-        if !self.abierta {
-            return None;
-        }
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.abierta = false;
-            return None;
-        }
+    /// Dibuja la pestaña de ajustes dentro de `ui`.
+    pub fn mostrar(&mut self, ui: &mut egui::Ui) -> Option<Resultado> {
+        let mut resultado = None;
 
-        let mut guardar = false;
-        let mut recargar = false;
-        let mut cancelar = false;
-        let mut abierta = true;
-        egui::Window::new("Ajustes")
-            .open(&mut abierta)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .default_width(420.0)
-            .show(ctx, |ui| {
-                egui::Grid::new("ajustes")
-                    .num_columns(2)
-                    .spacing([16.0, 12.0])
-                    .show(ui, |ui| {
-                        ui.label("Esquema de colores");
-                        egui::ComboBox::from_id_salt("esquema")
-                            .selected_text(self.borrador.esquema.clone())
-                            .show_ui(ui, |ui| {
-                                for nombre in crate::interfaz::tema::nombres_de_esquemas() {
-                                    ui.selectable_value(
-                                        &mut self.borrador.esquema,
-                                        nombre.to_owned(),
-                                        nombre,
-                                    );
-                                }
-                            });
-                        ui.end_row();
-
-                        ui.label("Tema");
-                        ui.add_enabled_ui(self.borrador.esquema == "colmena", |ui| {
-                            ui.horizontal(|ui| {
-                                for (valor, nombre) in [
-                                    (Tema::Sistema, "Sistema"),
-                                    (Tema::Oscuro, "Oscuro"),
-                                    (Tema::Claro, "Claro"),
-                                ] {
-                                    ui.selectable_value(&mut self.borrador.tema, valor, nombre);
-                                }
-                            });
-                        });
-                        ui.end_row();
-
-                        ui.label("Tamaño de fuente");
-                        ui.add(
-                            egui::Slider::new(&mut self.borrador.tamano_fuente, 8.0..=48.0)
-                                .step_by(1.0),
-                        );
-                        ui.end_row();
-
-                        ui.label("Cursor");
-                        ui.horizontal(|ui| {
-                            for (valor, nombre) in [
-                                (FormaCursor::Bloque, "Bloque"),
-                                (FormaCursor::Barra, "Barra"),
-                                (FormaCursor::Subrayado, "Subrayado"),
-                            ] {
-                                ui.selectable_value(&mut self.borrador.cursor_forma, valor, nombre);
-                            }
-                            ui.checkbox(&mut self.borrador.cursor_parpadeo, "Parpadeo");
-                        });
-                        ui.end_row();
-
-                        ui.label("Margen");
-                        ui.add(
-                            egui::Slider::new(&mut self.borrador.margen, 0.0..=64.0).step_by(2.0),
-                        );
-                        ui.end_row();
-
-                        ui.label("Interlineado");
-                        ui.add(
-                            egui::Slider::new(&mut self.borrador.interlineado, 1.0..=2.5)
-                                .step_by(0.05),
-                        );
-                        ui.end_row();
-
-                        ui.label("Pestañas");
-                        ui.horizontal(|ui| {
-                            ui.selectable_value(
-                                &mut self.borrador.ancho_pestanas,
-                                AnchoPestanas::Dinamico,
-                                "Dinámico",
-                            );
-                            ui.selectable_value(
-                                &mut self.borrador.ancho_pestanas,
-                                AnchoPestanas::Fijo,
-                                "Fijo",
-                            );
-                            ui.add_enabled(
-                                self.borrador.ancho_pestanas == AnchoPestanas::Fijo,
-                                egui::Slider::new(&mut self.borrador.ancho_pestana, 80.0..=400.0)
-                                    .step_by(10.0)
-                                    .suffix(" px"),
-                            );
-                        });
-                        ui.end_row();
-
-                        ui.label("Editor de rutas");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.borrador.editor)
-                                .hint_text("code.cmd -g {archivo}:{linea}")
-                                .desired_width(240.0),
-                        );
-                        ui.end_row();
-
-                        ui.label("Archivo de fuente");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.borrador.fuente)
-                                .hint_text("Vacío: fuente incluida")
-                                .desired_width(240.0),
-                        );
-                        ui.end_row();
-
-                        ui.label("Perfil predeterminado");
-                        egui::ComboBox::from_id_salt("perfil")
-                            .selected_text(self.borrador.perfil_por_defecto().nombre)
-                            .show_ui(ui, |ui| {
-                                for perfil in self.borrador.perfiles_disponibles() {
-                                    ui.selectable_value(
-                                        &mut self.borrador.perfil_predeterminado,
-                                        perfil.nombre.clone(),
-                                        perfil.nombre,
-                                    );
-                                }
-                            });
-                        ui.end_row();
-
-                        ui.label("Shell");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.borrador.shell)
-                                .hint_text("Vacío: el del sistema")
-                                .desired_width(240.0),
-                        );
-                        ui.end_row();
-
-                        ui.label("Cierre");
-                        ui.checkbox(
-                            &mut self.borrador.confirmar_cierre,
-                            "Confirmar si hay algo en uso",
-                        );
-                        ui.end_row();
-
-                        ui.label("Integración con el shell");
-                        ui.checkbox(
-                            &mut self.borrador.integracion_shell,
-                            "Mostrar la carpeta actual en la pestaña",
-                        );
-                        ui.end_row();
-
-                        ui.label("Líneas de historial");
-                        ui.add(
-                            egui::DragValue::new(&mut self.borrador.lineas_historial)
-                                .range(0..=1_000_000)
-                                .speed(100),
-                        );
-                        ui.end_row();
-                    });
-
-                ui.add_space(4.0);
-                ui.collapsing("Atajos de teclado", |ui| {
-                    egui::Grid::new("lista_atajos")
-                        .num_columns(2)
-                        .spacing([16.0, 4.0])
-                        .show(ui, |ui| {
-                            for (nombre, atajo) in atajos {
-                                ui.label(*nombre);
-                                if atajo.is_empty() {
-                                    ui.weak("sin asignar");
-                                } else {
-                                    ui.monospace(atajo);
-                                }
-                                ui.end_row();
-                            }
-                        });
-                    ui.weak("Se cambian en la sección [atajos] de config.toml.");
-                });
-                ui.horizontal(|ui| {
-                    if ui.button("Abrir config.toml").clicked()
-                        && let Err(error) = Configuracion::abrir_en_editor()
-                    {
-                        self.mensaje = Some(error);
-                    }
-                    recargar = ui.button("Recargar desde el archivo").clicked();
-                });
-                ui.add_space(8.0);
-                ui.weak("Los perfiles propios se definen en config.toml. El perfil, la integración y el historial se aplican a los paneles nuevos.");
-                if let Some(mensaje) = &self.mensaje {
-                    ui.colored_label(ui.visuals().error_fg_color, mensaje);
+        egui::Panel::bottom("ajustes_pie").show(ui, |ui| {
+            ui.add_space(6.0);
+            if let Some(mensaje) = &self.mensaje {
+                ui.colored_label(ui.visuals().error_fg_color, mensaje);
+            }
+            ui.horizontal(|ui| {
+                if ui.button("Guardar").clicked() {
+                    resultado = self.guardar();
                 }
+                if ui.button("Descartar y cerrar").clicked() {
+                    resultado = Some(Resultado::Cerrar);
+                }
+                ui.weak("Los cambios se aplican en vivo al guardar.");
+            });
+            ui.add_space(6.0);
+        });
+
+        egui::Panel::left("ajustes_secciones")
+            .exact_size(170.0)
+            .resizable(false)
+            .show(ui, |ui| {
                 ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    guardar = ui.button("Guardar").clicked();
-                    cancelar = ui.button("Cancelar").clicked();
-                });
+                for (seccion, nombre) in Seccion::TODAS {
+                    if ui
+                        .selectable_label(self.seccion == seccion, nombre)
+                        .clicked()
+                    {
+                        self.seccion = seccion;
+                    }
+                }
             });
 
-        if !abierta || cancelar {
-            self.abierta = false;
-            return None;
-        }
-        if recargar {
-            self.abierta = false;
-            return Some(Resultado::Recargar);
-        }
-        if guardar {
-            match self.borrador.guardar() {
-                Ok(()) => {
-                    self.abierta = false;
-                    return Some(Resultado::Guardada(Box::new(self.borrador.clone())));
-                }
-                Err(error) => self.mensaje = Some(error),
+        egui::CentralPanel::default().show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.add_space(8.0);
+                    match self.seccion {
+                        Seccion::Apariencia => self.apariencia(ui),
+                        Seccion::Terminal => self.terminal(ui),
+                        Seccion::Perfiles => self.perfiles(ui),
+                        Seccion::Atajos => self.atajos(ui),
+                        Seccion::Avanzado => {
+                            if let Some(r) = self.avanzado(ui) {
+                                resultado = Some(r);
+                            }
+                        }
+                    }
+                });
+        });
+        resultado
+    }
+
+    /// Valida y escribe el borrador; si hay un error lo muestra y no cierra nada.
+    fn guardar(&mut self) -> Option<Resultado> {
+        for perfil in &mut self.borrador.perfiles {
+            perfil.argumentos.retain(|a| !a.is_empty());
+            if !perfil.color.is_empty() && !super::es_color_valido(&perfil.color) {
+                self.mensaje = Some(format!(
+                    "El color del perfil «{}» debe ser #rrggbb.",
+                    perfil.nombre
+                ));
+                return None;
             }
         }
-        None
+        if let Err(error) = atajos::validar(&self.borrador.atajos) {
+            self.mensaje = Some(error);
+            return None;
+        }
+        match self.borrador.guardar() {
+            Ok(()) => {
+                self.mensaje = None;
+                Some(Resultado::Guardada(Box::new(self.borrador.clone())))
+            }
+            Err(error) => {
+                self.mensaje = Some(error);
+                None
+            }
+        }
+    }
+
+    fn apariencia(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Apariencia");
+        ui.add_space(8.0);
+        egui::Grid::new("apariencia")
+            .num_columns(2)
+            .spacing([24.0, 12.0])
+            .show(ui, |ui| {
+                ui.label("Esquema de colores");
+                egui::ComboBox::from_id_salt("esquema")
+                    .selected_text(self.borrador.esquema.clone())
+                    .show_ui(ui, |ui| {
+                        for nombre in super::tema::nombres_de_esquemas() {
+                            ui.selectable_value(
+                                &mut self.borrador.esquema,
+                                nombre.to_owned(),
+                                nombre,
+                            );
+                        }
+                    });
+                ui.end_row();
+
+                ui.label("Tema");
+                ui.add_enabled_ui(self.borrador.esquema == "colmena", |ui| {
+                    ui.horizontal(|ui| {
+                        for (valor, nombre) in [
+                            (Tema::Sistema, "Sistema"),
+                            (Tema::Oscuro, "Oscuro"),
+                            (Tema::Claro, "Claro"),
+                        ] {
+                            ui.selectable_value(&mut self.borrador.tema, valor, nombre);
+                        }
+                    });
+                });
+                ui.end_row();
+
+                ui.label("Fuente");
+                let elegida = self
+                    .fuentes
+                    .iter()
+                    .find(|(_, ruta)| *ruta == self.borrador.fuente)
+                    .map(|(nombre, _)| nombre.clone())
+                    .unwrap_or_else(|| {
+                        if self.borrador.fuente.is_empty() {
+                            "Incluida".to_owned()
+                        } else {
+                            self.borrador.fuente.clone()
+                        }
+                    });
+                egui::ComboBox::from_id_salt("fuente")
+                    .selected_text(elegida)
+                    .width(320.0)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.borrador.fuente, String::new(), "Incluida");
+                        for (nombre, ruta) in &self.fuentes {
+                            ui.selectable_value(&mut self.borrador.fuente, ruta.clone(), nombre);
+                        }
+                    });
+                ui.end_row();
+
+                ui.label("Archivo de fuente");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.borrador.fuente)
+                        .hint_text("Ruta a un .ttf u .otf monoespaciado")
+                        .desired_width(320.0),
+                );
+                ui.end_row();
+
+                ui.label("Tamaño de fuente");
+                ui.add(
+                    egui::Slider::new(&mut self.borrador.tamano_fuente, 8.0..=48.0).step_by(1.0),
+                );
+                ui.end_row();
+
+                ui.label("Cursor");
+                ui.horizontal(|ui| {
+                    for (valor, nombre) in [
+                        (FormaCursor::Bloque, "Bloque"),
+                        (FormaCursor::Barra, "Barra"),
+                        (FormaCursor::Subrayado, "Subrayado"),
+                    ] {
+                        ui.selectable_value(&mut self.borrador.cursor_forma, valor, nombre);
+                    }
+                    ui.checkbox(&mut self.borrador.cursor_parpadeo, "Parpadeo");
+                });
+                ui.end_row();
+
+                ui.label("Margen");
+                ui.add(egui::Slider::new(&mut self.borrador.margen, 0.0..=64.0).step_by(2.0));
+                ui.end_row();
+
+                ui.label("Interlineado");
+                ui.add(egui::Slider::new(&mut self.borrador.interlineado, 1.0..=2.5).step_by(0.05));
+                ui.end_row();
+
+                ui.label("Pestañas");
+                ui.horizontal(|ui| {
+                    ui.selectable_value(
+                        &mut self.borrador.ancho_pestanas,
+                        AnchoPestanas::Dinamico,
+                        "Dinámico",
+                    );
+                    ui.selectable_value(
+                        &mut self.borrador.ancho_pestanas,
+                        AnchoPestanas::Fijo,
+                        "Fijo",
+                    );
+                    ui.add_enabled(
+                        self.borrador.ancho_pestanas == AnchoPestanas::Fijo,
+                        egui::Slider::new(&mut self.borrador.ancho_pestana, 80.0..=400.0)
+                            .step_by(10.0)
+                            .suffix(" px"),
+                    );
+                });
+                ui.end_row();
+            });
+        ui.add_space(12.0);
+        let carpeta = carpetas_de_fuentes()
+            .first()
+            .map(|c| c.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        ui.weak(format!(
+            "Las fuentes .ttf/.otf que pongas en «{carpeta}» o en recursos/fuentes aparecen en la lista. \
+             Para los prompts con iconos usa una Nerd Font."
+        ));
+    }
+
+    fn terminal(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Terminal");
+        ui.add_space(8.0);
+        egui::Grid::new("terminal")
+            .num_columns(2)
+            .spacing([24.0, 12.0])
+            .show(ui, |ui| {
+                ui.label("Perfil predeterminado");
+                egui::ComboBox::from_id_salt("perfil")
+                    .selected_text(self.borrador.perfil_por_defecto().nombre)
+                    .show_ui(ui, |ui| {
+                        for perfil in self.borrador.perfiles_disponibles() {
+                            ui.selectable_value(
+                                &mut self.borrador.perfil_predeterminado,
+                                perfil.nombre.clone(),
+                                perfil.nombre,
+                            );
+                        }
+                    });
+                ui.end_row();
+
+                ui.label("Shell suelto");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.borrador.shell)
+                        .hint_text("Vacío: el del sistema (solo si no hay perfiles propios)")
+                        .desired_width(320.0),
+                );
+                ui.end_row();
+
+                ui.label("Hosts de SSH");
+                ui.checkbox(
+                    &mut self.borrador.ssh_desde_config,
+                    "Ofrecer los de ~/.ssh/config como perfiles",
+                );
+                ui.end_row();
+
+                ui.label("Integración con el shell");
+                ui.checkbox(
+                    &mut self.borrador.integracion_shell,
+                    "Mostrar la carpeta actual en la pestaña",
+                );
+                ui.end_row();
+
+                ui.label("Cierre");
+                ui.checkbox(
+                    &mut self.borrador.confirmar_cierre,
+                    "Confirmar si hay algo en uso",
+                );
+                ui.end_row();
+
+                ui.label("Editor de rutas");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.borrador.editor)
+                        .hint_text("code.cmd -g {archivo}:{linea}:{columna}")
+                        .desired_width(320.0),
+                );
+                ui.end_row();
+
+                ui.label("Líneas de historial");
+                ui.add(
+                    egui::DragValue::new(&mut self.borrador.lineas_historial)
+                        .range(0..=1_000_000)
+                        .speed(100),
+                );
+                ui.end_row();
+            });
+        ui.add_space(12.0);
+        ui.weak("El perfil, la integración y el historial se aplican a los paneles nuevos.");
+    }
+
+    fn perfiles(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Perfiles");
+        ui.add_space(8.0);
+        if self.borrador.perfiles.is_empty() {
+            ui.label("Ahora se usan los perfiles detectados en este equipo:");
+            ui.add_space(4.0);
+            for perfil in self.borrador.perfiles_disponibles() {
+                ui.label(format!("•  {}", perfil.nombre));
+            }
+            ui.add_space(8.0);
+            if ui.button("Personalizar perfiles").clicked() {
+                self.borrador.perfiles = self.borrador.perfiles_disponibles();
+            }
+            return;
+        }
+
+        let mut quitar = None;
+        let mut mover: Option<(usize, isize)> = None;
+        let total = self.borrador.perfiles.len();
+        for (i, perfil) in self.borrador.perfiles.iter_mut().enumerate() {
+            let titulo = if perfil.nombre.is_empty() {
+                "(sin nombre)".to_owned()
+            } else {
+                perfil.nombre.clone()
+            };
+            egui::CollapsingHeader::new(titulo)
+                .id_salt(("perfil_ajustes", i))
+                .show(ui, |ui| {
+                    egui::Grid::new(("perfil_campos", i))
+                        .num_columns(2)
+                        .spacing([16.0, 8.0])
+                        .show(ui, |ui| {
+                            ui.label("Nombre");
+                            ui.text_edit_singleline(&mut perfil.nombre);
+                            ui.end_row();
+                            ui.label("Programa");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut perfil.programa)
+                                    .hint_text("pwsh.exe, ssh, C:/ruta/shell.exe…")
+                                    .desired_width(320.0),
+                            );
+                            ui.end_row();
+                            ui.label("Argumentos");
+                            let mut texto = perfil.argumentos.join("\n");
+                            if ui
+                                .add(
+                                    egui::TextEdit::multiline(&mut texto)
+                                        .hint_text("Uno por línea")
+                                        .desired_rows(2)
+                                        .desired_width(320.0),
+                                )
+                                .changed()
+                            {
+                                perfil.argumentos = texto.split('\n').map(str::to_owned).collect();
+                            }
+                            ui.end_row();
+                            ui.label("Carpeta inicial");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut perfil.directorio)
+                                    .hint_text("Vacío: carpeta personal")
+                                    .desired_width(320.0),
+                            );
+                            ui.end_row();
+                            ui.label("Color de pestaña");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut perfil.color)
+                                    .hint_text("#rrggbb, vacío: ninguno")
+                                    .desired_width(160.0),
+                            );
+                            ui.end_row();
+                        });
+                    ui.horizontal(|ui| {
+                        if ui.add_enabled(i > 0, egui::Button::new("Subir")).clicked() {
+                            mover = Some((i, -1));
+                        }
+                        if ui
+                            .add_enabled(i + 1 < total, egui::Button::new("Bajar"))
+                            .clicked()
+                        {
+                            mover = Some((i, 1));
+                        }
+                        if ui.button("Quitar").clicked() {
+                            quitar = Some(i);
+                        }
+                    });
+                });
+        }
+        if let Some(i) = quitar {
+            self.borrador.perfiles.remove(i);
+        }
+        if let Some((i, paso)) = mover {
+            self.borrador.perfiles.swap(i, (i as isize + paso) as usize);
+        }
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if ui.button("Añadir perfil").clicked() {
+                self.borrador.perfiles.push(Perfil {
+                    nombre: "Nuevo perfil".to_owned(),
+                    ..Perfil::default()
+                });
+            }
+            if ui.button("Volver a los detectados").clicked() {
+                self.borrador.perfiles.clear();
+            }
+        });
+        ui.add_space(8.0);
+        ui.weak("Los primeros nueve se abren con Ctrl+Mayús+1…9.");
+    }
+
+    fn atajos(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Atajos de teclado");
+        ui.add_space(8.0);
+        egui::Grid::new("lista_atajos")
+            .num_columns(3)
+            .spacing([24.0, 6.0])
+            .striped(true)
+            .show(ui, |ui| {
+                for (nombre, defecto) in atajos::de_fabrica() {
+                    ui.label(nombre);
+                    let mut texto = self
+                        .borrador
+                        .atajos
+                        .get(nombre)
+                        .cloned()
+                        .unwrap_or_else(|| defecto.to_owned());
+                    let cambio = ui
+                        .add(
+                            egui::TextEdit::singleline(&mut texto)
+                                .hint_text("sin asignar")
+                                .desired_width(220.0),
+                        )
+                        .changed();
+                    if cambio {
+                        if texto.trim() == defecto {
+                            self.borrador.atajos.remove(nombre);
+                        } else {
+                            self.borrador
+                                .atajos
+                                .insert(nombre.to_owned(), texto.clone());
+                        }
+                    }
+                    match atajos::parsear(&texto) {
+                        Err(error) if !texto.trim().is_empty() => {
+                            ui.colored_label(ui.visuals().error_fg_color, error);
+                        }
+                        _ => {
+                            ui.label("");
+                        }
+                    }
+                    ui.end_row();
+                }
+            });
+        ui.add_space(8.0);
+        if ui.button("Restablecer todos").clicked() {
+            self.borrador.atajos.clear();
+        }
+        ui.add_space(4.0);
+        ui.weak(
+            "Escribe por ejemplo ctrl+shift+t o alt+izquierda. Hace falta ctrl o alt; \
+             vacío deja la acción sin atajo.",
+        );
+    }
+
+    fn avanzado(&mut self, ui: &mut egui::Ui) -> Option<Resultado> {
+        let mut resultado = None;
+        ui.heading("Avanzado");
+        ui.add_space(8.0);
+        if let Some(ruta) = Configuracion::ruta() {
+            ui.label(format!("Archivo: {}", ruta.display()));
+        }
+        ui.horizontal(|ui| {
+            if ui.button("Abrir config.toml").clicked()
+                && let Err(error) = Configuracion::abrir_en_editor()
+            {
+                self.mensaje = Some(error);
+            }
+            if ui.button("Recargar desde el archivo").clicked() {
+                resultado = Some(Resultado::Recargar);
+            }
+        });
+        ui.add_space(16.0);
+        ui.heading("Prompt con estilo (Starship)");
+        ui.add_space(4.0);
+        ui.label(
+            "Starship da un prompt tipo Powerlevel10k en PowerShell, cmd, bash y zsh. \
+             Instálalo y usa una Nerd Font (elígela en Apariencia):",
+        );
+        ui.add_space(4.0);
+        for linea in [
+            "winget install Starship.Starship",
+            "Add-Content $PROFILE 'Invoke-Expression (&starship init powershell)'",
+            "starship preset nerd-font-symbols -o ~/.config/starship.toml",
+        ] {
+            ui.monospace(linea);
+        }
+        ui.add_space(4.0);
+        ui.weak("colmena no toca tu $PROFILE: esas líneas las ejecutas tú.");
+        resultado
     }
 }

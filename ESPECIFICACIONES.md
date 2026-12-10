@@ -124,6 +124,7 @@ Maqueta HTML aprobada el 2026-12-10 (ventana principal oscura y clara, paneles d
 - [x] Iconos Phosphor (`egui-phosphor`) en la barra de pestañas, el menú de perfiles y Ajustes, con tooltips.
 - [x] Confirmación al cerrar ventana, pestaña o panel con algo en uso (opción `confirmar_cierre`).
 - [x] Búsqueda en el historial (Ctrl+Mayús+F): resaltado, contador, Intro/Mayús+Intro, distinguir mayúsculas.
+- [x] Ajustes como pestaña con secciones (Apariencia, Terminal, Perfiles, Atajos, Avanzado), edición de perfiles y atajos, selector de fuentes (carpeta `fuentes` de la configuración y `recursos/fuentes`) y guía de Starship.
 
 Requisito descubierto: ConPTY consulta la posición del cursor (`ESC[6n`) y no continúa hasta recibir `ESC[fila;colR`. El parser de la fase 3 debe seguir respondiendo esa consulta. Además, en Windows la lectura del PTY no termina al salir el shell: el fin se detecta esperando al proceso hijo.
 

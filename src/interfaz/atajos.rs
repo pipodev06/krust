@@ -104,6 +104,11 @@ const DEFINICIONES: &[Definicion] = &[
     d("dividir_abajo_alterno", "", Orden::Dividir(Eje::Vertical)),
 ];
 
+/// Nombre y atajo de fábrica de cada acción, para mostrarlos y editarlos en Ajustes.
+pub fn de_fabrica() -> Vec<(&'static str, &'static str)> {
+    DEFINICIONES.iter().map(|d| (d.nombre, d.atajo)).collect()
+}
+
 /// Interpreta un atajo escrito como `ctrl+shift+t`. Las teclas pueden llevar su nombre
 /// en inglés (`Tab`, `PageUp`, `ArrowLeft`) o en español (`izquierda`, `mas`, `coma`).
 /// Debe llevar `ctrl` o `alt`, para no quitarle al shell las teclas normales.
@@ -184,20 +189,16 @@ pub fn validar(personalizados: &BTreeMap<String, String>) -> Result<(), String> 
 /// Atajos vigentes: los de fábrica con los cambios del usuario encima.
 pub struct Tabla {
     entradas: Vec<(Modifiers, Key, Orden)>,
-    /// (nombre, atajo en texto) de cada acción, para mostrarlos en Ajustes.
-    vigentes: Vec<(&'static str, String)>,
 }
 
 impl Tabla {
     pub fn nueva(personalizados: &BTreeMap<String, String>) -> Self {
         let mut entradas = Vec::new();
-        let mut vigentes = Vec::new();
         for definicion in DEFINICIONES {
             let texto = personalizados
                 .get(definicion.nombre)
                 .map_or(definicion.atajo, String::as_str)
                 .trim();
-            vigentes.push((definicion.nombre, texto.to_owned()));
             if let Ok((modificadores, tecla)) = parsear(texto) {
                 entradas.push((modificadores, tecla, definicion.orden));
             }
@@ -206,7 +207,7 @@ impl Tabla {
         // para que Ctrl+Mayús+Tab no lo consuma Ctrl+Tab.
         let peso = |m: Modifiers| usize::from(m.ctrl) + usize::from(m.shift) + usize::from(m.alt);
         entradas.sort_by_key(|(m, _, _)| std::cmp::Reverse(peso(*m)));
-        Self { entradas, vigentes }
+        Self { entradas }
     }
 
     /// Órdenes pedidas en este cuadro; las teclas usadas se quitan de la entrada.
@@ -220,11 +221,6 @@ impl Tabla {
             }
         });
         ordenes
-    }
-
-    /// Pares (nombre, atajo) para mostrar; el atajo vacío significa «sin asignar».
-    pub fn vigentes(&self) -> &[(&'static str, String)] {
-        &self.vigentes
     }
 }
 

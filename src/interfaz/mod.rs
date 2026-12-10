@@ -27,7 +27,12 @@ use panel::Panel;
 struct Pestana {
     nodo: Nodo,
     enfocado: usize,
+    /// Es la pestaña de ajustes: no tiene shell, su única hoja es `SIN_PANEL`.
+    ajustes: bool,
 }
+
+/// Identificador de hoja que no corresponde a ningún panel (la pestaña de ajustes).
+const SIN_PANEL: usize = usize::MAX;
 
 /// Aplicación principal: pestañas con paneles, cada uno con su shell.
 pub struct AplicacionColmena {
@@ -160,11 +165,30 @@ impl AplicacionColmena {
         self.pestanas.push(Pestana {
             nodo: Nodo::Hoja(id),
             enfocado: id,
+            ajustes: false,
+        });
+        self.activa = self.pestanas.len() - 1;
+    }
+
+    /// Abre la pestaña de ajustes, o va a ella si ya existe.
+    fn abrir_ajustes(&mut self) {
+        if let Some(indice) = self.pestanas.iter().position(|p| p.ajustes) {
+            self.activa = indice;
+            return;
+        }
+        self.ajustes.abrir(&self.configuracion);
+        self.pestanas.push(Pestana {
+            nodo: Nodo::Hoja(SIN_PANEL),
+            enfocado: SIN_PANEL,
+            ajustes: true,
         });
         self.activa = self.pestanas.len() - 1;
     }
 
     fn dividir(&mut self, ctx: &egui::Context, eje: Eje) {
+        if self.pestanas[self.activa].ajustes {
+            return;
+        }
         let enfocado = self.pestanas[self.activa].enfocado;
         let perfil = self
             .paneles
@@ -330,7 +354,7 @@ impl AplicacionColmena {
                     }
                 }
             }
-            Orden::Ajustes => self.ajustes.abrir(&self.configuracion),
+            Orden::Ajustes => self.abrir_ajustes(),
             Orden::Zoom(paso) => {
                 let actual = self.configuracion.tamano_fuente;
                 self.configuracion.tamano_fuente = if paso == 0 {
@@ -479,6 +503,9 @@ impl AplicacionColmena {
     }
 
     fn titulo_de(&self, pestana: &Pestana) -> String {
+        if pestana.ajustes {
+            return "Ajustes".to_owned();
+        }
         match self.paneles.get(&pestana.enfocado) {
             Some(panel) if !panel.grilla.directorio.is_empty() => {
                 carpeta_corta(&panel.grilla.directorio)
@@ -741,7 +768,7 @@ impl AplicacionColmena {
                     Some(rect)
                 };
             }
-            Some(Accion::Ajustes) => self.ajustes.abrir(&self.configuracion),
+            Some(Accion::Ajustes) => self.abrir_ajustes(),
             Some(Accion::Ventana(control)) => {
                 let maximizada = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
                 ctx.send_viewport_cmd(match control {
@@ -783,7 +810,30 @@ impl AplicacionColmena {
     }
 
     /// Dibuja los paneles de la pestaña activa, las barras entre ellos y gestiona el foco.
+    /// Contenido de la pestaña de ajustes y qué hacer con lo que el usuario decida.
+    fn dibujar_ajustes(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        match self.ajustes.mostrar(ui) {
+            Some(ajustes::Resultado::Guardada(nueva)) => self.aplicar_configuracion(&ctx, *nueva),
+            Some(ajustes::Resultado::Recargar) => {
+                let (nueva, aviso) = Configuracion::cargar();
+                self.aplicar_configuracion(&ctx, nueva);
+                self.ajustes.abrir(&self.configuracion);
+                self.aviso = aviso.or(self.aviso.take());
+            }
+            Some(ajustes::Resultado::Cerrar) => {
+                let indice = self.activa;
+                self.cerrar_pestana(&ctx, indice);
+            }
+            None => {}
+        }
+    }
+
     fn dibujar_paneles(&mut self, ui: &mut egui::Ui, paleta: &tema::Paleta) {
+        if self.pestanas[self.activa].ajustes {
+            self.dibujar_ajustes(ui);
+            return;
+        }
         let ctx = ui.ctx().clone();
         let area = ui.available_rect_before_wrap();
         let (rects, divisores) = self.pestanas[self.activa].nodo.repartir(area);
@@ -826,11 +876,7 @@ impl AplicacionColmena {
             {
                 panel.redimensionar(columnas, filas);
             }
-            if con_foco
-                && !self.ajustes.abierta
-                && self.menu_perfiles.is_none()
-                && panel.busqueda.is_none()
-            {
+            if con_foco && self.menu_perfiles.is_none() && panel.busqueda.is_none() {
                 // Tab y las flechas son del shell, no de la navegación de egui.
                 let respuesta = &medidas.respuesta;
                 respuesta.request_focus();
@@ -907,8 +953,7 @@ impl eframe::App for AplicacionColmena {
         let paleta = tema::paleta_actual(&ctx);
 
         self.vigilar_cierre_de_ventana(&ctx);
-        let ajustes_abiertos =
-            self.ajustes.abierta || self.menu_perfiles.is_some() || self.confirmacion.is_some();
+        let ajustes_abiertos = self.menu_perfiles.is_some() || self.confirmacion.is_some();
         for orden in self.atajos.consumir(&ctx) {
             if ajustes_abiertos {
                 break;
@@ -975,15 +1020,6 @@ impl eframe::App for AplicacionColmena {
         }
         self.mostrar_menu_perfiles(&ctx);
         self.mostrar_confirmacion(&ctx);
-        match self.ajustes.mostrar(&ctx, self.atajos.vigentes()) {
-            Some(ajustes::Resultado::Guardada(nueva)) => self.aplicar_configuracion(&ctx, *nueva),
-            Some(ajustes::Resultado::Recargar) => {
-                let (nueva, aviso) = Configuracion::cargar();
-                self.aplicar_configuracion(&ctx, nueva);
-                self.aviso = aviso.or(self.aviso.take());
-            }
-            None => {}
-        }
         bordes_de_ventana(ui, paleta);
         if !self.pestanas.is_empty() {
             self.actualizar_titulo(&ctx);

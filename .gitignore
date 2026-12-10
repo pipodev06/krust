@@ -1,1 +1,4 @@
 /target
+
+# Fuentes descargadas (licencia OFL); no se versionan por su peso
+recursos/fuentes/*.ttf
