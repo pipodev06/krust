@@ -65,7 +65,14 @@ impl Panel {
             configuracion.integracion_shell,
             COLUMNAS_INICIALES as u16,
             FILAS_INICIALES as u16,
-            move || para_redibujar.request_repaint(),
+            move |rafaga| {
+                if rafaga {
+                    // Con salida masiva se dibuja a unos 30 cuadros por segundo, no a cada trozo.
+                    para_redibujar.request_repaint_after(Duration::from_millis(33));
+                } else {
+                    para_redibujar.request_repaint();
+                }
+            },
         );
         let (sesion, aviso) = match resultado {
             Ok(sesion) => (Some(sesion), None),
@@ -180,7 +187,7 @@ impl Panel {
             self.integracion,
             self.grilla.columnas as u16,
             self.grilla.filas as u16,
-            move || contexto.request_repaint(),
+            move |_| contexto.request_repaint(),
         );
         self.esperando_reconexion = false;
         match resultado {

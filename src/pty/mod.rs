@@ -8,9 +8,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
+
+/// Tamaño de lectura desde el que se considera una ráfaga de salida (un `cat` grande).
+const RAFAGA: usize = 1_024;
 
 /// Lo que el hilo lector le informa a la interfaz.
 pub enum EventoPty {
@@ -29,7 +32,8 @@ pub struct SesionPty {
 
 impl SesionPty {
     /// Lanza el shell por defecto. `al_recibir` se llama desde el hilo lector
-    /// cada vez que hay algo nuevo (sirve para pedir que se redibuje la ventana).
+    /// cada vez que hay algo nuevo (sirve para pedir que se redibuje la ventana); recibe `true`
+    /// si llegó una ráfaga grande, para que la interfaz no redibuje a cada trozo.
     /// `programa` vacío usa el shell por defecto del sistema; `directorio` vacío, la carpeta personal.
     pub fn iniciar(
         programa: &str,
@@ -38,7 +42,7 @@ impl SesionPty {
         integracion: bool,
         columnas: u16,
         filas: u16,
-        al_recibir: impl Fn() + Send + Sync + 'static,
+        al_recibir: impl Fn(bool) + Send + Sync + 'static,
     ) -> Result<Self, String> {
         Self::iniciar_con(
             comando_shell(programa, argumentos, directorio, integracion),
@@ -52,7 +56,7 @@ impl SesionPty {
         comando: CommandBuilder,
         columnas: u16,
         filas: u16,
-        al_recibir: impl Fn() + Send + Sync + 'static,
+        al_recibir: impl Fn(bool) + Send + Sync + 'static,
     ) -> Result<Self, String> {
         let par = native_pty_system()
             .openpty(PtySize {
@@ -95,6 +99,7 @@ impl SesionPty {
         let aviso_datos = Arc::clone(&al_recibir);
         thread::spawn(move || {
             let mut bufer = vec![0u8; 65_536];
+            let mut ultimo_aviso = Instant::now() - Duration::from_secs(1);
             // En Windows la lectura no termina sola al salir el shell; el fin lo
             // informa el hilo que espera al proceso.
             while let Ok(n) = lector.read(&mut bufer) {
@@ -105,7 +110,11 @@ impl SesionPty {
                 if emisor_datos.send(datos).is_err() {
                     break;
                 }
-                aviso_datos();
+                // Trozos seguidos con pocos milisegundos de diferencia son una ráfaga aunque
+                // sean pequeños (ConPTY entrega la salida masiva en muchos trozos chicos).
+                let rafaga = n >= RAFAGA || ultimo_aviso.elapsed() < Duration::from_millis(20);
+                ultimo_aviso = Instant::now();
+                aviso_datos(rafaga);
             }
         });
 
@@ -116,7 +125,7 @@ impl SesionPty {
             // Margen para que el lector entregue la última salida antes del aviso.
             thread::sleep(Duration::from_millis(150));
             let _ = emisor.send(EventoPty::Terminado(codigo));
-            al_recibir();
+            al_recibir(false);
         });
 
         Ok(Self {
@@ -244,7 +253,7 @@ mod pruebas {
             c.args(["-c", "echo colmena_prueba"]);
             c
         };
-        let mut sesion = SesionPty::iniciar_con(comando, 80, 24, || {}).expect("debe iniciar");
+        let mut sesion = SesionPty::iniciar_con(comando, 80, 24, |_| {}).expect("debe iniciar");
 
         let limite = Instant::now() + Duration::from_secs(10);
         let mut salida = Vec::new();
@@ -279,7 +288,7 @@ mod pruebas {
             return;
         }
         let mut sesion =
-            SesionPty::iniciar(shell, &[], "", true, 100, 30, || {}).expect("debe iniciar");
+            SesionPty::iniciar(shell, &[], "", true, 100, 30, |_| {}).expect("debe iniciar");
         let limite = Instant::now() + Duration::from_secs(20);
         let mut salida = Vec::new();
         let mut respondido = false;

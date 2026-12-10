@@ -126,6 +126,7 @@ Maqueta HTML aprobada el 2026-12-10 (ventana principal oscura y clara, paneles d
 - [x] Búsqueda en el historial (Ctrl+Mayús+F): resaltado, contador, Intro/Mayús+Intro, distinguir mayúsculas.
 - [x] Ajustes como pestaña con secciones (Apariencia, Terminal, Perfiles, Atajos, Avanzado), edición de perfiles y atajos, selector de fuentes (carpeta `fuentes` de la configuración y `recursos/fuentes`) y guía de Starship.
 - [x] Reajuste de líneas al cambiar el ancho (reflujo): las filas partidas por ancho se marcan y se recomponen; opción `reflujo_lineas`.
+- [x] Optimización: el redibujo se limita a ~30 cuadros/s durante ráfagas de salida (CPU bajo carga de 34 % a 12 % de un núcleo; reposo 0 %).
 
 Requisito descubierto: ConPTY consulta la posición del cursor (`ESC[6n`) y no continúa hasta recibir `ESC[fila;colR`. El parser de la fase 3 debe seguir respondiendo esa consulta. Además, en Windows la lectura del PTY no termina al salir el shell: el fin se detecta esperando al proceso hijo.
 
