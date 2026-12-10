@@ -14,6 +14,10 @@ const TAMANO_FUENTE: f32 = 14.0;
 const COLUMNAS_INICIALES: usize = 120;
 const FILAS_INICIALES: usize = 32;
 
+fn leer_portapapeles() -> Option<String> {
+    arboard::Clipboard::new().ok()?.get_text().ok()
+}
+
 /// Aplicación principal: conecta el shell con la grilla y la ventana.
 pub struct AplicacionColmena {
     grilla: Grilla,
@@ -72,17 +76,37 @@ impl AplicacionColmena {
     }
 
     fn enviar_entrada(&mut self, ctx: &egui::Context) {
-        let (bytes, paginas) = ctx.input(|i| {
-            (
-                entrada::bytes_de_eventos(&i.events),
-                entrada::paginas_de_historial(&i.events),
-            )
-        });
+        let hay_seleccion = self.grilla.hay_seleccion();
+        let cursor_aplicacion = self.grilla.teclas_cursor_aplicacion;
+        let entrada =
+            ctx.input(|i| entrada::interpretar(&i.events, hay_seleccion, cursor_aplicacion));
+
         let pagina = self.grilla.filas.saturating_sub(1).max(1) as isize;
-        self.grilla.desplazar_vista(paginas * pagina);
+        self.grilla.desplazar_vista(entrada.paginas * pagina);
+
+        if entrada.copiar {
+            if let Some(texto) = self.grilla.texto_seleccionado() {
+                ctx.copy_text(texto);
+            }
+            self.grilla.limpiar_seleccion();
+        }
+
+        let mut bytes = entrada.bytes;
+        let con_corchetes = self.grilla.pegado_con_corchetes;
+        let mut textos = entrada.pegar;
+        if entrada.pegar_del_portapapeles
+            && let Some(texto) = leer_portapapeles()
+        {
+            textos.push(texto);
+        }
+        for texto in textos {
+            bytes.extend(entrada::preparar_pegado(&texto, con_corchetes));
+        }
+
         if !bytes.is_empty() {
-            // Al escribir, la vista vuelve a la pantalla en vivo.
+            // Al escribir o pegar, la vista vuelve a la pantalla en vivo y se quita la selección.
             self.grilla.ir_al_final();
+            self.grilla.limpiar_seleccion();
             if let Some(sesion) = &mut self.sesion {
                 sesion.escribir(&bytes);
             }

@@ -68,6 +68,19 @@ pub struct Grilla {
     limite_historial: usize,
     /// Cuántas líneas hacia atrás está mirando el usuario (0 = pantalla en vivo).
     desplazamiento: usize,
+    seleccion: Option<Seleccion>,
+    /// Modo 2004: el texto pegado se envuelve entre marcas para que el programa lo distinga.
+    pub pegado_con_corchetes: bool,
+    /// Modo 1 (DECCKM): las flechas se envían como `ESC O A` en vez de `ESC [ A`.
+    pub teclas_cursor_aplicacion: bool,
+}
+
+/// Zona seleccionada. Cada punto es (columna, línea absoluta); la línea absoluta
+/// cuenta desde la más antigua del historial, así no cambia al llegar salida nueva.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Seleccion {
+    ancla: (usize, usize),
+    extremo: (usize, usize),
 }
 
 /// Líneas de historial que se conservan por defecto.
@@ -90,6 +103,9 @@ impl Grilla {
             historial: VecDeque::new(),
             limite_historial,
             desplazamiento: 0,
+            seleccion: None,
+            pegado_con_corchetes: false,
+            teclas_cursor_aplicacion: false,
         }
     }
 
@@ -136,7 +152,125 @@ impl Grilla {
         self.historial.push_back(linea);
         if self.historial.len() > self.limite_historial {
             self.historial.pop_front();
+            // Todas las líneas absolutas retroceden un lugar.
+            if let Some(s) = &mut self.seleccion {
+                s.ancla.1 = s.ancla.1.saturating_sub(1);
+                s.extremo.1 = s.extremo.1.saturating_sub(1);
+            }
         }
+    }
+
+    // --- Selección ---
+
+    fn linea_absoluta(&self, fila_visible: usize) -> usize {
+        self.historial.len() - self.desplazamiento + fila_visible
+    }
+
+    /// Celdas de una línea absoluta (del historial o de la pantalla en vivo).
+    fn linea(&self, absoluta: usize) -> Option<&[Celda]> {
+        if absoluta < self.historial.len() {
+            return Some(&self.historial[absoluta]);
+        }
+        let fila = absoluta - self.historial.len();
+        (fila < self.filas).then(|| &self.celdas[fila * self.columnas..(fila + 1) * self.columnas])
+    }
+
+    pub fn hay_seleccion(&self) -> bool {
+        self.seleccion.is_some()
+    }
+
+    pub fn limpiar_seleccion(&mut self) {
+        self.seleccion = None;
+    }
+
+    pub fn iniciar_seleccion(&mut self, columna: usize, fila_visible: usize) {
+        let punto = (columna, self.linea_absoluta(fila_visible));
+        self.seleccion = Some(Seleccion {
+            ancla: punto,
+            extremo: punto,
+        });
+    }
+
+    pub fn extender_seleccion(&mut self, columna: usize, fila_visible: usize) {
+        let punto = (columna, self.linea_absoluta(fila_visible));
+        if let Some(s) = &mut self.seleccion {
+            s.extremo = punto;
+        }
+    }
+
+    /// Selecciona la palabra bajo la celda (doble clic).
+    pub fn seleccionar_palabra(&mut self, columna: usize, fila_visible: usize) {
+        fn es_de_palabra(c: char) -> bool {
+            c.is_alphanumeric() || "_-./\\:~@%+=".contains(c)
+        }
+        let absoluta = self.linea_absoluta(fila_visible);
+        let Some(linea) = self.linea(absoluta) else {
+            return;
+        };
+        let columna = columna.min(linea.len().saturating_sub(1));
+        let (mut izquierda, mut derecha) = (columna, columna);
+        if es_de_palabra(linea[columna].caracter) {
+            while izquierda > 0 && es_de_palabra(linea[izquierda - 1].caracter) {
+                izquierda -= 1;
+            }
+            while derecha + 1 < linea.len() && es_de_palabra(linea[derecha + 1].caracter) {
+                derecha += 1;
+            }
+        }
+        self.seleccion = Some(Seleccion {
+            ancla: (izquierda, absoluta),
+            extremo: (derecha, absoluta),
+        });
+    }
+
+    /// Selecciona la línea completa (triple clic).
+    pub fn seleccionar_linea(&mut self, fila_visible: usize) {
+        let absoluta = self.linea_absoluta(fila_visible);
+        self.seleccion = Some(Seleccion {
+            ancla: (0, absoluta),
+            extremo: (self.columnas.saturating_sub(1), absoluta),
+        });
+    }
+
+    /// Extremos de la selección en orden de lectura: ((columna, línea), (columna, línea)).
+    fn rango_seleccion(&self) -> Option<((usize, usize), (usize, usize))> {
+        let s = self.seleccion?;
+        let (a, b) = (s.ancla, s.extremo);
+        // Se compara primero la línea y luego la columna.
+        Some(if (a.1, a.0) <= (b.1, b.0) {
+            (a, b)
+        } else {
+            (b, a)
+        })
+    }
+
+    pub fn esta_seleccionada(&self, columna: usize, fila_visible: usize) -> bool {
+        let Some(((c0, l0), (c1, l1))) = self.rango_seleccion() else {
+            return false;
+        };
+        let linea = self.linea_absoluta(fila_visible);
+        (l0..=l1).contains(&linea) && (linea > l0 || columna >= c0) && (linea < l1 || columna <= c1)
+    }
+
+    /// Texto de la selección, sin espacios sobrantes al final de cada línea.
+    pub fn texto_seleccionado(&self) -> Option<String> {
+        let ((c0, l0), (c1, l1)) = self.rango_seleccion()?;
+        let mut lineas = Vec::new();
+        for absoluta in l0..=l1 {
+            let celdas = self.linea(absoluta).unwrap_or(&[]);
+            let desde = if absoluta == l0 { c0 } else { 0 };
+            let hasta = if absoluta == l1 { c1 + 1 } else { celdas.len() };
+            let hasta = hasta.min(celdas.len());
+            let texto: String = celdas
+                .get(desde..hasta)
+                .unwrap_or(&[])
+                .iter()
+                .map(|celda| celda.caracter)
+                .collect();
+            lineas.push(texto.trim_end().to_owned());
+        }
+        let texto = lineas.join("\n");
+        (!texto.is_empty()).then_some(texto)
     }
 
     /// Cambia el tamaño. Al achicar la altura, lo que sobra arriba pasa al historial;
@@ -338,6 +472,9 @@ impl Grilla {
         self.cursor = (0, 0);
         self.cursor_visible = true;
         self.estilo_actual = Estilo::default();
+        self.seleccion = None;
+        self.pegado_con_corchetes = false;
+        self.teclas_cursor_aplicacion = false;
     }
 }
 
@@ -446,5 +583,52 @@ mod pruebas {
         g.redimensionar(8, 2);
         assert_eq!(texto_fila(&g, 0), "abc");
         assert_eq!(g.columnas, 8);
+    }
+
+    #[test]
+    fn la_seleccion_copia_el_texto_en_orden_de_lectura() {
+        let mut g = Grilla::nueva(12, 3);
+        escribir(&mut g, "hola mundo\nsegunda\ntercera");
+        // Se arrastra de atrás hacia adelante: el orden de los extremos no importa.
+        g.iniciar_seleccion(2, 2);
+        g.extender_seleccion(5, 0);
+        assert_eq!(
+            g.texto_seleccionado().as_deref(),
+            Some("mundo\nsegunda\nter")
+        );
+    }
+
+    #[test]
+    fn doble_clic_selecciona_la_palabra_y_triple_la_linea() {
+        let mut g = Grilla::nueva(21, 2);
+        escribir(&mut g, "cargo build --release");
+        g.seleccionar_palabra(7, 0);
+        assert_eq!(g.texto_seleccionado().as_deref(), Some("build"));
+        g.seleccionar_linea(0);
+        assert_eq!(
+            g.texto_seleccionado().as_deref(),
+            Some("cargo build --release")
+        );
+    }
+
+    #[test]
+    fn la_seleccion_sigue_al_mismo_texto_cuando_sube_la_pantalla() {
+        let mut g = Grilla::nueva(6, 2);
+        escribir(&mut g, "uno\ndos");
+        g.iniciar_seleccion(0, 1);
+        g.extender_seleccion(2, 1);
+        escribir(&mut g, "\ntres\ncuatro");
+        assert_eq!(g.texto_seleccionado().as_deref(), Some("dos"));
+        assert!(!g.esta_seleccionada(0, 1));
+    }
+
+    #[test]
+    fn la_seleccion_se_marca_celda_por_celda() {
+        let mut g = Grilla::nueva(6, 2);
+        escribir(&mut g, "abcdef");
+        g.iniciar_seleccion(1, 0);
+        g.extender_seleccion(3, 0);
+        let marcadas: Vec<bool> = (0..6).map(|c| g.esta_seleccionada(c, 0)).collect();
+        assert_eq!(marcadas, [false, true, true, true, false, false]);
     }
 }

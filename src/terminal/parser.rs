@@ -146,9 +146,12 @@ impl Manejador<'_> {
             _ => return,
         };
         for sub in params.iter() {
-            // Pantalla alterna (1049), pegado entre corchetes y ratón llegan en la fase 6.
-            if sub[0] == 25 {
-                self.grilla.cursor_visible = activar;
+            // Pantalla alterna (1049) y reporte de ratón llegan en la fase 6.
+            match sub[0] {
+                1 => self.grilla.teclas_cursor_aplicacion = activar,
+                25 => self.grilla.cursor_visible = activar,
+                2004 => self.grilla.pegado_con_corchetes = activar,
+                _ => {}
             }
         }
     }

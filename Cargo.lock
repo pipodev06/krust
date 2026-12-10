@@ -629,6 +629,7 @@ dependencies = [
 name = "colmena"
 version = "0.1.0"
 dependencies = [
+ "arboard",
  "eframe",
  "portable-pty",
  "vte",

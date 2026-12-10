@@ -1,6 +1,6 @@
 //! Dibujo de la grilla de la terminal con fuente monoespaciada.
 
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
+use eframe::egui::{self, Align2, Color32, FontId, PointerButton, Pos2, Rect, Sense, Stroke, Vec2};
 
 use super::tema::Paleta;
 use crate::terminal::grilla::{Color, Estilo, Grilla, atributo};
@@ -81,7 +81,7 @@ pub fn dibujar(
         .x;
     let alto_celda = (tamano_fuente * INTERLINEADO).round();
 
-    let (area, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+    let (area, respuesta) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     if ui.rect_contains_pointer(area) {
         // Las fracciones de línea se acumulan para que el scroll lento del trackpad funcione.
         estado.resto_rueda += ui.input(|i| i.smooth_scroll_delta.y) / alto_celda;
@@ -101,6 +101,25 @@ pub fn dibujar(
 
     let columnas = dimensiones.columnas.min(grilla.columnas);
     let filas = dimensiones.filas.min(grilla.filas);
+
+    if respuesta.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+    }
+    if columnas > 0 && filas > 0 {
+        manejar_raton(
+            ui,
+            &respuesta,
+            grilla,
+            Geometria {
+                area,
+                origen,
+                ancho_celda,
+                alto_celda,
+                columnas,
+                filas,
+            },
+        );
+    }
 
     for fila in 0..filas {
         let y = origen.y + fila as f32 * alto_celda;
@@ -156,6 +175,28 @@ pub fn dibujar(
         }
     }
 
+    if grilla.hay_seleccion() {
+        let velo = paleta.primario.gamma_multiply(0.35);
+        for fila in 0..filas {
+            let y = origen.y + fila as f32 * alto_celda;
+            let mut columna = 0;
+            while columna < columnas {
+                if !grilla.esta_seleccionada(columna, fila) {
+                    columna += 1;
+                    continue;
+                }
+                let inicio = columna;
+                while columna < columnas && grilla.esta_seleccionada(columna, fila) {
+                    columna += 1;
+                }
+                let x = origen.x + inicio as f32 * ancho_celda;
+                let ancho = (columna - inicio) as f32 * ancho_celda;
+                let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(ancho, alto_celda));
+                pintor.rect_filled(rect, 0.0, velo);
+            }
+        }
+    }
+
     let (col_cursor, fila_cursor) = grilla.cursor;
     if grilla.cursor_visible
         && grilla.desplazamiento() == 0
@@ -185,6 +226,55 @@ pub fn dibujar(
 
     dibujar_barra(&pintor, area, grilla, paleta);
     dimensiones
+}
+
+/// Medidas del área dibujada, necesarias para traducir el ratón a celdas.
+struct Geometria {
+    area: Rect,
+    origen: Pos2,
+    ancho_celda: f32,
+    alto_celda: f32,
+    columnas: usize,
+    filas: usize,
+}
+
+/// Selección con el ratón: arrastrar, doble clic (palabra), triple clic (línea)
+/// y clic simple para quitarla. Arrastrar fuera del área desplaza el historial.
+fn manejar_raton(ui: &egui::Ui, respuesta: &egui::Response, grilla: &mut Grilla, g: Geometria) {
+    let celda_en = |posicion: Pos2| -> (usize, usize) {
+        let columna = ((posicion.x - g.origen.x) / g.ancho_celda).floor().max(0.0) as usize;
+        let fila = ((posicion.y - g.origen.y) / g.alto_celda).floor().max(0.0) as usize;
+        (columna.min(g.columnas - 1), fila.min(g.filas - 1))
+    };
+    let Some(posicion) = respuesta.interact_pointer_pos() else {
+        return;
+    };
+    let arrastrando = respuesta.dragged_by(PointerButton::Primary);
+    if arrastrando {
+        if posicion.y < g.area.min.y {
+            grilla.desplazar_vista(1);
+            ui.ctx().request_repaint();
+        } else if posicion.y > g.area.max.y {
+            grilla.desplazar_vista(-1);
+            ui.ctx().request_repaint();
+        }
+    }
+    let (columna, fila) = celda_en(posicion);
+    if respuesta.triple_clicked() {
+        grilla.seleccionar_linea(fila);
+    } else if respuesta.double_clicked() {
+        grilla.seleccionar_palabra(columna, fila);
+    } else if respuesta.drag_started_by(PointerButton::Primary) {
+        // La selección empieza donde se pulsó, no donde ya se movió el puntero.
+        let inicio = ui.input(|i| i.pointer.press_origin()).unwrap_or(posicion);
+        let (c0, f0) = celda_en(inicio);
+        grilla.iniciar_seleccion(c0, f0);
+        grilla.extender_seleccion(columna, fila);
+    } else if arrastrando {
+        grilla.extender_seleccion(columna, fila);
+    } else if respuesta.clicked() {
+        grilla.limpiar_seleccion();
+    }
 }
 
 /// Indicador de posición dentro del historial, visible solo si hay historial.

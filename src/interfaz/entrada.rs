@@ -1,71 +1,274 @@
-//! Traducción de eventos de teclado de egui a los bytes que espera un shell.
+//! Traducción de eventos de teclado de egui a los bytes que espera un shell,
+//! y a las acciones propias de la terminal (copiar, pegar, mover el historial).
 
-use eframe::egui::{Event, Key};
+use eframe::egui::{Event, Key, Modifiers};
 
-pub fn bytes_de_eventos(eventos: &[Event]) -> Vec<u8> {
-    let mut bytes = Vec::new();
+/// Resultado de interpretar los eventos de un cuadro.
+#[derive(Default)]
+pub struct Entrada {
+    /// Bytes que van directo al shell.
+    pub bytes: Vec<u8>,
+    /// Copiar la selección al portapapeles.
+    pub copiar: bool,
+    /// Textos pegados con Ctrl+V (egui ya leyó el portapapeles).
+    pub pegar: Vec<String>,
+    /// Pegado pedido con Ctrl+Mayús+V: hay que leer el portapapeles.
+    pub pegar_del_portapapeles: bool,
+    /// Páginas que mover el historial: positivo hacia el pasado.
+    pub paginas: isize,
+}
+
+/// Tecla con secuencia propia, según su forma de codificarse.
+enum Especial {
+    /// `ESC [ X` (o `ESC O X` en modo aplicación): flechas, Inicio y Fin.
+    Cursor(char),
+    /// `ESC O X`: F1 a F4.
+    Ss3(char),
+    /// `ESC [ n ~`: Insertar, Suprimir, RePág, AvPág y F5 a F12.
+    Tilde(u8),
+}
+
+fn especial(tecla: Key) -> Option<Especial> {
+    Some(match tecla {
+        Key::ArrowUp => Especial::Cursor('A'),
+        Key::ArrowDown => Especial::Cursor('B'),
+        Key::ArrowRight => Especial::Cursor('C'),
+        Key::ArrowLeft => Especial::Cursor('D'),
+        Key::Home => Especial::Cursor('H'),
+        Key::End => Especial::Cursor('F'),
+        Key::F1 => Especial::Ss3('P'),
+        Key::F2 => Especial::Ss3('Q'),
+        Key::F3 => Especial::Ss3('R'),
+        Key::F4 => Especial::Ss3('S'),
+        Key::Insert => Especial::Tilde(2),
+        Key::Delete => Especial::Tilde(3),
+        Key::PageUp => Especial::Tilde(5),
+        Key::PageDown => Especial::Tilde(6),
+        Key::F5 => Especial::Tilde(15),
+        Key::F6 => Especial::Tilde(17),
+        Key::F7 => Especial::Tilde(18),
+        Key::F8 => Especial::Tilde(19),
+        Key::F9 => Especial::Tilde(20),
+        Key::F10 => Especial::Tilde(21),
+        Key::F11 => Especial::Tilde(23),
+        Key::F12 => Especial::Tilde(24),
+        _ => return None,
+    })
+}
+
+/// Valor xterm de los modificadores: 1 = ninguno, +1 Mayús, +2 Alt, +4 Ctrl.
+fn modificador(m: Modifiers) -> u8 {
+    1 + u8::from(m.shift) + 2 * u8::from(m.alt) + 4 * u8::from(m.ctrl)
+}
+
+fn codificar(tecla: Especial, mods: u8, cursor_aplicacion: bool) -> String {
+    match (tecla, mods) {
+        (Especial::Cursor(c), 1) if cursor_aplicacion => format!("\x1bO{c}"),
+        (Especial::Cursor(c), 1) => format!("\x1b[{c}"),
+        (Especial::Ss3(c), 1) => format!("\x1bO{c}"),
+        (Especial::Cursor(c) | Especial::Ss3(c), m) => format!("\x1b[1;{m}{c}"),
+        (Especial::Tilde(n), 1) => format!("\x1b[{n}~"),
+        (Especial::Tilde(n), m) => format!("\x1b[{n};{m}~"),
+    }
+}
+
+fn procesar_tecla(entrada: &mut Entrada, tecla: Key, m: Modifiers, cursor_aplicacion: bool) {
+    if m.ctrl && m.shift && !m.alt {
+        match tecla {
+            Key::C => {
+                entrada.copiar = true;
+                return;
+            }
+            Key::V => {
+                entrada.pegar_del_portapapeles = true;
+                return;
+            }
+            _ => {}
+        }
+    }
+    if m.shift && !m.ctrl && !m.alt {
+        match tecla {
+            Key::PageUp => {
+                entrada.paginas += 1;
+                return;
+            }
+            Key::PageDown => {
+                entrada.paginas -= 1;
+                return;
+            }
+            _ => {}
+        }
+    }
+
+    if let Some(especial) = especial(tecla) {
+        let secuencia = codificar(especial, modificador(m), cursor_aplicacion);
+        entrada.bytes.extend_from_slice(secuencia.as_bytes());
+        return;
+    }
+
+    match tecla {
+        Key::Enter => entrada.bytes.push(b'\r'),
+        Key::Backspace if m.alt => entrada.bytes.extend_from_slice(&[0x1b, 0x7f]),
+        Key::Backspace => entrada.bytes.push(0x7f),
+        Key::Tab if m.shift => entrada.bytes.extend_from_slice(b"\x1b[Z"),
+        Key::Tab => entrada.bytes.push(b'\t'),
+        Key::Escape => entrada.bytes.push(0x1b),
+        Key::Space if m.ctrl => entrada.bytes.push(0),
+        _ => {
+            let nombre = tecla.name();
+            if m.ctrl && !m.alt {
+                if let [letra @ b'A'..=b'Z'] = nombre.as_bytes() {
+                    entrada.bytes.push(letra - b'A' + 1);
+                }
+            } else if m.alt && !m.ctrl && nombre.chars().count() == 1 {
+                // Alt + carácter: ESC y luego el carácter, que llega como evento de texto.
+                entrada.bytes.push(0x1b);
+            }
+        }
+    }
+}
+
+/// Interpreta los eventos de un cuadro. `hay_seleccion` decide si Ctrl+C copia o
+/// interrumpe; `cursor_aplicacion` es el modo 1 que activan programas como `less`.
+pub fn interpretar(eventos: &[Event], hay_seleccion: bool, cursor_aplicacion: bool) -> Entrada {
+    let mut entrada = Entrada::default();
     for evento in eventos {
         match evento {
-            Event::Text(texto) => bytes.extend_from_slice(texto.as_bytes()),
+            Event::Text(texto) => entrada.bytes.extend_from_slice(texto.as_bytes()),
+            Event::Paste(texto) => entrada.pegar.push(texto.clone()),
+            // egui convierte Ctrl+C en `Copy` y Ctrl+X en `Cut`.
+            Event::Copy if hay_seleccion => entrada.copiar = true,
+            Event::Copy => entrada.bytes.push(0x03),
+            Event::Cut => entrada.bytes.push(0x18),
             Event::Key {
                 key,
                 pressed: true,
                 modifiers,
                 ..
-            } => {
-                if modifiers.ctrl && !modifiers.alt {
-                    let nombre = key.name();
-                    if let [letra @ b'A'..=b'Z'] = nombre.as_bytes() {
-                        bytes.push(letra - b'A' + 1);
-                        continue;
-                    }
-                }
-                let secuencia: &[u8] = match key {
-                    Key::Enter => b"\r",
-                    Key::Backspace => &[0x7f],
-                    Key::Tab if modifiers.shift => b"\x1b[Z",
-                    Key::Tab => b"\t",
-                    Key::Escape => &[0x1b],
-                    Key::ArrowUp => b"\x1b[A",
-                    Key::ArrowDown => b"\x1b[B",
-                    Key::ArrowRight => b"\x1b[C",
-                    Key::ArrowLeft => b"\x1b[D",
-                    Key::Home => b"\x1b[H",
-                    Key::End => b"\x1b[F",
-                    Key::Insert => b"\x1b[2~",
-                    Key::Delete => b"\x1b[3~",
-                    // Mayús+RePág y Mayús+AvPág mueven el historial, no van al shell.
-                    Key::PageUp | Key::PageDown if modifiers.shift => continue,
-                    Key::PageUp => b"\x1b[5~",
-                    Key::PageDown => b"\x1b[6~",
-                    _ => continue,
-                };
-                bytes.extend_from_slice(secuencia);
-            }
+            } => procesar_tecla(&mut entrada, *key, *modifiers, cursor_aplicacion),
             _ => {}
         }
     }
-    bytes
+    entrada
 }
 
-/// Páginas que el usuario pidió mover el historial con Mayús+RePág (+1) o Mayús+AvPág (-1).
-pub fn paginas_de_historial(eventos: &[Event]) -> isize {
-    eventos
-        .iter()
-        .map(|evento| match evento {
-            Event::Key {
-                key: Key::PageUp,
-                pressed: true,
-                modifiers,
-                ..
-            } if modifiers.shift => 1,
-            Event::Key {
-                key: Key::PageDown,
-                pressed: true,
-                modifiers,
-                ..
-            } if modifiers.shift => -1,
-            _ => 0,
-        })
-        .sum()
+/// Prepara un texto pegado: saltos de línea como Enter (`\r`), sin caracteres de
+/// control (un `ESC` pegado podría ejecutar comandos) y, si el programa lo pidió,
+/// envuelto entre las marcas de pegado.
+pub fn preparar_pegado(texto: &str, con_corchetes: bool) -> Vec<u8> {
+    let mut limpio = String::with_capacity(texto.len());
+    let mut caracteres = texto.chars().peekable();
+    while let Some(c) = caracteres.next() {
+        match c {
+            '\r' => {
+                if caracteres.peek() == Some(&'\n') {
+                    caracteres.next();
+                }
+                limpio.push('\r');
+            }
+            '\n' => limpio.push('\r'),
+            '\t' => limpio.push('\t'),
+            c if c.is_control() => {}
+            c => limpio.push(c),
+        }
+    }
+    if con_corchetes {
+        format!("\x1b[200~{limpio}\x1b[201~").into_bytes()
+    } else {
+        limpio.into_bytes()
+    }
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+
+    fn tecla(key: Key, modifiers: Modifiers) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    fn sin_modificadores() -> Modifiers {
+        Modifiers::NONE
+    }
+
+    #[test]
+    fn el_pegado_normaliza_saltos_y_quita_controles() {
+        assert_eq!(preparar_pegado("a\r\nb\nc\x1b[31m", false), b"a\rb\rc[31m");
+    }
+
+    #[test]
+    fn el_pegado_se_envuelve_si_el_programa_lo_pide() {
+        assert_eq!(
+            preparar_pegado("hola", true),
+            b"\x1b[200~hola\x1b[201~".to_vec()
+        );
+    }
+
+    #[test]
+    fn las_flechas_cambian_con_el_modo_aplicacion_y_los_modificadores() {
+        let arriba = [tecla(Key::ArrowUp, sin_modificadores())];
+        assert_eq!(interpretar(&arriba, false, false).bytes, b"\x1b[A");
+        assert_eq!(interpretar(&arriba, false, true).bytes, b"\x1bOA");
+        let con_ctrl = [tecla(Key::ArrowUp, Modifiers::CTRL)];
+        assert_eq!(interpretar(&con_ctrl, false, true).bytes, b"\x1b[1;5A");
+    }
+
+    #[test]
+    fn teclas_de_funcion() {
+        let f1 = [tecla(Key::F1, sin_modificadores())];
+        assert_eq!(interpretar(&f1, false, false).bytes, b"\x1bOP");
+        let f5 = [tecla(Key::F5, sin_modificadores())];
+        assert_eq!(interpretar(&f5, false, false).bytes, b"\x1b[15~");
+        let mayus_f5 = [tecla(Key::F5, Modifiers::SHIFT)];
+        assert_eq!(interpretar(&mayus_f5, false, false).bytes, b"\x1b[15;2~");
+    }
+
+    #[test]
+    fn ctrl_c_copia_con_seleccion_y_interrumpe_sin_ella() {
+        let eventos = [Event::Copy];
+        let con = interpretar(&eventos, true, false);
+        assert!(con.copiar && con.bytes.is_empty());
+        let sin = interpretar(&eventos, false, false);
+        assert!(!sin.copiar);
+        assert_eq!(sin.bytes, [0x03]);
+    }
+
+    #[test]
+    fn ctrl_mayus_c_y_v_son_acciones_no_bytes() {
+        let m = Modifiers::CTRL | Modifiers::SHIFT;
+        let copiar = interpretar(&[tecla(Key::C, m)], false, false);
+        assert!(copiar.copiar && copiar.bytes.is_empty());
+        let pegar = interpretar(&[tecla(Key::V, m)], false, false);
+        assert!(pegar.pegar_del_portapapeles && pegar.bytes.is_empty());
+    }
+
+    #[test]
+    fn alt_mas_letra_envia_escape_y_la_letra() {
+        let eventos = [tecla(Key::B, Modifiers::ALT), Event::Text("b".into())];
+        assert_eq!(interpretar(&eventos, false, false).bytes, b"\x1bb");
+    }
+
+    #[test]
+    fn ctrl_mas_letra_envia_el_caracter_de_control() {
+        let eventos = [tecla(Key::Z, Modifiers::CTRL)];
+        assert_eq!(interpretar(&eventos, false, false).bytes, [0x1a]);
+    }
+
+    #[test]
+    fn mayus_repag_mueve_el_historial() {
+        let eventos = [
+            tecla(Key::PageUp, Modifiers::SHIFT),
+            tecla(Key::PageUp, Modifiers::SHIFT),
+            tecla(Key::PageDown, Modifiers::SHIFT),
+        ];
+        let entrada = interpretar(&eventos, false, false);
+        assert_eq!(entrada.paginas, 1);
+        assert!(entrada.bytes.is_empty());
+    }
 }
