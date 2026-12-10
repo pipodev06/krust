@@ -1,0 +1,117 @@
+//! Ventana de ajustes: edita la configuración y la aplica en vivo.
+
+use eframe::egui;
+
+use crate::configuracion::{Configuracion, Tema};
+
+#[derive(Default)]
+pub struct Ajustes {
+    pub abierta: bool,
+    borrador: Configuracion,
+    mensaje: Option<String>,
+}
+
+impl Ajustes {
+    /// Abre la ventana con una copia de la configuración vigente.
+    pub fn abrir(&mut self, actual: &Configuracion) {
+        self.borrador = actual.clone();
+        self.mensaje = None;
+        self.abierta = true;
+    }
+
+    /// Dibuja la ventana. Devuelve la configuración nueva cuando el usuario pulsa «Guardar».
+    pub fn mostrar(&mut self, ctx: &egui::Context) -> Option<Configuracion> {
+        if !self.abierta {
+            return None;
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.abierta = false;
+            return None;
+        }
+
+        let mut guardar = false;
+        let mut cancelar = false;
+        let mut abierta = true;
+        egui::Window::new("Ajustes")
+            .open(&mut abierta)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .default_width(420.0)
+            .show(ctx, |ui| {
+                egui::Grid::new("ajustes")
+                    .num_columns(2)
+                    .spacing([16.0, 12.0])
+                    .show(ui, |ui| {
+                        ui.label("Tema");
+                        ui.horizontal(|ui| {
+                            for (valor, nombre) in [
+                                (Tema::Sistema, "Sistema"),
+                                (Tema::Oscuro, "Oscuro"),
+                                (Tema::Claro, "Claro"),
+                            ] {
+                                ui.selectable_value(&mut self.borrador.tema, valor, nombre);
+                            }
+                        });
+                        ui.end_row();
+
+                        ui.label("Tamaño de fuente");
+                        ui.add(
+                            egui::Slider::new(&mut self.borrador.tamano_fuente, 8.0..=48.0)
+                                .step_by(1.0),
+                        );
+                        ui.end_row();
+
+                        ui.label("Archivo de fuente");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.borrador.fuente)
+                                .hint_text("Vacío: fuente incluida")
+                                .desired_width(240.0),
+                        );
+                        ui.end_row();
+
+                        ui.label("Shell");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.borrador.shell)
+                                .hint_text("Vacío: el del sistema")
+                                .desired_width(240.0),
+                        );
+                        ui.end_row();
+
+                        ui.label("Líneas de historial");
+                        ui.add(
+                            egui::DragValue::new(&mut self.borrador.lineas_historial)
+                                .range(0..=1_000_000)
+                                .speed(100),
+                        );
+                        ui.end_row();
+                    });
+
+                ui.add_space(8.0);
+                ui.weak("El shell y el historial se aplican a los paneles nuevos.");
+                if let Some(mensaje) = &self.mensaje {
+                    ui.colored_label(ui.visuals().error_fg_color, mensaje);
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    guardar = ui.button("Guardar").clicked();
+                    cancelar = ui.button("Cancelar").clicked();
+                });
+            });
+
+        if !abierta || cancelar {
+            self.abierta = false;
+            return None;
+        }
+        if guardar {
+            match self.borrador.guardar() {
+                Ok(()) => {
+                    self.abierta = false;
+                    return Some(self.borrador.clone());
+                }
+                Err(error) => self.mensaje = Some(error),
+            }
+        }
+        None
+    }
+}

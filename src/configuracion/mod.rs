@@ -2,10 +2,10 @@
 
 use std::path::PathBuf;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// Qué tema usar: el del sistema o uno fijo.
-#[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Tema {
     #[default]
@@ -14,7 +14,7 @@ pub enum Tema {
     Claro,
 }
 
-#[derive(Deserialize, Clone, PartialEq, Debug)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct Configuracion {
     pub tema: Tema,
@@ -69,6 +69,19 @@ impl Configuracion {
         Ok(configuracion)
     }
 
+    /// Escribe la configuración en el archivo del usuario.
+    pub fn guardar(&self) -> Result<(), String> {
+        let ruta = Self::ruta().ok_or("No se encontró la carpeta de configuración.")?;
+        if let Some(carpeta) = ruta.parent() {
+            std::fs::create_dir_all(carpeta)
+                .map_err(|e| format!("No se pudo crear la carpeta de configuración: {e}"))?;
+        }
+        let cuerpo = toml::to_string_pretty(self)
+            .map_err(|e| format!("No se pudo preparar la configuración: {e}"))?;
+        let texto = format!("# Configuración de colmena.\n\n{cuerpo}");
+        std::fs::write(&ruta, texto)
+            .map_err(|e| format!("No se pudo guardar la configuración: {e}"))
+    }
     /// Ruta del archivo: `<carpeta de configuración>/colmena/config.toml`.
     pub fn ruta() -> Option<PathBuf> {
         Some(dirs::config_dir()?.join("colmena").join("config.toml"))

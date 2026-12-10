@@ -1,5 +1,6 @@
 //! Ventana: pestañas, paneles divididos, barra de estado y atajos.
 
+mod ajustes;
 mod disposicion;
 mod entrada;
 mod panel;
@@ -31,6 +32,7 @@ pub struct AplicacionColmena {
     /// Mensaje de la configuración (error al leerla), para la barra de estado.
     aviso: Option<String>,
     titulo_aplicado: String,
+    ajustes: ajustes::Ajustes,
 }
 
 /// Lo que piden los atajos de teclado en un cuadro.
@@ -42,6 +44,7 @@ enum Orden {
     PestanaSiguiente,
     PestanaAnterior,
     Foco(Direccion),
+    Ajustes,
 }
 
 fn atajos(ctx: &egui::Context) -> Vec<Orden> {
@@ -62,6 +65,7 @@ fn atajos(ctx: &egui::Context) -> Vec<Orden> {
         (ctrl_mayus, Key::W, Orden::CerrarPanel),
         (ctrl_mayus, Key::Tab, Orden::PestanaAnterior),
         (Modifiers::CTRL, Key::Tab, Orden::PestanaSiguiente),
+        (Modifiers::CTRL, Key::Comma, Orden::Ajustes),
         (alt_mayus, Key::ArrowLeft, Orden::Foco(Direccion::Izquierda)),
         (alt_mayus, Key::ArrowRight, Orden::Foco(Direccion::Derecha)),
         (alt_mayus, Key::ArrowUp, Orden::Foco(Direccion::Arriba)),
@@ -93,6 +97,7 @@ impl AplicacionColmena {
             siguiente_id: 0,
             aviso,
             titulo_aplicado: String::new(),
+            ajustes: Default::default(),
         };
         aplicacion.nueva_pestana(contexto);
         aplicacion
@@ -168,6 +173,7 @@ impl AplicacionColmena {
     fn aplicar(&mut self, ctx: &egui::Context, orden: Orden) {
         match orden {
             Orden::NuevaPestana => self.nueva_pestana(ctx),
+            Orden::Ajustes => self.ajustes.abrir(&self.configuracion),
             Orden::Dividir(eje) => self.dividir(ctx, eje),
             Orden::CerrarPanel => {
                 let id = self.pestanas[self.activa].enfocado;
@@ -187,6 +193,17 @@ impl AplicacionColmena {
                 }
             }
         }
+    }
+
+    /// Aplica en vivo la configuración guardada desde los ajustes.
+    fn aplicar_configuracion(&mut self, ctx: &egui::Context, nueva: Configuracion) {
+        tema::aplicar(ctx, nueva.tema);
+        self.aviso = if nueva.fuente != self.configuracion.fuente {
+            cargar_fuente(ctx, &nueva.fuente)
+        } else {
+            None
+        };
+        self.configuracion = nueva;
     }
 
     fn titulo_de(&self, pestana: &Pestana) -> String {
@@ -216,6 +233,7 @@ impl AplicacionColmena {
             Elegir(usize),
             Cerrar(usize),
             Nueva,
+            Ajustes,
         }
         let mut accion = None;
         let titulos: Vec<String> = self.pestanas.iter().map(|p| self.titulo_de(p)).collect();
@@ -300,6 +318,23 @@ impl AplicacionColmena {
                 if resp.clicked() {
                     accion = Some(Accion::Nueva);
                 }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (rect, resp) =
+                        ui.allocate_exact_size(egui::vec2(72.0, 28.0), egui::Sense::CLICK);
+                    if resp.hovered() {
+                        ui.painter().rect_filled(rect, 4.0, paleta.superficie_2);
+                    }
+                    ui.painter().text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "Ajustes",
+                        fuente.clone(),
+                        paleta.texto_tenue,
+                    );
+                    if resp.clicked() {
+                        accion = Some(Accion::Ajustes);
+                    }
+                });
             });
         });
 
@@ -308,6 +343,7 @@ impl AplicacionColmena {
             Some(Accion::Elegir(i)) => self.activa = i,
             Some(Accion::Cerrar(i)) => self.cerrar_pestana(&ctx, i),
             Some(Accion::Nueva) => self.nueva_pestana(&ctx),
+            Some(Accion::Ajustes) => self.ajustes.abrir(&self.configuracion),
             None => {}
         }
     }
@@ -371,7 +407,7 @@ impl AplicacionColmena {
             {
                 panel.redimensionar(columnas, filas);
             }
-            if con_foco {
+            if con_foco && !self.ajustes.abierta {
                 // Tab y las flechas son del shell, no de la navegación de egui.
                 let respuesta = &medidas.respuesta;
                 respuesta.request_focus();
@@ -441,7 +477,11 @@ impl eframe::App for AplicacionColmena {
         let ctx = ui.ctx().clone();
         let paleta = tema::paleta_actual(&ctx);
 
+        let ajustes_abiertos = self.ajustes.abierta;
         for orden in atajos(&ctx) {
+            if ajustes_abiertos {
+                break;
+            }
             if self.pestanas.is_empty() {
                 break;
             }
@@ -462,7 +502,7 @@ impl eframe::App for AplicacionColmena {
         }
 
         let enfocado = self.pestanas[self.activa].enfocado;
-        if let Some(panel) = self.paneles.get_mut(&enfocado) {
+        if !ajustes_abiertos && let Some(panel) = self.paneles.get_mut(&enfocado) {
             panel.enviar_entrada(&ctx);
         }
 
@@ -475,6 +515,9 @@ impl eframe::App for AplicacionColmena {
         for panel in self.paneles.values_mut() {
             panel.enviar_salida_de_vista();
         }
+        if let Some(nueva) = self.ajustes.mostrar(&ctx) {
+            self.aplicar_configuracion(&ctx, nueva);
+        }
         if !self.pestanas.is_empty() {
             self.actualizar_titulo(&ctx);
         }
@@ -486,6 +529,7 @@ impl eframe::App for AplicacionColmena {
 fn cargar_fuente(ctx: &egui::Context, ruta: &str) -> Option<String> {
     let ruta = ruta.trim();
     if ruta.is_empty() {
+        ctx.set_fonts(egui::FontDefinitions::default());
         return None;
     }
     let bytes = match std::fs::read(ruta) {
