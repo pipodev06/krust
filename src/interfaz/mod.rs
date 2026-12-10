@@ -18,6 +18,7 @@ use eframe::egui;
 use crate::configuracion::{AnchoPestanas, Configuracion, Perfil};
 use atajos::{Orden, Tabla};
 use disposicion::{Eje, Nodo};
+use panel::Actividad;
 use panel::Panel;
 
 /// Una pestaña: sus paneles repartidos en un árbol y cuál tiene el foco.
@@ -256,6 +257,30 @@ impl AplicacionColmena {
         }
     }
 
+    /// Marca qué paneles trabajaron, terminaron o sonaron la campana sin que se vieran, y pide
+    /// atención a la ventana (parpadeo en la barra de tareas) cuando no está en primer plano.
+    fn revisar_avisos(&mut self, ctx: &egui::Context) {
+        let ventana_activa = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        let a_la_vista = if ventana_activa {
+            self.pestanas[self.activa].nodo.hojas()
+        } else {
+            Vec::new()
+        };
+        let mut pendiente = None;
+        let mut avisar = false;
+        for (id, panel) in &mut self.paneles {
+            avisar |= panel.actualizar_aviso(a_la_vista.contains(id), &mut pendiente);
+        }
+        if avisar && !ventana_activa {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                egui::UserAttentionType::Informational,
+            ));
+        }
+        if let Some(falta) = pendiente {
+            ctx.request_repaint_after(falta);
+        }
+    }
+
     /// Menú de perfiles bajo el botón «▾»: elegir uno abre una pestaña con él.
     #[allow(deprecated)]
     fn mostrar_menu_perfiles(&mut self, ctx: &egui::Context) {
@@ -387,7 +412,7 @@ impl AplicacionColmena {
                         .painter()
                         .layout_no_wrap(recortado, fuente.clone(), color);
                     let ancho = match self.configuracion.ancho_pestanas {
-                        AnchoPestanas::Dinamico => galeria.size().x + 16.0 + 24.0,
+                        AnchoPestanas::Dinamico => galeria.size().x + 16.0 + 24.0 + 12.0,
                         AnchoPestanas::Fijo => self.configuracion.ancho_pestana,
                     };
                     let tam = egui::vec2(ancho, 28.0);
@@ -419,10 +444,31 @@ impl AplicacionColmena {
                         );
                         ui.painter().rect_filled(barra, 0.0, paleta.primario);
                     }
+                    let mayor = self.pestanas[i]
+                        .nodo
+                        .hojas()
+                        .iter()
+                        .filter_map(|id| self.paneles.get(id))
+                        .map(|p| p.aviso_actividad)
+                        .max()
+                        .unwrap_or_default();
+                    let punto = match mayor {
+                        Actividad::Ninguna => None,
+                        Actividad::Trabajando => Some(paleta.texto_tenue),
+                        Actividad::Lista => Some(paleta.exito),
+                        Actividad::Campana => Some(paleta.advertencia),
+                    };
+                    if let Some(color_punto) = punto {
+                        ui.painter().circle_filled(
+                            egui::pos2(rect.max.x - 36.0, rect.center().y),
+                            3.0,
+                            color_punto,
+                        );
+                    }
                     // El título no pasa del botón de cerrar, aunque la pestaña sea fija y estrecha.
                     let zona_titulo = egui::Rect::from_min_max(
                         rect.min,
-                        egui::pos2(rect.max.x - 24.0, rect.max.y),
+                        egui::pos2(rect.max.x - 44.0, rect.max.y),
                     );
                     ui.painter().with_clip_rect(zona_titulo).galley(
                         egui::pos2(rect.min.x + 8.0, rect.center().y - galeria.size().y / 2.0),
@@ -741,6 +787,8 @@ impl eframe::App for AplicacionColmena {
         if self.pestanas.is_empty() {
             return;
         }
+
+        self.revisar_avisos(&ctx);
 
         let enfocado = self.pestanas[self.activa].enfocado;
         self.avisar_foco(&ctx, enfocado);

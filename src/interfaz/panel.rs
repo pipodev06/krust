@@ -1,6 +1,7 @@
 //! Un panel: un shell con su grilla, su emulador y su estado de vista.
 
 use eframe::egui;
+use std::time::{Duration, Instant};
 
 use super::entrada;
 use super::vista_terminal::EstadoVista;
@@ -25,7 +26,27 @@ pub struct Panel {
     pub vista: EstadoVista,
     /// Perfil con el que se abrió; los paneles nuevos de la misma pestaña lo heredan.
     pub perfil: Perfil,
+    /// Aviso pendiente de ver (solo se llena si el panel no está a la vista).
+    pub aviso_actividad: Actividad,
+    ultima_salida: Instant,
+    campana_avisada: bool,
 }
+
+/// Lo que pasó en un panel mientras no se miraba.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Debug)]
+pub enum Actividad {
+    #[default]
+    Ninguna,
+    /// Está escribiendo salida ahora mismo.
+    Trabajando,
+    /// Escribió y se quedó en silencio: terminó o espera respuesta.
+    Lista,
+    /// El programa envió BEL.
+    Campana,
+}
+
+/// Segundos de silencio tras los que una salida se considera terminada.
+const SILENCIO: Duration = Duration::from_secs(3);
 
 impl Panel {
     pub fn nuevo(contexto: &egui::Context, configuracion: &Configuracion, perfil: Perfil) -> Self {
@@ -54,6 +75,9 @@ impl Panel {
             aviso,
             vista: EstadoVista::default(),
             perfil,
+            aviso_actividad: Actividad::Ninguna,
+            ultima_salida: Instant::now(),
+            campana_avisada: false,
         }
     }
 
@@ -66,10 +90,18 @@ impl Panel {
         while let Ok(evento) = sesion.receptor.try_recv() {
             match evento {
                 EventoPty::Datos(bytes) => {
+                    self.ultima_salida = Instant::now();
+                    if self.aviso_actividad != Actividad::Campana {
+                        self.aviso_actividad = Actividad::Trabajando;
+                    }
                     self.emulador.procesar(&mut self.grilla, &bytes);
                     let respuestas = self.emulador.tomar_respuestas();
                     if !respuestas.is_empty() {
                         sesion.escribir(&respuestas);
+                    }
+                    if std::mem::take(&mut self.grilla.campana) {
+                        self.aviso_actividad = Actividad::Campana;
+                        self.campana_avisada = false;
                     }
                 }
                 EventoPty::Terminado => {
@@ -79,6 +111,31 @@ impl Panel {
             }
         }
         false
+    }
+
+    /// Actualiza el aviso según si el panel se está viendo. Devuelve `true` si cambió a «lista»
+    /// o «campana» en este cuadro (para avisar a la ventana); `pendiente` recibe cuánto falta
+    /// para el siguiente cambio, si lo hay.
+    pub fn actualizar_aviso(&mut self, visto: bool, pendiente: &mut Option<Duration>) -> bool {
+        if visto {
+            self.aviso_actividad = Actividad::Ninguna;
+            return false;
+        }
+        match self.aviso_actividad {
+            Actividad::Campana => !std::mem::replace(&mut self.campana_avisada, true),
+            Actividad::Trabajando => {
+                let silencio = self.ultima_salida.elapsed();
+                if silencio >= SILENCIO {
+                    self.aviso_actividad = Actividad::Lista;
+                    true
+                } else {
+                    let falta = SILENCIO - silencio;
+                    *pendiente = Some(pendiente.map_or(falta, |p| p.min(falta)));
+                    false
+                }
+            }
+            _ => false,
+        }
     }
 
     /// Colores del tema para contestar a las consultas del programa (OSC 10 y 11).

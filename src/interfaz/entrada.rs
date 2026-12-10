@@ -113,6 +113,8 @@ fn procesar_tecla(
     }
 
     match tecla {
+        // Mayús+Intro o Alt+Intro: salto de línea sin enviar (Claude Code, PSReadLine, readline).
+        Key::Enter if m.shift || m.alt => entrada.bytes.extend_from_slice(&[0x1b, b'\r']),
         Key::Enter => entrada.bytes.push(b'\r'),
         Key::Backspace if m.ctrl => entrada.bytes.extend_from_slice(ctrl_retroceso),
         Key::Backspace if m.alt => entrada.bytes.extend_from_slice(&[0x1b, 0x7f]),
@@ -294,6 +296,18 @@ mod pruebas {
     fn ctrl_mas_letra_envia_el_caracter_de_control() {
         let eventos = [tecla(Key::Z, Modifiers::CTRL)];
         assert_eq!(interpretar(&eventos, false, false, &[0x17]).bytes, [0x1a]);
+    }
+
+    #[test]
+    fn mayus_intro_envia_escape_y_retorno() {
+        let mayus = Modifiers {
+            shift: true,
+            ..Modifiers::NONE
+        };
+        let con = interpretar(&[tecla(Key::Enter, mayus)], false, false, &[0x17]);
+        assert_eq!(con.bytes, b"\x1b\r");
+        let sin = interpretar(&[tecla(Key::Enter, Modifiers::NONE)], false, false, &[0x17]);
+        assert_eq!(sin.bytes, b"\r");
     }
 
     #[test]

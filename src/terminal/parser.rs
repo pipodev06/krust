@@ -90,6 +90,7 @@ impl Perform for Manejador<'_> {
 
     fn execute(&mut self, byte: u8) {
         match byte {
+            0x07 => self.grilla.campana = true,
             0x0a..=0x0c => self.grilla.salto_linea(),
             0x0d => self.grilla.cursor.0 = 0,
             0x08 => self.grilla.cursor.0 = self.grilla.cursor.0.saturating_sub(1),
@@ -629,6 +630,15 @@ mod pruebas {
         assert_eq!(g.directorio, "D:\\projects");
         escribir(&mut g, "\x1b]7;file:///home/piter\x07");
         assert_eq!(g.directorio, "/home/piter");
+    }
+
+    #[test]
+    fn bel_marca_la_campana_pero_no_el_titulo_osc() {
+        let mut g = Grilla::nueva(10, 3);
+        escribir(&mut g, "\x1b]0;titulo\x07");
+        assert!(!g.campana, "el BEL que cierra un OSC no es una campana");
+        escribir(&mut g, "a\x07");
+        assert!(g.campana);
     }
 
     #[test]

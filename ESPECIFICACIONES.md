@@ -118,6 +118,7 @@ Maqueta HTML aprobada el 2026-12-10 (ventana principal oscura y clara, paneles d
 - [x] Revisión posterior: renderizador glow, ajustes en la app, barra de título propia, zoom con Ctrl+rueda, carpeta actual por OSC 7 / 9;9. La fase 9 (versión, CI, instalador, logo) queda en pausa hasta nueva revisión.
 - [x] Personalización: esquemas de colores (dracula, nord, gruvbox, tokyo-night, solarized) y colores propios, cursor (forma y parpadeo), márgenes, interlineado y perfiles de shell con menú junto al «+» (Ctrl+Mayús+1..9).
 - [x] Atajos editables (`[atajos]` en config.toml), reordenar pestañas (arrastrar o Ctrl+Mayús+RePág/AvPág), Ctrl+Retroceso borra palabra, ancho de pestañas dinámico o fijo.
+- [x] Mayús+Intro inserta salto de línea (ESC CR) y aviso de actividad por pestaña (punto gris trabajando, verde en silencio tras 3 s, ámbar con campana; parpadeo en la barra de tareas si la ventana no está activa).
 
 Requisito descubierto: ConPTY consulta la posición del cursor (`ESC[6n`) y no continúa hasta recibir `ESC[fila;colR`. El parser de la fase 3 debe seguir respondiendo esa consulta. Además, en Windows la lectura del PTY no termina al salir el shell: el fin se detecta esperando al proceso hijo.
 

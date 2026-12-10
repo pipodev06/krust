@@ -129,6 +129,8 @@ pub struct Grilla {
     pub titulo: String,
     /// Carpeta actual si el shell la anuncia (OSC 7 u OSC 9;9).
     pub directorio: String,
+    /// El programa envió BEL (0x07); el panel lo recoge para avisar al usuario.
+    pub campana: bool,
 }
 
 /// Zona seleccionada. Cada punto es (columna, línea absoluta); la línea absoluta
@@ -213,6 +215,7 @@ impl Grilla {
             parpadeo_app: None,
             titulo: String::new(),
             directorio: String::new(),
+            campana: false,
         }
     }
 
