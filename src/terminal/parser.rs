@@ -176,10 +176,12 @@ impl Perform for Manejador<'_> {
         }
         if intermedios == b" " && accion == 'q' {
             let forma = params.iter().next().map_or(0, |sub| sub[0]);
-            self.grilla.forma_cursor = match forma {
-                3 | 4 => FormaCursor::Subrayado,
-                5 | 6 => FormaCursor::Barra,
-                _ => FormaCursor::Bloque,
+            // 0 vuelve a lo configurado; impares parpadean y pares no.
+            (self.grilla.forma_cursor_app, self.grilla.parpadeo_app) = match forma {
+                1 | 2 => (Some(FormaCursor::Bloque), Some(forma == 1)),
+                3 | 4 => (Some(FormaCursor::Subrayado), Some(forma == 3)),
+                5 | 6 => (Some(FormaCursor::Barra), Some(forma == 5)),
+                _ => (None, None),
             };
             return;
         }
@@ -605,11 +607,13 @@ mod pruebas {
         use super::super::grilla::FormaCursor;
         let mut g = Grilla::nueva(10, 2);
         escribir(&mut g, "\x1b[6 q");
-        assert_eq!(g.forma_cursor, FormaCursor::Barra);
-        escribir(&mut g, "\x1b[4 q");
-        assert_eq!(g.forma_cursor, FormaCursor::Subrayado);
+        assert_eq!(g.forma_cursor_app, Some(FormaCursor::Barra));
+        assert_eq!(g.parpadeo_app, Some(false));
+        escribir(&mut g, "\x1b[3 q");
+        assert_eq!(g.forma_cursor_app, Some(FormaCursor::Subrayado));
+        assert_eq!(g.parpadeo_app, Some(true));
         escribir(&mut g, "\x1b[0 q");
-        assert_eq!(g.forma_cursor, FormaCursor::Bloque);
+        assert_eq!(g.forma_cursor_app, None);
         escribir(&mut g, "\x1b[?1004h");
         assert!(g.reportar_foco);
         escribir(&mut g, "\x1b[?1004l");

@@ -526,7 +526,13 @@ impl AplicacionColmena {
         let enfocado = self.pestanas[self.activa].enfocado;
         let varios = rects.len() > 1;
         let mut nuevo_foco = None;
-        let tamano = self.configuracion.tamano_fuente;
+        let apariencia = vista_terminal::Apariencia {
+            tamano_fuente: self.configuracion.tamano_fuente,
+            margen: self.configuracion.margen,
+            interlineado: self.configuracion.interlineado,
+            cursor_forma: self.configuracion.cursor_forma,
+            cursor_parpadeo: self.configuracion.cursor_parpadeo,
+        };
 
         for (id, rect) in rects {
             let Some(panel) = self.paneles.get_mut(&id) else {
@@ -538,7 +544,7 @@ impl AplicacionColmena {
                 &mut hijo,
                 &mut panel.grilla,
                 paleta,
-                tamano,
+                &apariencia,
                 &mut panel.vista,
                 con_foco,
             );

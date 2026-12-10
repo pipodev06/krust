@@ -3,6 +3,7 @@
 use eframe::egui;
 
 use crate::configuracion::{Configuracion, Tema};
+use crate::terminal::grilla::FormaCursor;
 
 #[derive(Default)]
 pub struct Ajustes {
@@ -75,6 +76,32 @@ impl Ajustes {
                         ui.add(
                             egui::Slider::new(&mut self.borrador.tamano_fuente, 8.0..=48.0)
                                 .step_by(1.0),
+                        );
+                        ui.end_row();
+
+                        ui.label("Cursor");
+                        ui.horizontal(|ui| {
+                            for (valor, nombre) in [
+                                (FormaCursor::Bloque, "Bloque"),
+                                (FormaCursor::Barra, "Barra"),
+                                (FormaCursor::Subrayado, "Subrayado"),
+                            ] {
+                                ui.selectable_value(&mut self.borrador.cursor_forma, valor, nombre);
+                            }
+                            ui.checkbox(&mut self.borrador.cursor_parpadeo, "Parpadeo");
+                        });
+                        ui.end_row();
+
+                        ui.label("Margen");
+                        ui.add(
+                            egui::Slider::new(&mut self.borrador.margen, 0.0..=64.0).step_by(2.0),
+                        );
+                        ui.end_row();
+
+                        ui.label("Interlineado");
+                        ui.add(
+                            egui::Slider::new(&mut self.borrador.interlineado, 1.0..=2.5)
+                                .step_by(0.05),
                         );
                         ui.end_row();
 

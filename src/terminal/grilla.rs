@@ -72,7 +72,8 @@ pub enum ModoRaton {
 }
 
 /// Forma del cursor (DECSCUSR).
-#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum FormaCursor {
     #[default]
     Bloque,
@@ -120,7 +121,10 @@ pub struct Grilla {
     pub raton_sgr: bool,
     /// Modo 1004: avisar al programa cuando la ventana gana o pierde el foco.
     pub reportar_foco: bool,
-    pub forma_cursor: FormaCursor,
+    /// Forma que pidió el programa (DECSCUSR); `None` usa la de la configuración.
+    pub forma_cursor_app: Option<FormaCursor>,
+    /// Parpadeo que pidió el programa; `None` usa el de la configuración.
+    pub parpadeo_app: Option<bool>,
     /// Título pedido por el programa (OSC 0 y 2).
     pub titulo: String,
     /// Carpeta actual si el shell la anuncia (OSC 7 u OSC 9;9).
@@ -205,7 +209,8 @@ impl Grilla {
             modo_raton: ModoRaton::Ninguno,
             raton_sgr: false,
             reportar_foco: false,
-            forma_cursor: FormaCursor::Bloque,
+            forma_cursor_app: None,
+            parpadeo_app: None,
             titulo: String::new(),
             directorio: String::new(),
         }
@@ -649,7 +654,8 @@ impl Grilla {
         self.modo_raton = ModoRaton::Ninguno;
         self.raton_sgr = false;
         self.reportar_foco = false;
-        self.forma_cursor = FormaCursor::Bloque;
+        self.forma_cursor_app = None;
+        self.parpadeo_app = None;
     }
 
     // --- Selección ---

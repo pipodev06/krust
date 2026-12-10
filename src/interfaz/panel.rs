@@ -139,6 +139,7 @@ impl Panel {
         }
 
         if !bytes.is_empty() {
+            self.vista.actividad = ctx.input(|i| i.time);
             // Al escribir o pegar, la vista vuelve a la pantalla en vivo y se quita la selección.
             self.grilla.ir_al_final();
             self.grilla.limpiar_seleccion();

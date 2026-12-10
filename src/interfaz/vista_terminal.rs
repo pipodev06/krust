@@ -9,9 +9,18 @@ use crate::terminal::grilla::{
 };
 
 /// Margen interior alrededor del texto (escala de 4 px).
-const MARGEN: f32 = 16.0;
-/// Interlineado respecto del tamaño de fuente.
-const INTERLINEADO: f32 = 1.4;
+const MARGEN_BARRA: f32 = 16.0;
+/// Opciones de aspecto que vienen de la configuración.
+pub struct Apariencia {
+    pub tamano_fuente: f32,
+    pub margen: f32,
+    pub interlineado: f32,
+    pub cursor_forma: FormaCursor,
+    pub cursor_parpadeo: bool,
+}
+
+/// Medio ciclo del parpadeo del cursor, en segundos.
+const MEDIO_PARPADEO: f64 = 0.53;
 
 /// Columnas y filas que caben en el área dibujada.
 pub struct Dimensiones {
@@ -77,24 +86,24 @@ pub fn dibujar(
     ui: &mut egui::Ui,
     grilla: &mut Grilla,
     paleta: &Paleta,
-    tamano_fuente: f32,
+    apariencia: &Apariencia,
     estado: &mut EstadoVista,
     enfocado: bool,
 ) -> Dimensiones {
-    let fuente = FontId::monospace(tamano_fuente);
+    let fuente = FontId::monospace(apariencia.tamano_fuente);
     let ancho_celda = ui
         .painter()
         .layout_no_wrap("M".to_owned(), fuente.clone(), paleta.texto)
         .size()
         .x;
-    let alto_celda = (tamano_fuente * INTERLINEADO).round();
+    let alto_celda = (apariencia.tamano_fuente * apariencia.interlineado).round();
 
     let (area, respuesta) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     let pintor = ui.painter_at(area);
     pintor.rect_filled(area, 0.0, paleta.fondo);
 
-    let origen = area.min + Vec2::splat(MARGEN);
-    let util = area.size() - Vec2::splat(MARGEN * 2.0);
+    let origen = area.min + Vec2::splat(apariencia.margen);
+    let util = area.size() - Vec2::splat(apariencia.margen * 2.0);
     let dimensiones = Dimensiones {
         respuesta: respuesta.clone(),
         columnas: (util.x / ancho_celda).floor().max(0.0) as usize,
@@ -230,8 +239,21 @@ pub fn dibujar(
             origen.y + fila_cursor as f32 * alto_celda,
         );
         let rect_cursor = Rect::from_min_size(esquina, Vec2::new(ancho_celda, alto_celda));
-        if enfocado {
-            let relleno = match grilla.forma_cursor {
+        let forma = grilla.forma_cursor_app.unwrap_or(apariencia.cursor_forma);
+        let parpadea = grilla.parpadeo_app.unwrap_or(apariencia.cursor_parpadeo);
+        // Al escribir, el cursor se queda fijo un momento para no perderlo de vista.
+        let inactivo = ui.input(|i| i.time) - estado.actividad;
+        let encendido = if parpadea && enfocado {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64(MEDIO_PARPADEO));
+            inactivo < 2.0 * MEDIO_PARPADEO || (inactivo / MEDIO_PARPADEO) as i64 % 2 == 0
+        } else {
+            true
+        };
+        if enfocado && !encendido {
+            // Fase apagada del parpadeo: no se dibuja nada.
+        } else if enfocado {
+            let relleno = match forma {
                 FormaCursor::Bloque => rect_cursor,
                 FormaCursor::Subrayado => Rect::from_min_max(
                     Pos2::new(rect_cursor.min.x, rect_cursor.max.y - 2.0),
@@ -252,7 +274,7 @@ pub fn dibujar(
             );
         }
         let caracter = grilla.celda(col_cursor, fila_cursor).caracter;
-        if enfocado && grilla.forma_cursor == FormaCursor::Bloque && caracter != ' ' {
+        if enfocado && encendido && forma == FormaCursor::Bloque && caracter != ' ' {
             pintor.text(
                 esquina,
                 Align2::LEFT_TOP,
@@ -468,11 +490,11 @@ fn dibujar_barra(pintor: &egui::Painter, area: Rect, grilla: &Grilla, paleta: &P
         return;
     }
     let total = (historial + grilla.filas) as f32;
-    let alto_pista = area.height() - MARGEN;
+    let alto_pista = area.height() - MARGEN_BARRA;
     let alto_barra = (alto_pista * grilla.filas as f32 / total).max(24.0);
     // 0 = arriba del todo; el desplazamiento 0 (pantalla en vivo) es abajo del todo.
     let avance = 1.0 - grilla.desplazamiento() as f32 / historial as f32;
-    let y = area.min.y + MARGEN / 2.0 + (alto_pista - alto_barra) * avance;
+    let y = area.min.y + MARGEN_BARRA / 2.0 + (alto_pista - alto_barra) * avance;
     let barra = Rect::from_min_size(Pos2::new(area.max.x - 10.0, y), Vec2::new(6.0, alto_barra));
     pintor.rect_filled(barra, 3.0, paleta.borde);
 }
@@ -488,5 +510,7 @@ pub struct EstadoVista {
     pub salida: Vec<u8>,
     /// Pasos de zoom pedidos con Ctrl y la rueda; la aplicación los recoge.
     pub zoom: i32,
+    /// Instante (segundos de egui) de la última tecla enviada; fija el cursor al escribir.
+    pub actividad: f64,
     resto_zoom: f32,
 }

@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::terminal::grilla::FormaCursor;
+
 /// Colores sueltos (`#rrggbb`) que se aplican encima del esquema elegido. Vacío = sin cambio.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
 #[serde(default)]
@@ -35,6 +37,13 @@ pub struct Configuracion {
     pub colores: Colores,
     /// Tamaño de la fuente en puntos.
     pub tamano_fuente: f32,
+    /// Forma del cursor cuando el programa no pide otra: bloque, barra o subrayado.
+    pub cursor_forma: FormaCursor,
+    pub cursor_parpadeo: bool,
+    /// Espacio, en píxeles, entre el borde del panel y el texto.
+    pub margen: f32,
+    /// Alto de línea respecto del tamaño de la fuente (1.0 a 2.5).
+    pub interlineado: f32,
     /// Ruta a un archivo `.ttf` u `.otf` monoespaciado; vacío usa la fuente incluida.
     pub fuente: String,
     /// Programa que se lanza en vez del shell por defecto; vacío usa el de siempre.
@@ -52,6 +61,10 @@ impl Default for Configuracion {
             esquema: "colmena".to_owned(),
             colores: Colores::default(),
             tamano_fuente: 14.0,
+            cursor_forma: FormaCursor::Bloque,
+            cursor_parpadeo: false,
+            margen: 16.0,
+            interlineado: 1.4,
             fuente: String::new(),
             shell: String::new(),
             integracion_shell: true,
@@ -73,6 +86,14 @@ esquema = \"colmena\"
 # Tamaño de la fuente (entre 8 y 48)
 tamano_fuente = 14
 
+# Cursor: \"bloque\", \"barra\" o \"subrayado\"; los programas pueden pedir otro.
+cursor_forma = \"bloque\"
+cursor_parpadeo = false
+
+# Espacio entre el borde y el texto (px) y alto de línea (1.0 a 2.5)
+margen = 16
+interlineado = 1.4
+
 # Ruta a una fuente monoespaciada (.ttf u .otf). Vacío usa la fuente incluida.
 # Ejemplo en Windows: \"C:/Windows/Fonts/CascadiaMono.ttf\"
 fuente = \"\"
@@ -93,6 +114,8 @@ impl Configuracion {
         let mut configuracion: Self =
             toml::from_str(texto).map_err(|e| format!("Configuración inválida: {e}"))?;
         configuracion.tamano_fuente = configuracion.tamano_fuente.clamp(8.0, 48.0);
+        configuracion.margen = configuracion.margen.clamp(0.0, 64.0);
+        configuracion.interlineado = configuracion.interlineado.clamp(1.0, 2.5);
         let c = &configuracion.colores;
         for texto in [&c.fondo, &c.texto, &c.primario].into_iter().chain(&c.ansi) {
             if !texto.is_empty() && !crate::interfaz::es_color_valido(texto) {
