@@ -46,6 +46,35 @@ struct Manejador<'a> {
     colores_tema: (Rgb, Rgb),
 }
 
+/// Ruta que contiene una URL `file://equipo/ruta`, sin codificación de porcentaje.
+fn ruta_de_url(url: &str) -> Option<String> {
+    let resto = url.strip_prefix("file://")?;
+    let ruta = &resto[resto.find('/')?..];
+    // En Windows llega como `/C:/Users/...`.
+    let bytes = ruta.as_bytes();
+    let ruta = if bytes.len() > 2 && bytes[2] == b':' {
+        &ruta[1..]
+    } else {
+        ruta
+    };
+    let mut salida = Vec::new();
+    let mut i = 0;
+    let origen = ruta.as_bytes();
+    while i < origen.len() {
+        if origen[i] == b'%'
+            && let Some(hex) = ruta.get(i + 1..i + 3)
+            && let Ok(valor) = u8::from_str_radix(hex, 16)
+        {
+            salida.push(valor);
+            i += 3;
+        } else {
+            salida.push(origen[i]);
+            i += 1;
+        }
+    }
+    Some(String::from_utf8_lossy(&salida).chars().take(500).collect())
+}
+
 /// Primer valor del parámetro `indice`, o `defecto` si falta o es 0.
 fn parametro(valores: &[u16], indice: usize, defecto: usize) -> usize {
     match valores.get(indice) {
@@ -88,6 +117,18 @@ impl Perform for Manejador<'_> {
                 String::from_utf8_lossy(numero)
             );
             self.respuestas.extend_from_slice(respuesta.as_bytes());
+            return;
+        }
+        // OSC 7 (`file://equipo/ruta`) y OSC 9;9 (`ruta`) anuncian la carpeta actual.
+        if let [b"7", url, ..] = params {
+            if let Some(ruta) = ruta_de_url(&String::from_utf8_lossy(url)) {
+                self.grilla.directorio = ruta;
+            }
+            return;
+        }
+        if let [b"9", b"9", ruta, ..] = params {
+            let ruta = String::from_utf8_lossy(ruta);
+            self.grilla.directorio = ruta.trim_matches('"').chars().take(500).collect();
             return;
         }
         // OSC 0 y 2 fijan el título de la ventana.
@@ -573,6 +614,17 @@ mod pruebas {
         assert!(g.reportar_foco);
         escribir(&mut g, "\x1b[?1004l");
         assert!(!g.reportar_foco);
+    }
+
+    #[test]
+    fn la_carpeta_actual_se_lee_de_osc_7_y_osc_9_9() {
+        let mut g = Grilla::nueva(20, 2);
+        escribir(&mut g, "\x1b]7;file://equipo/C:/Mis%20cosas/src\x07");
+        assert_eq!(g.directorio, "C:/Mis cosas/src");
+        escribir(&mut g, "\x1b]9;9;\"D:\\projects\"\x1b\\");
+        assert_eq!(g.directorio, "D:\\projects");
+        escribir(&mut g, "\x1b]7;file:///home/piter\x07");
+        assert_eq!(g.directorio, "/home/piter");
     }
 
     #[test]

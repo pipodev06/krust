@@ -301,6 +301,15 @@ fn manejar_rueda(ui: &egui::Ui, grilla: &mut Grilla, g: &Geometria, estado: &mut
     if !ui.rect_contains_pointer(g.area) {
         return;
     }
+    // Ctrl y la rueda cambian el tamaño de la fuente en lugar de recorrer el historial.
+    let zoom = ui.input(|i| i.zoom_delta());
+    if zoom != 1.0 {
+        estado.resto_zoom += zoom.ln();
+        let pasos = (estado.resto_zoom / 0.2).trunc();
+        estado.resto_zoom -= pasos * 0.2;
+        estado.zoom += pasos as i32;
+        return;
+    }
     // Las fracciones de línea se acumulan para que el scroll lento del trackpad funcione.
     estado.resto_rueda += ui.input(|i| i.smooth_scroll_delta.y) / g.alto_celda;
     let lineas = estado.resto_rueda.trunc();
@@ -474,4 +483,7 @@ pub struct EstadoVista {
     ultima_celda: Option<(usize, usize)>,
     /// Bytes que la vista quiere enviar al shell (ratón y rueda); la aplicación los recoge.
     pub salida: Vec<u8>,
+    /// Pasos de zoom pedidos con Ctrl y la rueda; la aplicación los recoge.
+    pub zoom: i32,
+    resto_zoom: f32,
 }

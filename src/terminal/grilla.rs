@@ -123,6 +123,8 @@ pub struct Grilla {
     pub forma_cursor: FormaCursor,
     /// Título pedido por el programa (OSC 0 y 2).
     pub titulo: String,
+    /// Carpeta actual si el shell la anuncia (OSC 7 u OSC 9;9).
+    pub directorio: String,
 }
 
 /// Zona seleccionada. Cada punto es (columna, línea absoluta); la línea absoluta
@@ -205,6 +207,7 @@ impl Grilla {
             reportar_foco: false,
             forma_cursor: FormaCursor::Bloque,
             titulo: String::new(),
+            directorio: String::new(),
         }
     }
 

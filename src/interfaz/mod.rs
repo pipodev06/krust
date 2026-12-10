@@ -37,6 +37,60 @@ pub struct AplicacionColmena {
     foco_reportado: Option<usize>,
 }
 
+/// Botones de la ventana, que dibujamos nosotros porque no usa el marco del sistema.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Control {
+    Minimizar,
+    Maximizar,
+    Cerrar,
+}
+
+fn dibujar_control(
+    pintor: &egui::Painter,
+    centro: egui::Pos2,
+    control: Control,
+    maximizada: bool,
+    color: egui::Color32,
+) {
+    let trazo = egui::Stroke::new(1.0, color);
+    let r = 5.0;
+    match control {
+        Control::Minimizar => {
+            pintor.line_segment(
+                [centro + egui::vec2(-r, 0.0), centro + egui::vec2(r, 0.0)],
+                trazo,
+            );
+        }
+        Control::Maximizar if maximizada => {
+            let atras =
+                egui::Rect::from_center_size(centro + egui::vec2(1.5, -1.5), egui::vec2(8.0, 8.0));
+            let frente =
+                egui::Rect::from_center_size(centro + egui::vec2(-1.0, 1.0), egui::vec2(8.0, 8.0));
+            pintor.rect_stroke(atras, 0.0, trazo, egui::StrokeKind::Middle);
+            pintor.rect_filled(frente, 0.0, egui::Color32::TRANSPARENT);
+            pintor.rect_stroke(frente, 0.0, trazo, egui::StrokeKind::Middle);
+        }
+        Control::Maximizar => {
+            pintor.rect_stroke(
+                egui::Rect::from_center_size(centro, egui::vec2(10.0, 10.0)),
+                0.0,
+                trazo,
+                egui::StrokeKind::Middle,
+            );
+        }
+        Control::Cerrar => {
+            pintor.line_segment(
+                [centro + egui::vec2(-r, -r), centro + egui::vec2(r, r)],
+                trazo,
+            );
+            pintor.line_segment(
+                [centro + egui::vec2(-r, r), centro + egui::vec2(r, -r)],
+                trazo,
+            );
+        }
+    }
+}
+
 /// Lo que piden los atajos de teclado en un cuadro.
 #[derive(Clone, Copy)]
 enum Orden {
@@ -94,6 +148,8 @@ impl AplicacionColmena {
     pub fn nueva(contexto: &egui::Context) -> Self {
         let (configuracion, mut aviso) = Configuracion::cargar();
         tema::aplicar(contexto, configuracion.tema);
+        // El zoom de la fuente lo manejamos nosotros; el de egui escalaría toda la interfaz.
+        contexto.options_mut(|o| o.zoom_with_keyboard = false);
         if let Some(error) = cargar_fuente(contexto, &configuracion.fuente) {
             aviso.get_or_insert(error);
         }
@@ -245,6 +301,9 @@ impl AplicacionColmena {
 
     fn titulo_de(&self, pestana: &Pestana) -> String {
         match self.paneles.get(&pestana.enfocado) {
+            Some(panel) if !panel.grilla.directorio.is_empty() => {
+                carpeta_corta(&panel.grilla.directorio)
+            }
             Some(panel) if !panel.grilla.titulo.is_empty() => nombre_corto(&panel.grilla.titulo),
             _ => "Terminal".to_owned(),
         }
@@ -271,6 +330,7 @@ impl AplicacionColmena {
             Cerrar(usize),
             Nueva,
             Ajustes,
+            Ventana(Control),
         }
         let mut accion = None;
         let titulos: Vec<String> = self.pestanas.iter().map(|p| self.titulo_de(p)).collect();
@@ -356,6 +416,32 @@ impl AplicacionColmena {
                     accion = Some(Accion::Nueva);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // De derecha a izquierda: cerrar, maximizar, minimizar, Ajustes y,
+                    // con el espacio que sobra, la zona para arrastrar la ventana.
+                    let maximizada = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
+                    for control in [Control::Cerrar, Control::Maximizar, Control::Minimizar] {
+                        let (rect, resp) =
+                            ui.allocate_exact_size(egui::vec2(44.0, 28.0), egui::Sense::CLICK);
+                        let peligro = control == Control::Cerrar;
+                        if resp.hovered() {
+                            let fondo = if peligro {
+                                paleta.peligro
+                            } else {
+                                paleta.superficie_2
+                            };
+                            ui.painter().rect_filled(rect, 4.0, fondo);
+                        }
+                        let color = if peligro && resp.hovered() {
+                            paleta.primario_contraste
+                        } else {
+                            paleta.texto
+                        };
+                        dibujar_control(ui.painter(), rect.center(), control, maximizada, color);
+                        if resp.clicked() {
+                            accion = Some(Accion::Ventana(control));
+                        }
+                    }
+
                     let (rect, resp) =
                         ui.allocate_exact_size(egui::vec2(72.0, 28.0), egui::Sense::CLICK);
                     if resp.hovered() {
@@ -371,6 +457,16 @@ impl AplicacionColmena {
                     if resp.clicked() {
                         accion = Some(Accion::Ajustes);
                     }
+
+                    let libre = egui::vec2(ui.available_width().max(0.0), 28.0);
+                    let (_, arrastre) =
+                        ui.allocate_exact_size(libre, egui::Sense::CLICK | egui::Sense::DRAG);
+                    if arrastre.drag_started() {
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                    }
+                    if arrastre.double_clicked() {
+                        accion = Some(Accion::Ventana(Control::Maximizar));
+                    }
                 });
             });
         });
@@ -381,6 +477,14 @@ impl AplicacionColmena {
             Some(Accion::Cerrar(i)) => self.cerrar_pestana(&ctx, i),
             Some(Accion::Nueva) => self.nueva_pestana(&ctx),
             Some(Accion::Ajustes) => self.ajustes.abrir(&self.configuracion),
+            Some(Accion::Ventana(control)) => {
+                let maximizada = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                ctx.send_viewport_cmd(match control {
+                    Control::Minimizar => egui::ViewportCommand::Minimized(true),
+                    Control::Maximizar => egui::ViewportCommand::Maximized(!maximizada),
+                    Control::Cerrar => egui::ViewportCommand::Close,
+                });
+            }
             None => {}
         }
     }
@@ -558,12 +662,18 @@ impl eframe::App for AplicacionColmena {
             .frame(egui::Frame::NONE)
             .show(ui, |ui| self.dibujar_paneles(ui, paleta));
 
+        let mut pasos_zoom = 0;
         for panel in self.paneles.values_mut() {
             panel.enviar_salida_de_vista();
+            pasos_zoom += std::mem::take(&mut panel.vista.zoom);
+        }
+        for _ in 0..pasos_zoom.abs() {
+            self.aplicar(&ctx, Orden::Zoom(pasos_zoom.signum() as i8));
         }
         if let Some(nueva) = self.ajustes.mostrar(&ctx) {
             self.aplicar_configuracion(&ctx, nueva);
         }
+        bordes_de_ventana(ui, paleta);
         if !self.pestanas.is_empty() {
             self.actualizar_titulo(&ctx);
         }
@@ -596,6 +706,18 @@ fn cargar_fuente(ctx: &egui::Context, ruta: &str) -> Option<String> {
     None
 }
 
+/// Último componente de una ruta (`C:\\a\\b` da `b`); una unidad sola se deja con su barra.
+fn carpeta_corta(ruta: &str) -> String {
+    let ultimo = ruta
+        .rsplit(['\\', '/'])
+        .find(|parte| !parte.is_empty())
+        .unwrap_or(ruta);
+    if ultimo.ends_with(':') {
+        return format!("{ultimo}\\");
+    }
+    ultimo.to_owned()
+}
+
 /// Nombre corto para mostrar en la pestaña: si el título es la ruta de un programa
 /// (`C:\...\pwsh.exe`) o de una carpeta, deja solo el último componente.
 fn nombre_corto(titulo: &str) -> String {
@@ -612,21 +734,100 @@ fn nombre_corto(titulo: &str) -> String {
     if !(es_ruta_windows || es_ruta_unix || termina_en_exe) {
         return titulo.to_owned();
     }
-    let ultimo = titulo
-        .rsplit(['\\', '/'])
-        .find(|parte| !parte.is_empty())
-        .unwrap_or(titulo);
+    let ultimo = carpeta_corta(titulo);
     let sin_extension = ultimo
         .strip_suffix(".exe")
         .or_else(|| ultimo.strip_suffix(".EXE"))
-        .unwrap_or(ultimo);
-    // Una unidad sola («C:») se deja con su barra.
-    if sin_extension.ends_with(':') {
-        return format!("{sin_extension}\\");
-    }
+        .unwrap_or(&ultimo);
     sin_extension.to_owned()
 }
 
+/// Sin marco del sistema hacen falta bordes propios para redimensionar la ventana,
+/// y una línea fina que la delimite.
+fn bordes_de_ventana(ui: &mut egui::Ui, paleta: &tema::Paleta) {
+    use egui::ResizeDirection::{
+        East, North, NorthEast, NorthWest, South, SouthEast, SouthWest, West,
+    };
+    let area = ui.max_rect();
+    ui.painter().rect_stroke(
+        area,
+        0.0,
+        egui::Stroke::new(1.0, paleta.borde),
+        egui::StrokeKind::Inside,
+    );
+    if ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false)) {
+        return;
+    }
+    let (g, e) = (8.0, 4.0); // esquina y borde
+    let zonas = [
+        (
+            North,
+            egui::Rect::from_min_max(
+                area.min + egui::vec2(g, 0.0),
+                egui::pos2(area.max.x - g, area.min.y + e),
+            ),
+            egui::CursorIcon::ResizeVertical,
+        ),
+        (
+            South,
+            egui::Rect::from_min_max(
+                egui::pos2(area.min.x + g, area.max.y - e),
+                area.max - egui::vec2(g, 0.0),
+            ),
+            egui::CursorIcon::ResizeVertical,
+        ),
+        (
+            West,
+            egui::Rect::from_min_max(
+                area.min + egui::vec2(0.0, g),
+                egui::pos2(area.min.x + e, area.max.y - g),
+            ),
+            egui::CursorIcon::ResizeHorizontal,
+        ),
+        (
+            East,
+            egui::Rect::from_min_max(
+                egui::pos2(area.max.x - e, area.min.y + g),
+                area.max - egui::vec2(0.0, g),
+            ),
+            egui::CursorIcon::ResizeHorizontal,
+        ),
+        (
+            NorthWest,
+            egui::Rect::from_min_size(area.min, egui::vec2(g, g)),
+            egui::CursorIcon::ResizeNwSe,
+        ),
+        (
+            NorthEast,
+            egui::Rect::from_min_size(egui::pos2(area.max.x - g, area.min.y), egui::vec2(g, g)),
+            egui::CursorIcon::ResizeNeSw,
+        ),
+        (
+            SouthWest,
+            egui::Rect::from_min_size(egui::pos2(area.min.x, area.max.y - g), egui::vec2(g, g)),
+            egui::CursorIcon::ResizeNeSw,
+        ),
+        (
+            SouthEast,
+            egui::Rect::from_min_size(area.max - egui::vec2(g, g), egui::vec2(g, g)),
+            egui::CursorIcon::ResizeNwSe,
+        ),
+    ];
+    for (direccion, rect, icono) in zonas {
+        let resp = ui.interact(
+            rect,
+            ui.scope_id().with(("borde", direccion as u8)),
+            egui::Sense::DRAG,
+        );
+        if resp.hovered() || resp.dragged() {
+            ui.ctx().set_cursor_icon(icono);
+        }
+        if resp.drag_started() {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::BeginResize(direccion));
+        }
+    }
+}
 #[cfg(test)]
 mod pruebas {
     use super::nombre_corto;
