@@ -303,7 +303,10 @@ impl AplicacionColmena {
                             String::new()
                         };
                         if ui
-                            .selectable_label(false, format!("{}{atajo}", perfil.nombre))
+                            .selectable_label(
+                                false,
+                                format!("{}  {}{atajo}", icono_de(perfil), perfil.nombre),
+                            )
                             .clicked()
                         {
                             elegido = Some(i);
@@ -496,8 +499,8 @@ impl AplicacionColmena {
                         ui.painter().text(
                             rect_cerrar.center(),
                             egui::Align2::CENTER_CENTER,
-                            "×",
-                            fuente.clone(),
+                            egui_phosphor::regular::X,
+                            egui::FontId::proportional(12.0),
                             color_x,
                         );
                     }
@@ -526,10 +529,11 @@ impl AplicacionColmena {
                 ui.painter().text(
                     rect.center(),
                     egui::Align2::CENTER_CENTER,
-                    "+",
-                    fuente.clone(),
+                    egui_phosphor::regular::PLUS,
+                    egui::FontId::proportional(16.0),
                     paleta.texto,
                 );
+                let resp = resp.on_hover_text("Nueva pestaña (Ctrl+Mayús+T)");
                 if resp.clicked() {
                     accion = Some(Accion::Nueva);
                 }
@@ -538,16 +542,14 @@ impl AplicacionColmena {
                 if resp.hovered() {
                     ui.painter().rect_filled(rect, 4.0, paleta.superficie_2);
                 }
-                let c = rect.center();
-                ui.painter().add(egui::Shape::convex_polygon(
-                    vec![
-                        c + egui::vec2(-4.0, -2.0),
-                        c + egui::vec2(4.0, -2.0),
-                        c + egui::vec2(0.0, 3.0),
-                    ],
+                ui.painter().text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    egui_phosphor::regular::CARET_DOWN,
+                    egui::FontId::proportional(12.0),
                     paleta.texto_tenue,
-                    egui::Stroke::NONE,
-                ));
+                );
+                let resp = resp.on_hover_text("Elegir perfil");
                 if resp.clicked() {
                     accion = Some(Accion::Menu(rect));
                 }
@@ -579,17 +581,18 @@ impl AplicacionColmena {
                     }
 
                     let (rect, resp) =
-                        ui.allocate_exact_size(egui::vec2(72.0, 28.0), egui::Sense::CLICK);
+                        ui.allocate_exact_size(egui::vec2(32.0, 28.0), egui::Sense::CLICK);
                     if resp.hovered() {
                         ui.painter().rect_filled(rect, 4.0, paleta.superficie_2);
                     }
                     ui.painter().text(
                         rect.center(),
                         egui::Align2::CENTER_CENTER,
-                        "Ajustes",
-                        fuente.clone(),
+                        egui_phosphor::regular::GEAR,
+                        egui::FontId::proportional(16.0),
                         paleta.texto_tenue,
                     );
+                    let resp = resp.on_hover_text("Ajustes (Ctrl+,)");
                     if resp.clicked() {
                         accion = Some(Accion::Ajustes);
                     }
@@ -847,19 +850,35 @@ impl eframe::App for AplicacionColmena {
     }
 }
 
+/// Fuentes de egui más la de iconos Phosphor, disponible dentro de cualquier texto.
+fn fuentes_base() -> egui::FontDefinitions {
+    let mut fuentes = egui::FontDefinitions::default();
+    egui_phosphor::add_to_fonts(&mut fuentes, egui_phosphor::Variant::Regular);
+    fuentes
+}
+
+/// Icono que representa a un perfil en el menú.
+fn icono_de(perfil: &Perfil) -> &'static str {
+    if perfil.es_ssh() {
+        egui_phosphor::regular::GLOBE
+    } else {
+        egui_phosphor::regular::TERMINAL_WINDOW
+    }
+}
+
 /// Usa la fuente monoespaciada indicada en la configuración en lugar de la de egui.
 /// Devuelve un mensaje si no se pudo cargar.
 fn cargar_fuente(ctx: &egui::Context, ruta: &str) -> Option<String> {
     let ruta = ruta.trim();
     if ruta.is_empty() {
-        ctx.set_fonts(egui::FontDefinitions::default());
+        ctx.set_fonts(fuentes_base());
         return None;
     }
     let bytes = match std::fs::read(ruta) {
         Ok(bytes) => bytes,
         Err(e) => return Some(format!("No se pudo leer la fuente «{ruta}»: {e}")),
     };
-    let mut fuentes = egui::FontDefinitions::default();
+    let mut fuentes = fuentes_base();
     fuentes.font_data.insert(
         "usuario".to_owned(),
         std::sync::Arc::new(egui::FontData::from_owned(bytes)),

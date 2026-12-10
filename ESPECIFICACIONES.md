@@ -121,6 +121,7 @@ Maqueta HTML aprobada el 2026-12-10 (ventana principal oscura y clara, paneles d
 - [x] Mayús+Intro inserta salto de línea (ESC CR) y aviso de actividad por pestaña (punto gris trabajando, verde en silencio tras 3 s, ámbar con campana; parpadeo en la barra de tareas si la ventana no está activa).
 - [x] Enlaces: Ctrl+clic abre URLs y rutas existentes (`archivo:línea:col`) en el editor de `editor` o el programa del sistema; subrayado al mantener Ctrl.
 - [x] Perfiles SSH: hosts de ~/.ssh/config en el menú de perfiles, reconexión con Intro si la conexión cae, franja de color por perfil y nombre del host en la pestaña.
+- [x] Iconos Phosphor (`egui-phosphor`) en la barra de pestañas, el menú de perfiles y Ajustes, con tooltips.
 
 Requisito descubierto: ConPTY consulta la posición del cursor (`ESC[6n`) y no continúa hasta recibir `ESC[fila;colR`. El parser de la fase 3 debe seguir respondiendo esa consulta. Además, en Windows la lectura del PTY no termina al salir el shell: el fin se detecta esperando al proceso hijo.
 
