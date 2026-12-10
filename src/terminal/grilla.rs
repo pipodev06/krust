@@ -245,10 +245,18 @@ impl Grilla {
         self.desplazamiento = 0;
     }
 
-    fn guardar_en_historial(&mut self, linea: Vec<Celda>) {
+    fn guardar_en_historial(&mut self, mut linea: Vec<Celda>) {
         if self.limite_historial == 0 {
             return;
         }
+        // Las celdas vacías del final no se guardan: ahorran memoria y se leen como vacías.
+        while linea
+            .last()
+            .is_some_and(|c| c.caracter == ' ' && c.estilo == Estilo::default())
+        {
+            linea.pop();
+        }
+        linea.shrink_to_fit();
         self.historial.push_back(linea);
         if self.historial.len() > self.limite_historial {
             self.historial.pop_front();
@@ -319,6 +327,8 @@ impl Grilla {
         self.columnas = columnas;
         self.filas = filas;
         self.region = (0, filas.saturating_sub(1));
+        // Al cambiar el tamaño las líneas absolutas ya no coinciden con la selección.
+        self.seleccion = None;
         self.cursor_guardado = self.limitar(self.cursor_guardado);
         self.desplazamiento = self.desplazamiento.min(self.historial.len());
     }
@@ -670,9 +680,12 @@ impl Grilla {
         let Some(linea) = self.linea(absoluta) else {
             return;
         };
-        let columna = columna.min(linea.len().saturating_sub(1));
+        let columna = columna.min(self.columnas.saturating_sub(1));
         let (mut izquierda, mut derecha) = (columna, columna);
-        if es_de_palabra(linea[columna].caracter) {
+        if linea
+            .get(columna)
+            .is_some_and(|c| es_de_palabra(c.caracter))
+        {
             while izquierda > 0 && es_de_palabra(linea[izquierda - 1].caracter) {
                 izquierda -= 1;
             }
@@ -1025,6 +1038,19 @@ mod pruebas {
         assert_eq!(g.lineas_historial(), 0);
         assert_eq!(texto_fila(&g, 0), "b");
         assert_eq!(texto_fila(&g, 1), "c");
+    }
+
+    #[test]
+    fn el_historial_no_guarda_celdas_vacias_y_se_puede_seleccionar() {
+        let mut g = Grilla::nueva(10, 2);
+        escribir(&mut g, "a\n\n\nb");
+        assert_eq!(g.lineas_historial(), 2);
+        g.ir_al_final();
+        g.desplazar_vista(2);
+        // Doble clic sobre una línea de historial vacía no debe fallar.
+        g.seleccionar_palabra(5, 1);
+        g.seleccionar_linea(0);
+        assert_eq!(g.texto_seleccionado().as_deref(), Some("a"));
     }
 
     #[test]

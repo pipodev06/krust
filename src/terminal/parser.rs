@@ -56,7 +56,11 @@ impl Perform for Manejador<'_> {
             0x0a..=0x0c => self.grilla.salto_linea(),
             0x0d => self.grilla.cursor.0 = 0,
             0x08 => self.grilla.cursor.0 = self.grilla.cursor.0.saturating_sub(1),
-            0x09 => self.grilla.cursor.0 = (self.grilla.cursor.0 / 8 + 1) * 8,
+            0x09 => {
+                // El tabulador se detiene en la última columna, no la sobrepasa.
+                let siguiente = (self.grilla.cursor.0 / 8 + 1) * 8;
+                self.grilla.cursor.0 = siguiente.min(self.grilla.columnas.saturating_sub(1));
+            }
             _ => {}
         }
     }
@@ -64,7 +68,11 @@ impl Perform for Manejador<'_> {
     fn osc_dispatch(&mut self, params: &[&[u8]], _terminado_con_campana: bool) {
         // OSC 0 y 2 fijan el título de la ventana.
         if let [b"0" | b"2", titulo, ..] = params {
-            self.grilla.titulo = String::from_utf8_lossy(titulo).into_owned();
+            self.grilla.titulo = String::from_utf8_lossy(titulo)
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(200)
+                .collect();
         }
     }
 
@@ -485,6 +493,13 @@ mod pruebas {
         let mut g = Grilla::nueva(10, 2);
         let mut emulador = escribir(&mut g, "\x1b[5n");
         assert_eq!(emulador.tomar_respuestas(), b"\x1b[0n");
+    }
+
+    #[test]
+    fn el_tabulador_no_pasa_de_la_ultima_columna() {
+        let mut g = Grilla::nueva(10, 2);
+        escribir(&mut g, "\x1b[1;9H\t");
+        assert_eq!(g.cursor, (9, 0));
     }
 
     #[test]

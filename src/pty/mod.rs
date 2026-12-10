@@ -20,7 +20,8 @@ pub enum EventoPty {
 
 pub struct SesionPty {
     maestro: Box<dyn MasterPty + Send>,
-    escritor: Box<dyn Write + Send>,
+    /// Canal hacia el hilo que escribe en el shell: así un pegado grande no bloquea la ventana.
+    escritor: mpsc::Sender<Vec<u8>>,
     matador: Box<dyn ChildKiller + Send + Sync>,
     pub receptor: Receiver<EventoPty>,
 }
@@ -64,10 +65,19 @@ impl SesionPty {
             .master
             .try_clone_reader()
             .map_err(|e| format!("No se pudo leer del pseudoterminal: {e}"))?;
-        let escritor = par
+        let mut destino = par
             .master
             .take_writer()
             .map_err(|e| format!("No se pudo escribir en el pseudoterminal: {e}"))?;
+        let (escritor, entradas) = mpsc::channel::<Vec<u8>>();
+        thread::spawn(move || {
+            while let Ok(bytes) = entradas.recv() {
+                if destino.write_all(&bytes).is_err() {
+                    break;
+                }
+                let _ = destino.flush();
+            }
+        });
 
         let al_recibir = Arc::new(al_recibir);
         let (emisor, receptor) = mpsc::channel();
@@ -75,7 +85,7 @@ impl SesionPty {
         let emisor_datos = emisor.clone();
         let aviso_datos = Arc::clone(&al_recibir);
         thread::spawn(move || {
-            let mut bufer = [0u8; 8192];
+            let mut bufer = vec![0u8; 65_536];
             // En Windows la lectura no termina sola al salir el shell; el fin lo
             // informa el hilo que espera al proceso.
             while let Ok(n) = lector.read(&mut bufer) {
@@ -110,9 +120,7 @@ impl SesionPty {
 
     /// Envía bytes al shell (teclas, texto pegado).
     pub fn escribir(&mut self, bytes: &[u8]) {
-        if self.escritor.write_all(bytes).is_ok() {
-            let _ = self.escritor.flush();
-        }
+        let _ = self.escritor.send(bytes.to_vec());
     }
 
     /// Avisa al shell del nuevo tamaño de la ventana.
