@@ -2,6 +2,8 @@
 
 use std::collections::VecDeque;
 
+use unicode_width::UnicodeWidthChar;
+
 /// Color de una celda; se resuelve contra la paleta del tema al dibujar.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum Color {
@@ -36,6 +38,9 @@ impl Estilo {
     }
 }
 
+/// Carácter de la segunda celda de un carácter ancho (emoji, CJK).
+pub const CONTINUACION: char = '\0';
+
 #[derive(Clone, Copy)]
 pub struct Celda {
     pub caracter: char,
@@ -51,6 +56,25 @@ impl Celda {
             atributos: 0,
         },
     };
+}
+
+/// Qué eventos de ratón quiere recibir el programa que corre en la terminal.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Debug)]
+pub enum ModoRaton {
+    #[default]
+    Ninguno,
+    /// Modo 1000: pulsar y soltar.
+    Pulsacion,
+    /// Modo 1002: además, mover con un botón pulsado.
+    Arrastre,
+    /// Modo 1003: además, todo movimiento.
+    Movimiento,
+}
+
+/// Pantalla principal guardada mientras se usa la pantalla alterna.
+struct PrincipalGuardada {
+    celdas: Vec<Celda>,
+    cursor: (usize, usize),
 }
 
 pub struct Grilla {
@@ -69,10 +93,24 @@ pub struct Grilla {
     /// Cuántas líneas hacia atrás está mirando el usuario (0 = pantalla en vivo).
     desplazamiento: usize,
     seleccion: Option<Seleccion>,
+    /// Región de desplazamiento (DECSTBM): primera y última fila, ambas incluidas.
+    region: (usize, usize),
+    /// Mientras es `Some`, se está en la pantalla alterna (`vim`, `less`, `htop`)
+    /// y aquí está la pantalla normal, esperando a que el programa termine.
+    principal_guardada: Option<PrincipalGuardada>,
     /// Modo 2004: el texto pegado se envuelve entre marcas para que el programa lo distinga.
     pub pegado_con_corchetes: bool,
     /// Modo 1 (DECCKM): las flechas se envían como `ESC O A` en vez de `ESC [ A`.
     pub teclas_cursor_aplicacion: bool,
+    /// Modo 7: al llegar al borde derecho el texto continúa en la línea siguiente.
+    pub autoajuste: bool,
+    /// Juego de caracteres de dibujo de líneas (`ESC ( 0`).
+    pub juego_graficos: bool,
+    pub modo_raton: ModoRaton,
+    /// Modo 1006: los eventos de ratón se envían en formato SGR (sin límite de columnas).
+    pub raton_sgr: bool,
+    /// Título pedido por el programa (OSC 0 y 2).
+    pub titulo: String,
 }
 
 /// Zona seleccionada. Cada punto es (columna, línea absoluta); la línea absoluta
@@ -85,6 +123,45 @@ pub struct Seleccion {
 
 /// Líneas de historial que se conservan por defecto.
 pub const LIMITE_HISTORIAL: usize = 10_000;
+
+/// Cambia el tamaño de un bloque de celdas recortando o rellenando desde la esquina
+/// superior izquierda.
+fn ajustar_simple(
+    celdas: &[Celda],
+    (columnas, filas): (usize, usize),
+    (nuevas_columnas, nuevas_filas): (usize, usize),
+) -> Vec<Celda> {
+    let mut nuevas = vec![Celda::VACIA; nuevas_columnas * nuevas_filas];
+    for fila in 0..filas.min(nuevas_filas) {
+        for columna in 0..columnas.min(nuevas_columnas) {
+            nuevas[fila * nuevas_columnas + columna] = celdas[fila * columnas + columna];
+        }
+    }
+    nuevas
+}
+
+/// Traduce un carácter ASCII al de dibujo de líneas (juego DEC especial).
+fn dibujo_de_lineas(c: char) -> char {
+    match c {
+        'j' => '┘',
+        'k' => '┐',
+        'l' => '┌',
+        'm' => '└',
+        'n' => '┼',
+        'q' => '─',
+        't' => '├',
+        'u' => '┤',
+        'v' => '┴',
+        'w' => '┬',
+        'x' => '│',
+        'a' => '▒',
+        '`' => '◆',
+        'f' => '°',
+        'g' => '±',
+        '~' => '·',
+        otro => otro,
+    }
+}
 
 impl Grilla {
     pub fn nueva(columnas: usize, filas: usize) -> Self {
@@ -104,8 +181,15 @@ impl Grilla {
             limite_historial,
             desplazamiento: 0,
             seleccion: None,
+            region: (0, filas.saturating_sub(1)),
+            principal_guardada: None,
             pegado_con_corchetes: false,
             teclas_cursor_aplicacion: false,
+            autoajuste: true,
+            juego_graficos: false,
+            modo_raton: ModoRaton::Ninguno,
+            raton_sgr: false,
+            titulo: String::new(),
         }
     }
 
@@ -127,6 +211,17 @@ impl Grilla {
         }
     }
 
+    /// Ancho en celdas del carácter visible en esa posición: 2 si es ancho, 1 si no.
+    pub fn ancho_visible(&self, columna: usize, fila: usize) -> usize {
+        if columna + 1 < self.columnas
+            && self.celda_visible(columna + 1, fila).caracter == CONTINUACION
+        {
+            2
+        } else {
+            1
+        }
+    }
+
     pub fn lineas_historial(&self) -> usize {
         self.historial.len()
     }
@@ -136,7 +231,11 @@ impl Grilla {
     }
 
     /// Mueve la vista: positivo hacia el pasado, negativo hacia lo reciente.
+    /// En la pantalla alterna no hay historial que recorrer.
     pub fn desplazar_vista(&mut self, lineas: isize) {
+        if self.en_alterna() {
+            return;
+        }
         let nuevo = self.desplazamiento as isize + lineas;
         self.desplazamiento = nuevo.clamp(0, self.historial.len() as isize) as usize;
     }
@@ -158,6 +257,369 @@ impl Grilla {
                 s.extremo.1 = s.extremo.1.saturating_sub(1);
             }
         }
+    }
+
+    // --- Pantalla alterna ---
+
+    pub fn en_alterna(&self) -> bool {
+        self.principal_guardada.is_some()
+    }
+
+    /// Cambia a una pantalla en blanco, guardando la actual (modos 47, 1047 y 1049).
+    pub fn entrar_alterna(&mut self) {
+        if self.en_alterna() {
+            return;
+        }
+        let en_blanco = vec![Celda::VACIA; self.celdas.len()];
+        let principal = std::mem::replace(&mut self.celdas, en_blanco);
+        self.principal_guardada = Some(PrincipalGuardada {
+            celdas: principal,
+            cursor: self.cursor,
+        });
+        self.cursor = (0, 0);
+        self.desplazamiento = 0;
+        self.seleccion = None;
+        self.region = (0, self.filas - 1);
+    }
+
+    /// Vuelve a la pantalla normal tal como estaba.
+    pub fn salir_alterna(&mut self) {
+        if let Some(principal) = self.principal_guardada.take() {
+            self.celdas = principal.celdas;
+            self.cursor = self.limitar(principal.cursor);
+            self.seleccion = None;
+            self.region = (0, self.filas - 1);
+        }
+    }
+
+    /// Cambia el tamaño. Al achicar la altura, lo que sobra arriba pasa al historial;
+    /// al agrandarla, se recuperan líneas del historial. El ancho recorta o rellena
+    /// cada línea (no hay reflujo de líneas largas). En la pantalla alterna solo se
+    /// recorta o rellena: el programa se redibuja al recibir el aviso de tamaño.
+    pub fn redimensionar(&mut self, columnas: usize, filas: usize) {
+        let antes = (self.columnas, self.filas);
+        let despues = (columnas, filas);
+
+        if let Some(principal) = &mut self.principal_guardada {
+            principal.celdas = ajustar_simple(&principal.celdas, antes, despues);
+            principal.cursor = (
+                principal.cursor.0.min(columnas.saturating_sub(1)),
+                principal.cursor.1.min(filas.saturating_sub(1)),
+            );
+            self.celdas = ajustar_simple(&self.celdas, antes, despues);
+            self.cursor = (
+                self.cursor.0.min(columnas.saturating_sub(1)),
+                self.cursor.1.min(filas.saturating_sub(1)),
+            );
+        } else {
+            self.redimensionar_con_historial(columnas, filas);
+        }
+
+        self.columnas = columnas;
+        self.filas = filas;
+        self.region = (0, filas.saturating_sub(1));
+        self.cursor_guardado = self.limitar(self.cursor_guardado);
+        self.desplazamiento = self.desplazamiento.min(self.historial.len());
+    }
+
+    fn redimensionar_con_historial(&mut self, columnas: usize, filas: usize) {
+        let mut lineas: Vec<Vec<Celda>> = self
+            .celdas
+            .chunks(self.columnas)
+            .map(<[Celda]>::to_vec)
+            .collect();
+        let mut fila_cursor = self.cursor.1;
+
+        if filas < lineas.len() {
+            let exceso = lineas.len() - filas;
+            // Primero se descartan filas vacías bajo el cursor; el resto sube al historial.
+            let debajo = lineas.len() - 1 - fila_cursor;
+            let quitar_abajo = exceso.min(debajo);
+            lineas.truncate(lineas.len() - quitar_abajo);
+            let quitar_arriba = exceso - quitar_abajo;
+            let salientes: Vec<Vec<Celda>> = lineas.drain(..quitar_arriba).collect();
+            for linea in salientes {
+                self.guardar_en_historial(linea);
+            }
+            fila_cursor -= quitar_arriba;
+        } else {
+            while lineas.len() < filas {
+                match self.historial.pop_back() {
+                    Some(linea) => {
+                        lineas.insert(0, linea);
+                        fila_cursor += 1;
+                    }
+                    None => lineas.push(Vec::new()),
+                }
+            }
+        }
+
+        for linea in &mut lineas {
+            linea.resize(columnas, Celda::VACIA);
+        }
+        self.celdas = lineas.concat();
+        self.cursor = (
+            self.cursor.0.min(columnas.saturating_sub(1)),
+            fila_cursor.min(filas.saturating_sub(1)),
+        );
+    }
+
+    fn limitar(&self, (columna, fila): (usize, usize)) -> (usize, usize) {
+        (
+            columna.min(self.columnas.saturating_sub(1)),
+            fila.min(self.filas.saturating_sub(1)),
+        )
+    }
+
+    /// Celda en blanco con el fondo actual: así borra la mayoría de los terminales
+    /// y así lo esperan programas como `vim` para pintar fondos de color.
+    fn celda_borrada(&self) -> Celda {
+        Celda {
+            caracter: ' ',
+            estilo: Estilo {
+                primer_plano: Color::Predeterminado,
+                fondo: self.estilo_actual.fondo,
+                atributos: 0,
+            },
+        }
+    }
+
+    /// Deja en blanco las celdas que quedarían partidas por escribir sobre `columna`
+    /// (un carácter ancho ocupa dos celdas y no puede quedar a medias).
+    fn liberar_ancho(&mut self, columna: usize, fila: usize) {
+        let base = fila * self.columnas;
+        if self.celdas[base + columna].caracter == CONTINUACION && columna > 0 {
+            self.celdas[base + columna - 1] = Celda::VACIA;
+        }
+        if columna + 1 < self.columnas && self.celdas[base + columna + 1].caracter == CONTINUACION {
+            self.celdas[base + columna + 1] = Celda::VACIA;
+        }
+    }
+
+    /// Escribe un carácter en el cursor y lo avanza; al llegar al borde baja de línea.
+    /// Los caracteres anchos ocupan dos celdas y los de ancho cero se ignoran.
+    pub fn poner_caracter(&mut self, caracter: char) {
+        let caracter = if self.juego_graficos {
+            dibujo_de_lineas(caracter)
+        } else {
+            caracter
+        };
+        let ancho = caracter.width().unwrap_or(0);
+        if ancho == 0 || ancho > self.columnas {
+            return;
+        }
+        if self.cursor.0 + ancho > self.columnas {
+            if self.autoajuste {
+                self.cursor.0 = 0;
+                self.salto_linea();
+            } else {
+                self.cursor.0 = self.columnas - ancho;
+            }
+        }
+        let (columna, fila) = self.cursor;
+        for desplazamiento in 0..ancho {
+            self.liberar_ancho(columna + desplazamiento, fila);
+        }
+        let indice = fila * self.columnas + columna;
+        self.celdas[indice] = Celda {
+            caracter,
+            estilo: self.estilo_actual,
+        };
+        if ancho == 2 {
+            self.celdas[indice + 1] = Celda {
+                caracter: CONTINUACION,
+                estilo: self.estilo_actual,
+            };
+        }
+        self.cursor.0 += ancho;
+    }
+
+    /// Baja el cursor una fila; al pie de la región de desplazamiento, sube todo.
+    pub fn salto_linea(&mut self) {
+        if self.cursor.1 == self.region.1 {
+            self.desplazar_arriba();
+        } else if self.cursor.1 + 1 < self.filas {
+            self.cursor.1 += 1;
+        }
+    }
+
+    /// Sube el cursor una fila; al tope de la región de desplazamiento, baja todo.
+    pub fn indice_inverso(&mut self) {
+        if self.cursor.1 == self.region.0 {
+            self.desplazar_abajo();
+        } else {
+            self.cursor.1 = self.cursor.1.saturating_sub(1);
+        }
+    }
+
+    /// Define la región de desplazamiento (filas desde 1, ambas incluidas) y lleva el
+    /// cursor al inicio. Una región inválida se ignora.
+    pub fn establecer_region(&mut self, arriba: usize, abajo: usize) {
+        let arriba = arriba.max(1) - 1;
+        let abajo = abajo.min(self.filas).max(1) - 1;
+        if arriba < abajo {
+            self.region = (arriba, abajo);
+            self.cursor = (0, 0);
+        }
+    }
+
+    /// Sube el contenido de la región una línea. Si la región empieza en la primera
+    /// fila de la pantalla normal, la línea que sale pasa al historial; si el usuario
+    /// estaba mirando el pasado, su vista se queda en el mismo texto.
+    pub fn desplazar_arriba(&mut self) {
+        let (arriba, abajo) = self.region;
+        let columnas = self.columnas;
+        if arriba == 0 && !self.en_alterna() {
+            let primera = self.celdas[..columnas].to_vec();
+            self.guardar_en_historial(primera);
+            if self.desplazamiento > 0 {
+                self.desplazamiento = (self.desplazamiento + 1).min(self.historial.len());
+            }
+        }
+        self.celdas.copy_within(
+            (arriba + 1) * columnas..(abajo + 1) * columnas,
+            arriba * columnas,
+        );
+        let blanco = self.celda_borrada();
+        self.celdas[abajo * columnas..(abajo + 1) * columnas].fill(blanco);
+    }
+
+    /// Baja el contenido de la región una línea.
+    pub fn desplazar_abajo(&mut self) {
+        let (arriba, abajo) = self.region;
+        let columnas = self.columnas;
+        self.celdas
+            .copy_within(arriba * columnas..abajo * columnas, (arriba + 1) * columnas);
+        let blanco = self.celda_borrada();
+        self.celdas[arriba * columnas..(arriba + 1) * columnas].fill(blanco);
+    }
+
+    /// Mueve el cursor a una posición absoluta, limitada a la grilla.
+    pub fn mover_a(&mut self, columna: usize, fila: usize) {
+        self.cursor = self.limitar((columna, fila));
+    }
+
+    pub fn guardar_cursor(&mut self) {
+        self.cursor_guardado = self.cursor;
+    }
+
+    pub fn restaurar_cursor(&mut self) {
+        self.cursor = self.limitar(self.cursor_guardado);
+    }
+
+    /// Borra parte de la línea del cursor: 0 hasta el final, 1 desde el inicio, 2 toda.
+    pub fn borrar_en_linea(&mut self, modo: usize) {
+        let (columna, fila) = self.limitar(self.cursor);
+        let base = fila * self.columnas;
+        let rango = match modo {
+            0 => base + columna..base + self.columnas,
+            1 => base..base + columna + 1,
+            _ => base..base + self.columnas,
+        };
+        let blanco = self.celda_borrada();
+        self.celdas[rango].fill(blanco);
+    }
+
+    /// Borra parte de la pantalla: 0 desde el cursor, 1 hasta el cursor, 2 toda y
+    /// 3 el historial (sin tocar la pantalla).
+    pub fn borrar_pantalla(&mut self, modo: usize) {
+        if modo == 3 {
+            self.historial.clear();
+            self.desplazamiento = 0;
+            self.seleccion = None;
+            return;
+        }
+        let (columna, fila) = self.limitar(self.cursor);
+        let cursor = fila * self.columnas + columna;
+        let rango = match modo {
+            0 => cursor..self.celdas.len(),
+            1 => 0..cursor + 1,
+            _ => 0..self.celdas.len(),
+        };
+        let blanco = self.celda_borrada();
+        self.celdas[rango].fill(blanco);
+    }
+
+    /// Inserta `n` líneas en blanco en la fila del cursor, dentro de la región.
+    pub fn insertar_lineas(&mut self, n: usize) {
+        let (arriba, abajo) = self.region;
+        let fila = self.cursor.1;
+        if fila < arriba || fila > abajo {
+            return;
+        }
+        let n = n.min(abajo + 1 - fila);
+        let columnas = self.columnas;
+        self.celdas.copy_within(
+            fila * columnas..(abajo + 1 - n) * columnas,
+            (fila + n) * columnas,
+        );
+        let blanco = self.celda_borrada();
+        self.celdas[fila * columnas..(fila + n) * columnas].fill(blanco);
+        self.cursor.0 = 0;
+    }
+
+    /// Elimina `n` líneas desde la fila del cursor, dentro de la región; lo de abajo sube.
+    pub fn eliminar_lineas(&mut self, n: usize) {
+        let (arriba, abajo) = self.region;
+        let fila = self.cursor.1;
+        if fila < arriba || fila > abajo {
+            return;
+        }
+        let n = n.min(abajo + 1 - fila);
+        let columnas = self.columnas;
+        self.celdas.copy_within(
+            (fila + n) * columnas..(abajo + 1) * columnas,
+            fila * columnas,
+        );
+        let blanco = self.celda_borrada();
+        self.celdas[(abajo + 1 - n) * columnas..(abajo + 1) * columnas].fill(blanco);
+        self.cursor.0 = 0;
+    }
+
+    /// Borra `n` caracteres desde el cursor sin mover el resto de la línea.
+    pub fn borrar_caracteres(&mut self, n: usize) {
+        let (columna, fila) = self.limitar(self.cursor);
+        let base = fila * self.columnas;
+        let fin = (columna + n).min(self.columnas);
+        let blanco = self.celda_borrada();
+        self.celdas[base + columna..base + fin].fill(blanco);
+    }
+
+    /// Elimina `n` caracteres desde el cursor; el resto de la línea se corre a la izquierda.
+    pub fn eliminar_caracteres(&mut self, n: usize) {
+        let (columna, fila) = self.limitar(self.cursor);
+        let n = n.min(self.columnas - columna);
+        let blanco = self.celda_borrada();
+        let linea = &mut self.celdas[fila * self.columnas..(fila + 1) * self.columnas];
+        linea.copy_within(columna + n.., columna);
+        linea[self.columnas - n..].fill(blanco);
+    }
+
+    /// Inserta `n` espacios en el cursor; el resto de la línea se corre a la derecha.
+    pub fn insertar_blancos(&mut self, n: usize) {
+        let (columna, fila) = self.limitar(self.cursor);
+        let n = n.min(self.columnas - columna);
+        let blanco = self.celda_borrada();
+        let linea = &mut self.celdas[fila * self.columnas..(fila + 1) * self.columnas];
+        linea.copy_within(columna..self.columnas - n, columna + n);
+        linea[columna..columna + n].fill(blanco);
+    }
+
+    /// Vuelve al estado inicial (`ESC c`).
+    pub fn reiniciar(&mut self) {
+        self.salir_alterna();
+        self.celdas.fill(Celda::VACIA);
+        self.cursor = (0, 0);
+        self.cursor_visible = true;
+        self.estilo_actual = Estilo::default();
+        self.seleccion = None;
+        self.region = (0, self.filas - 1);
+        self.pegado_con_corchetes = false;
+        self.teclas_cursor_aplicacion = false;
+        self.autoajuste = true;
+        self.juego_graficos = false;
+        self.modo_raton = ModoRaton::Ninguno;
+        self.raton_sgr = false;
     }
 
     // --- Selección ---
@@ -266,218 +728,14 @@ impl Grilla {
                 .unwrap_or(&[])
                 .iter()
                 .map(|celda| celda.caracter)
+                .filter(|&c| c != CONTINUACION)
                 .collect();
             lineas.push(texto.trim_end().to_owned());
         }
         let texto = lineas.join("\n");
         (!texto.is_empty()).then_some(texto)
     }
-
-    /// Cambia el tamaño. Al achicar la altura, lo que sobra arriba pasa al historial;
-    /// al agrandarla, se recuperan líneas del historial. El ancho recorta o rellena
-    /// cada línea (no hay reflujo de líneas largas).
-    pub fn redimensionar(&mut self, columnas: usize, filas: usize) {
-        let mut lineas: Vec<Vec<Celda>> = self
-            .celdas
-            .chunks(self.columnas)
-            .map(<[Celda]>::to_vec)
-            .collect();
-        let mut fila_cursor = self.cursor.1;
-
-        if filas < lineas.len() {
-            let exceso = lineas.len() - filas;
-            // Primero se descartan filas vacías bajo el cursor; el resto sube al historial.
-            let debajo = lineas.len() - 1 - fila_cursor;
-            let quitar_abajo = exceso.min(debajo);
-            lineas.truncate(lineas.len() - quitar_abajo);
-            let quitar_arriba = exceso - quitar_abajo;
-            let salientes: Vec<Vec<Celda>> = lineas.drain(..quitar_arriba).collect();
-            for linea in salientes {
-                self.guardar_en_historial(linea);
-            }
-            fila_cursor -= quitar_arriba;
-        } else {
-            while lineas.len() < filas {
-                match self.historial.pop_back() {
-                    Some(linea) => {
-                        lineas.insert(0, linea);
-                        fila_cursor += 1;
-                    }
-                    None => lineas.push(Vec::new()),
-                }
-            }
-        }
-
-        for linea in &mut lineas {
-            linea.resize(columnas, Celda::VACIA);
-        }
-        self.celdas = lineas.concat();
-        self.columnas = columnas;
-        self.filas = filas;
-        self.cursor = (
-            self.cursor.0.min(columnas.saturating_sub(1)),
-            fila_cursor.min(filas.saturating_sub(1)),
-        );
-        self.cursor_guardado = self.limitar(self.cursor_guardado);
-        self.desplazamiento = self.desplazamiento.min(self.historial.len());
-    }
-
-    fn limitar(&self, (columna, fila): (usize, usize)) -> (usize, usize) {
-        (
-            columna.min(self.columnas.saturating_sub(1)),
-            fila.min(self.filas.saturating_sub(1)),
-        )
-    }
-
-    /// Escribe un carácter en el cursor y lo avanza; al llegar al borde baja de línea.
-    pub fn poner_caracter(&mut self, caracter: char) {
-        if self.cursor.0 >= self.columnas {
-            self.cursor.0 = 0;
-            self.salto_linea();
-        }
-        let indice = self.cursor.1 * self.columnas + self.cursor.0;
-        self.celdas[indice] = Celda {
-            caracter,
-            estilo: self.estilo_actual,
-        };
-        self.cursor.0 += 1;
-    }
-
-    /// Baja el cursor una fila; si estaba en la última, desplaza todo hacia arriba.
-    pub fn salto_linea(&mut self) {
-        if self.cursor.1 + 1 >= self.filas {
-            self.desplazar_arriba();
-        } else {
-            self.cursor.1 += 1;
-        }
-    }
-
-    /// Sube el cursor una fila; si estaba en la primera, desplaza todo hacia abajo.
-    pub fn indice_inverso(&mut self) {
-        if self.cursor.1 == 0 {
-            self.desplazar_abajo();
-        } else {
-            self.cursor.1 -= 1;
-        }
-    }
-
-    /// Sube todo una línea; la primera pasa al historial. Si el usuario estaba
-    /// mirando el pasado, su vista se queda en el mismo texto.
-    pub fn desplazar_arriba(&mut self) {
-        let primera = self.celdas[..self.columnas].to_vec();
-        self.guardar_en_historial(primera);
-        if self.desplazamiento > 0 {
-            self.desplazamiento = (self.desplazamiento + 1).min(self.historial.len());
-        }
-        self.celdas.copy_within(self.columnas.., 0);
-        let inicio_ultima = (self.filas - 1) * self.columnas;
-        self.celdas[inicio_ultima..].fill(Celda::VACIA);
-    }
-
-    pub fn desplazar_abajo(&mut self) {
-        let total = self.celdas.len();
-        self.celdas
-            .copy_within(..total - self.columnas, self.columnas);
-        self.celdas[..self.columnas].fill(Celda::VACIA);
-    }
-
-    /// Mueve el cursor a una posición absoluta, limitada a la grilla.
-    pub fn mover_a(&mut self, columna: usize, fila: usize) {
-        self.cursor = self.limitar((columna, fila));
-    }
-
-    pub fn guardar_cursor(&mut self) {
-        self.cursor_guardado = self.cursor;
-    }
-
-    pub fn restaurar_cursor(&mut self) {
-        self.cursor = self.limitar(self.cursor_guardado);
-    }
-
-    /// Borra parte de la línea del cursor: 0 hasta el final, 1 desde el inicio, 2 toda.
-    pub fn borrar_en_linea(&mut self, modo: usize) {
-        let (columna, fila) = self.limitar(self.cursor);
-        let base = fila * self.columnas;
-        let rango = match modo {
-            0 => base + columna..base + self.columnas,
-            1 => base..base + columna + 1,
-            _ => base..base + self.columnas,
-        };
-        self.celdas[rango].fill(Celda::VACIA);
-    }
-
-    /// Borra parte de la pantalla: 0 desde el cursor, 1 hasta el cursor, otro valor toda.
-    pub fn borrar_pantalla(&mut self, modo: usize) {
-        let (columna, fila) = self.limitar(self.cursor);
-        let cursor = fila * self.columnas + columna;
-        let rango = match modo {
-            0 => cursor..self.celdas.len(),
-            1 => 0..cursor + 1,
-            _ => 0..self.celdas.len(),
-        };
-        self.celdas[rango].fill(Celda::VACIA);
-    }
-
-    /// Inserta `n` líneas en blanco en la fila del cursor; lo de abajo se desplaza.
-    pub fn insertar_lineas(&mut self, n: usize) {
-        let fila = self.cursor.1;
-        let n = n.min(self.filas - fila);
-        let inicio = fila * self.columnas;
-        let movibles = (self.filas - fila - n) * self.columnas;
-        self.celdas
-            .copy_within(inicio..inicio + movibles, inicio + n * self.columnas);
-        self.celdas[inicio..inicio + n * self.columnas].fill(Celda::VACIA);
-    }
-
-    /// Elimina `n` líneas desde la fila del cursor; lo de abajo sube.
-    pub fn eliminar_lineas(&mut self, n: usize) {
-        let fila = self.cursor.1;
-        let n = n.min(self.filas - fila);
-        let inicio = fila * self.columnas;
-        self.celdas
-            .copy_within(inicio + n * self.columnas.., inicio);
-        let total = self.celdas.len();
-        self.celdas[total - n * self.columnas..].fill(Celda::VACIA);
-    }
-
-    /// Borra `n` caracteres desde el cursor sin mover el resto de la línea.
-    pub fn borrar_caracteres(&mut self, n: usize) {
-        let (columna, fila) = self.limitar(self.cursor);
-        let base = fila * self.columnas;
-        let fin = (columna + n).min(self.columnas);
-        self.celdas[base + columna..base + fin].fill(Celda::VACIA);
-    }
-
-    /// Elimina `n` caracteres desde el cursor; el resto de la línea se corre a la izquierda.
-    pub fn eliminar_caracteres(&mut self, n: usize) {
-        let (columna, fila) = self.limitar(self.cursor);
-        let n = n.min(self.columnas - columna);
-        let linea = &mut self.celdas[fila * self.columnas..(fila + 1) * self.columnas];
-        linea.copy_within(columna + n.., columna);
-        linea[self.columnas - n..].fill(Celda::VACIA);
-    }
-
-    /// Inserta `n` espacios en el cursor; el resto de la línea se corre a la derecha.
-    pub fn insertar_blancos(&mut self, n: usize) {
-        let (columna, fila) = self.limitar(self.cursor);
-        let n = n.min(self.columnas - columna);
-        let linea = &mut self.celdas[fila * self.columnas..(fila + 1) * self.columnas];
-        linea.copy_within(columna..self.columnas - n, columna + n);
-        linea[columna..columna + n].fill(Celda::VACIA);
-    }
-
-    /// Vuelve al estado inicial (`ESC c`).
-    pub fn reiniciar(&mut self) {
-        self.celdas.fill(Celda::VACIA);
-        self.cursor = (0, 0);
-        self.cursor_visible = true;
-        self.estilo_actual = Estilo::default();
-        self.seleccion = None;
-        self.pegado_con_corchetes = false;
-        self.teclas_cursor_aplicacion = false;
-    }
 }
-
 #[cfg(test)]
 mod pruebas {
     use super::*;
@@ -630,5 +888,153 @@ mod pruebas {
         g.extender_seleccion(3, 0);
         let marcadas: Vec<bool> = (0..6).map(|c| g.esta_seleccionada(c, 0)).collect();
         assert_eq!(marcadas, [false, true, true, true, false, false]);
+    }
+
+    #[test]
+    fn la_pantalla_alterna_conserva_y_restaura_la_principal() {
+        let mut g = Grilla::nueva(6, 2);
+        escribir(&mut g, "hola");
+        g.entrar_alterna();
+        assert!(g.en_alterna());
+        assert_eq!(texto_fila(&g, 0), "");
+        escribir(&mut g, "vim");
+        g.salir_alterna();
+        assert!(!g.en_alterna());
+        assert_eq!(texto_fila(&g, 0), "hola");
+        assert_eq!(g.cursor, (4, 0));
+    }
+
+    #[test]
+    fn la_pantalla_alterna_no_llena_el_historial() {
+        let mut g = Grilla::nueva(5, 2);
+        g.entrar_alterna();
+        escribir(&mut g, "a\nb\nc\nd");
+        assert_eq!(g.lineas_historial(), 0);
+    }
+
+    #[test]
+    fn la_region_de_desplazamiento_solo_mueve_sus_filas() {
+        let mut g = Grilla::nueva(4, 4);
+        escribir(&mut g, "a\nb\nc\nd");
+        g.establecer_region(2, 3);
+        g.mover_a(0, 2);
+        g.salto_linea();
+        assert_eq!(texto_fila(&g, 0), "a");
+        assert_eq!(texto_fila(&g, 1), "c");
+        assert_eq!(texto_fila(&g, 2), "");
+        assert_eq!(texto_fila(&g, 3), "d");
+        assert_eq!(g.lineas_historial(), 0);
+    }
+
+    #[test]
+    fn insertar_y_eliminar_lineas_respetan_la_region() {
+        let mut g = Grilla::nueva(4, 4);
+        escribir(&mut g, "a\nb\nc\nd");
+        g.establecer_region(1, 3);
+        g.mover_a(0, 1);
+        g.insertar_lineas(1);
+        assert_eq!(texto_fila(&g, 1), "");
+        assert_eq!(texto_fila(&g, 2), "b");
+        assert_eq!(texto_fila(&g, 3), "d");
+        g.eliminar_lineas(1);
+        assert_eq!(texto_fila(&g, 1), "b");
+    }
+
+    #[test]
+    fn un_caracter_ancho_ocupa_dos_celdas() {
+        let mut g = Grilla::nueva(6, 2);
+        g.poner_caracter('漢');
+        g.poner_caracter('a');
+        assert_eq!(g.cursor, (3, 0));
+        assert_eq!(g.celda(0, 0).caracter, '漢');
+        assert_eq!(g.celda(1, 0).caracter, CONTINUACION);
+        assert_eq!(g.celda(2, 0).caracter, 'a');
+        assert_eq!(g.ancho_visible(0, 0), 2);
+        assert_eq!(g.ancho_visible(2, 0), 1);
+    }
+
+    #[test]
+    fn un_caracter_ancho_que_no_cabe_pasa_a_la_linea_siguiente() {
+        let mut g = Grilla::nueva(3, 2);
+        escribir(&mut g, "ab");
+        g.poner_caracter('漢');
+        assert_eq!(g.celda(0, 1).caracter, '漢');
+        assert_eq!(g.cursor, (2, 1));
+    }
+
+    #[test]
+    fn escribir_sobre_medio_caracter_ancho_no_lo_deja_partido() {
+        let mut g = Grilla::nueva(6, 2);
+        g.poner_caracter('漢');
+        g.mover_a(1, 0);
+        g.poner_caracter('x');
+        assert_eq!(g.celda(0, 0).caracter, ' ');
+        assert_eq!(g.celda(1, 0).caracter, 'x');
+    }
+
+    #[test]
+    fn los_caracteres_de_ancho_cero_se_ignoran() {
+        let mut g = Grilla::nueva(6, 2);
+        g.poner_caracter('e');
+        g.poner_caracter('\u{301}');
+        assert_eq!(g.cursor, (1, 0));
+    }
+
+    #[test]
+    fn el_texto_copiado_no_incluye_las_celdas_de_continuacion() {
+        let mut g = Grilla::nueva(6, 2);
+        g.poner_caracter('漢');
+        g.poner_caracter('字');
+        g.seleccionar_linea(0);
+        assert_eq!(g.texto_seleccionado().as_deref(), Some("漢字"));
+    }
+
+    #[test]
+    fn borrar_usa_el_fondo_actual() {
+        let mut g = Grilla::nueva(4, 2);
+        g.estilo_actual.fondo = Color::Indexado(4);
+        g.borrar_en_linea(2);
+        assert_eq!(g.celda(0, 0).estilo.fondo, Color::Indexado(4));
+        assert_eq!(g.celda(0, 0).caracter, ' ');
+    }
+
+    #[test]
+    fn sin_autoajuste_el_texto_se_queda_en_la_ultima_columna() {
+        let mut g = Grilla::nueva(3, 2);
+        g.autoajuste = false;
+        escribir(&mut g, "abcde");
+        assert_eq!(texto_fila(&g, 0), "abe");
+        assert_eq!(texto_fila(&g, 1), "");
+    }
+
+    #[test]
+    fn el_juego_de_lineas_traduce_los_caracteres() {
+        let mut g = Grilla::nueva(4, 2);
+        g.juego_graficos = true;
+        escribir(&mut g, "lqk");
+        assert_eq!(texto_fila(&g, 0), "┌─┐");
+    }
+
+    #[test]
+    fn borrar_el_historial_no_toca_la_pantalla() {
+        let mut g = Grilla::nueva(5, 2);
+        escribir(&mut g, "a\nb\nc");
+        assert_eq!(g.lineas_historial(), 1);
+        g.borrar_pantalla(3);
+        assert_eq!(g.lineas_historial(), 0);
+        assert_eq!(texto_fila(&g, 0), "b");
+        assert_eq!(texto_fila(&g, 1), "c");
+    }
+
+    #[test]
+    fn redimensionar_en_pantalla_alterna_recorta_sin_tocar_el_historial() {
+        let mut g = Grilla::nueva(5, 4);
+        escribir(&mut g, "x");
+        g.entrar_alterna();
+        escribir(&mut g, "a\nb\nc\nd");
+        g.redimensionar(5, 2);
+        assert_eq!(g.lineas_historial(), 0);
+        g.salir_alterna();
+        assert_eq!(texto_fila(&g, 0), "x");
     }
 }

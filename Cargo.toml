@@ -9,4 +9,5 @@ description = "Emulador de terminal en Rust"
 arboard = { version = "3.7.0", default-features = false }
 eframe = "0.38.0"
 portable-pty = "0.9.0"
+unicode-width = "0.2.3"
 vte = "0.15.0"

@@ -632,6 +632,7 @@ dependencies = [
  "arboard",
  "eframe",
  "portable-pty",
+ "unicode-width",
  "vte",
 ]
 

@@ -3,7 +3,7 @@
 
 use vte::{Params, Perform};
 
-use super::grilla::{Color, Estilo, Grilla, atributo};
+use super::grilla::{Color, Estilo, Grilla, ModoRaton, atributo};
 
 pub struct Emulador {
     analizador: vte::Parser,
@@ -61,7 +61,19 @@ impl Perform for Manejador<'_> {
         }
     }
 
+    fn osc_dispatch(&mut self, params: &[&[u8]], _terminado_con_campana: bool) {
+        // OSC 0 y 2 fijan el título de la ventana.
+        if let [b"0" | b"2", titulo, ..] = params {
+            self.grilla.titulo = String::from_utf8_lossy(titulo).into_owned();
+        }
+    }
+
     fn esc_dispatch(&mut self, intermedios: &[u8], _ignorar: bool, byte: u8) {
+        if intermedios == b"(" {
+            // Juego G0: `0` es el de dibujo de líneas; `B` y los demás, ASCII.
+            self.grilla.juego_graficos = byte == b'0';
+            return;
+        }
         if !intermedios.is_empty() {
             return;
         }
@@ -122,8 +134,15 @@ impl Perform for Manejador<'_> {
             '@' => self.grilla.insertar_blancos(n),
             'S' => (0..n).for_each(|_| self.grilla.desplazar_arriba()),
             'T' => (0..n).for_each(|_| self.grilla.desplazar_abajo()),
+            'r' => {
+                let abajo = parametro(&valores, 1, self.grilla.filas);
+                self.grilla
+                    .establecer_region(parametro(&valores, 0, 1), abajo);
+            }
             's' => self.grilla.guardar_cursor(),
             'u' => self.grilla.restaurar_cursor(),
+            // Estado del dispositivo: «todo en orden».
+            'n' if valores.first() == Some(&5) => self.respuestas.extend_from_slice(b"\x1b[0n"),
             // Consulta de posición del cursor: ConPTY no continúa sin respuesta.
             'n' if valores.first() == Some(&6) => self
                 .respuestas
@@ -138,6 +157,15 @@ impl Perform for Manejador<'_> {
 }
 
 impl Manejador<'_> {
+    /// Activar un modo de ratón lo selecciona; desactivarlo solo importa si es el vigente.
+    fn fijar_modo_raton(&mut self, modo: ModoRaton, activar: bool) {
+        if activar {
+            self.grilla.modo_raton = modo;
+        } else if self.grilla.modo_raton == modo {
+            self.grilla.modo_raton = ModoRaton::Ninguno;
+        }
+    }
+
     /// Modos con prefijo `?` (`CSI ? n h` activa y `CSI ? n l` desactiva).
     fn modo_privado(&mut self, params: &Params, accion: char) {
         let activar = match accion {
@@ -146,10 +174,16 @@ impl Manejador<'_> {
             _ => return,
         };
         for sub in params.iter() {
-            // Pantalla alterna (1049) y reporte de ratón llegan en la fase 6.
             match sub[0] {
                 1 => self.grilla.teclas_cursor_aplicacion = activar,
+                7 => self.grilla.autoajuste = activar,
                 25 => self.grilla.cursor_visible = activar,
+                47 | 1047 | 1049 if activar => self.grilla.entrar_alterna(),
+                47 | 1047 | 1049 => self.grilla.salir_alterna(),
+                1000 => self.fijar_modo_raton(ModoRaton::Pulsacion, activar),
+                1002 => self.fijar_modo_raton(ModoRaton::Arrastre, activar),
+                1003 => self.fijar_modo_raton(ModoRaton::Movimiento, activar),
+                1006 => self.grilla.raton_sgr = activar,
                 2004 => self.grilla.pegado_con_corchetes = activar,
                 _ => {}
             }
@@ -367,5 +401,97 @@ mod pruebas {
         assert_eq!(fila_como_texto(&g, 0), "adef");
         escribir(&mut g, "\x1b[1;2H\x1b[2@");
         assert_eq!(fila_como_texto(&g, 0), "a  def");
+    }
+
+    #[test]
+    fn la_pantalla_alterna_se_activa_y_se_restaura_con_1049() {
+        let mut g = Grilla::nueva(10, 3);
+        escribir(&mut g, "prompt");
+        escribir(&mut g, "\x1b[?1049h\x1b[Hvim");
+        assert!(g.en_alterna());
+        assert_eq!(fila_como_texto(&g, 0), "vim");
+        escribir(&mut g, "\x1b[?1049l");
+        assert!(!g.en_alterna());
+        assert_eq!(fila_como_texto(&g, 0), "prompt");
+    }
+
+    #[test]
+    fn decstbm_define_la_region_y_lleva_el_cursor_al_inicio() {
+        let mut g = Grilla::nueva(6, 5);
+        escribir(&mut g, "1\r\n2\r\n3\r\n4\r\n5");
+        escribir(&mut g, "\x1b[2;4r");
+        assert_eq!(g.cursor, (0, 0));
+        // Dentro de la región, un salto de línea al pie solo la desplaza a ella.
+        escribir(&mut g, "\x1b[4;1H\n");
+        assert_eq!(fila_como_texto(&g, 0), "1");
+        assert_eq!(fila_como_texto(&g, 1), "3");
+        assert_eq!(fila_como_texto(&g, 2), "4");
+        assert_eq!(fila_como_texto(&g, 3), "");
+        assert_eq!(fila_como_texto(&g, 4), "5");
+    }
+
+    #[test]
+    fn el_indice_inverso_baja_la_region_al_llegar_arriba() {
+        let mut g = Grilla::nueva(6, 3);
+        escribir(&mut g, "a\r\nb\r\nc\x1b[H\x1bM");
+        assert_eq!(fila_como_texto(&g, 0), "");
+        assert_eq!(fila_como_texto(&g, 1), "a");
+        assert_eq!(fila_como_texto(&g, 2), "b");
+    }
+
+    #[test]
+    fn osc_0_y_2_cambian_el_titulo() {
+        let mut g = Grilla::nueva(10, 2);
+        escribir(&mut g, "\x1b]0;mi shell\x07");
+        assert_eq!(g.titulo, "mi shell");
+        escribir(&mut g, "\x1b]2;otro\x1b\\");
+        assert_eq!(g.titulo, "otro");
+    }
+
+    #[test]
+    fn los_modos_de_raton_se_activan_y_desactivan() {
+        let mut g = Grilla::nueva(10, 2);
+        escribir(&mut g, "\x1b[?1000h");
+        assert_eq!(g.modo_raton, ModoRaton::Pulsacion);
+        escribir(&mut g, "\x1b[?1002h\x1b[?1006h");
+        assert_eq!(g.modo_raton, ModoRaton::Arrastre);
+        assert!(g.raton_sgr);
+        // Desactivar un modo que no es el vigente no cambia nada.
+        escribir(&mut g, "\x1b[?1000l");
+        assert_eq!(g.modo_raton, ModoRaton::Arrastre);
+        escribir(&mut g, "\x1b[?1002l\x1b[?1006l");
+        assert_eq!(g.modo_raton, ModoRaton::Ninguno);
+        assert!(!g.raton_sgr);
+    }
+
+    #[test]
+    fn el_juego_de_dibujo_de_lineas_se_activa_con_esc_parentesis_0() {
+        let mut g = Grilla::nueva(10, 2);
+        escribir(&mut g, "\x1b(0lqk\x1b(Bq");
+        assert_eq!(fila_como_texto(&g, 0), "┌─┐q");
+    }
+
+    #[test]
+    fn el_autoajuste_se_puede_desactivar() {
+        let mut g = Grilla::nueva(3, 2);
+        escribir(&mut g, "\x1b[?7labcde");
+        assert_eq!(fila_como_texto(&g, 0), "abe");
+        escribir(&mut g, "\x1b[?7h");
+        assert!(g.autoajuste);
+    }
+
+    #[test]
+    fn responde_al_estado_del_dispositivo() {
+        let mut g = Grilla::nueva(10, 2);
+        let mut emulador = escribir(&mut g, "\x1b[5n");
+        assert_eq!(emulador.tomar_respuestas(), b"\x1b[0n");
+    }
+
+    #[test]
+    fn emoji_y_cjk_avanzan_dos_columnas() {
+        let mut g = Grilla::nueva(10, 2);
+        escribir(&mut g, "a漢b");
+        assert_eq!(g.cursor, (4, 0));
+        assert_eq!(g.celda(3, 0).caracter, 'b');
     }
 }

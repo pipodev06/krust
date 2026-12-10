@@ -2,8 +2,9 @@
 
 use eframe::egui::{self, Align2, Color32, FontId, PointerButton, Pos2, Rect, Sense, Stroke, Vec2};
 
+use super::raton::{self, Accion, Boton, EventoRaton, Teclas};
 use super::tema::Paleta;
-use crate::terminal::grilla::{Color, Estilo, Grilla, atributo};
+use crate::terminal::grilla::{CONTINUACION, Color, Estilo, Grilla, ModoRaton, atributo};
 
 /// Margen interior alrededor del texto (escala de 4 px).
 const MARGEN: f32 = 16.0;
@@ -82,13 +83,6 @@ pub fn dibujar(
     let alto_celda = (tamano_fuente * INTERLINEADO).round();
 
     let (area, respuesta) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
-    if ui.rect_contains_pointer(area) {
-        // Las fracciones de línea se acumulan para que el scroll lento del trackpad funcione.
-        estado.resto_rueda += ui.input(|i| i.smooth_scroll_delta.y) / alto_celda;
-        let lineas = estado.resto_rueda.trunc();
-        estado.resto_rueda -= lineas;
-        grilla.desplazar_vista(lineas as isize);
-    }
     let pintor = ui.painter_at(area);
     pintor.rect_filled(area, 0.0, paleta.fondo);
 
@@ -106,32 +100,52 @@ pub fn dibujar(
         ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
     }
     if columnas > 0 && filas > 0 {
-        manejar_raton(
-            ui,
-            &respuesta,
-            grilla,
-            Geometria {
-                area,
-                origen,
-                ancho_celda,
-                alto_celda,
-                columnas,
-                filas,
-            },
-        );
+        let g = Geometria {
+            area,
+            origen,
+            ancho_celda,
+            alto_celda,
+            columnas,
+            filas,
+        };
+        manejar_rueda(ui, grilla, &g, estado);
+        // Mayús fuerza la selección aunque el programa pida los eventos de ratón.
+        let mayus = ui.input(|i| i.modifiers.shift);
+        if grilla.modo_raton != ModoRaton::Ninguno && !mayus {
+            reportar_raton(ui, grilla, &g, estado);
+        } else {
+            estado.boton = None;
+            manejar_raton(ui, &respuesta, grilla, &g);
+        }
     }
 
     for fila in 0..filas {
         let y = origen.y + fila as f32 * alto_celda;
         // Se agrupan celdas contiguas con el mismo estilo para dibujar menos textos.
+        // Un carácter ancho (emoji, CJK) va solo: su glifo no siempre mide dos celdas.
         let mut columna = 0;
         while columna < columnas {
+            if grilla.celda_visible(columna, fila).caracter == CONTINUACION {
+                columna += 1;
+                continue;
+            }
             let estilo = grilla.celda_visible(columna, fila).estilo;
             let inicio = columna;
             let mut tramo = String::new();
-            while columna < columnas && grilla.celda_visible(columna, fila).estilo == estilo {
+            if grilla.ancho_visible(columna, fila) == 2 {
                 tramo.push(grilla.celda_visible(columna, fila).caracter);
-                columna += 1;
+                columna += 2;
+            } else {
+                while columna < columnas {
+                    let celda = grilla.celda_visible(columna, fila);
+                    let es_sencilla =
+                        celda.caracter != CONTINUACION && grilla.ancho_visible(columna, fila) == 1;
+                    if celda.estilo != estilo || !es_sencilla {
+                        break;
+                    }
+                    tramo.push(celda.caracter);
+                    columna += 1;
+                }
             }
 
             let x = origen.x + inicio as f32 * ancho_celda;
@@ -238,14 +252,150 @@ struct Geometria {
     filas: usize,
 }
 
+impl Geometria {
+    /// Celda bajo una posición de la pantalla, limitada al área visible.
+    fn celda_en(&self, posicion: Pos2) -> (usize, usize) {
+        let columna = ((posicion.x - self.origen.x) / self.ancho_celda)
+            .floor()
+            .max(0.0) as usize;
+        let fila = ((posicion.y - self.origen.y) / self.alto_celda)
+            .floor()
+            .max(0.0) as usize;
+        (columna.min(self.columnas - 1), fila.min(self.filas - 1))
+    }
+}
+
+fn teclas_de(m: egui::Modifiers) -> Teclas {
+    Teclas {
+        mayus: m.shift,
+        alt: m.alt,
+        ctrl: m.ctrl,
+    }
+}
+
+/// Rueda del ratón: manda eventos al programa si los pidió; en la pantalla alterna
+/// sin ratón mueve el cursor (como `less`); en la pantalla normal recorre el historial.
+fn manejar_rueda(ui: &egui::Ui, grilla: &mut Grilla, g: &Geometria, estado: &mut EstadoVista) {
+    if !ui.rect_contains_pointer(g.area) {
+        return;
+    }
+    // Las fracciones de línea se acumulan para que el scroll lento del trackpad funcione.
+    estado.resto_rueda += ui.input(|i| i.smooth_scroll_delta.y) / g.alto_celda;
+    let lineas = estado.resto_rueda.trunc();
+    estado.resto_rueda -= lineas;
+    let lineas = lineas as isize;
+    if lineas == 0 {
+        return;
+    }
+
+    let modificadores = ui.input(|i| i.modifiers);
+    let hacia_arriba = lineas > 0;
+    if grilla.modo_raton != ModoRaton::Ninguno && !modificadores.shift {
+        let posicion = ui.input(|i| i.pointer.hover_pos()).unwrap_or(g.area.min);
+        let (columna, fila) = g.celda_en(posicion);
+        let evento = EventoRaton {
+            boton: if hacia_arriba {
+                Boton::RuedaArriba
+            } else {
+                Boton::RuedaAbajo
+            },
+            accion: Accion::Pulsar,
+            columna,
+            fila,
+            teclas: teclas_de(modificadores),
+        };
+        if let Some(bytes) = raton::codificar(&evento, grilla.raton_sgr) {
+            for _ in 0..lineas.unsigned_abs() {
+                estado.salida.extend_from_slice(&bytes);
+            }
+        }
+    } else if grilla.en_alterna() {
+        let prefijo = if grilla.teclas_cursor_aplicacion {
+            "\x1bO"
+        } else {
+            "\x1b["
+        };
+        let tecla = if hacia_arriba { 'A' } else { 'B' };
+        for _ in 0..lineas.unsigned_abs() {
+            estado
+                .salida
+                .extend_from_slice(format!("{prefijo}{tecla}").as_bytes());
+        }
+    } else {
+        grilla.desplazar_vista(lineas);
+    }
+}
+
+fn boton_de(boton: PointerButton) -> Option<Boton> {
+    match boton {
+        PointerButton::Primary => Some(Boton::Izquierdo),
+        PointerButton::Middle => Some(Boton::Medio),
+        PointerButton::Secondary => Some(Boton::Derecho),
+        _ => None,
+    }
+}
+
+/// Envía al programa los clics y movimientos del ratón según el modo que pidió.
+fn reportar_raton(ui: &egui::Ui, grilla: &Grilla, g: &Geometria, estado: &mut EstadoVista) {
+    let modo = grilla.modo_raton;
+    let eventos = ui.input(|i| i.events.clone());
+    for evento in eventos {
+        let (boton, accion, posicion, modificadores) = match evento {
+            egui::Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers,
+            } => {
+                let Some(boton) = boton_de(button) else {
+                    continue;
+                };
+                if pressed {
+                    if !g.area.contains(pos) {
+                        continue;
+                    }
+                    estado.boton = Some(boton);
+                    (boton, Accion::Pulsar, pos, modifiers)
+                } else if estado.boton.take().is_some() {
+                    (boton, Accion::Soltar, pos, modifiers)
+                } else {
+                    continue;
+                }
+            }
+            egui::Event::PointerMoved(pos) if g.area.contains(pos) => {
+                let boton = match estado.boton {
+                    Some(b) if modo >= ModoRaton::Arrastre => b,
+                    None if modo == ModoRaton::Movimiento => Boton::Ninguno,
+                    _ => continue,
+                };
+                (boton, Accion::Mover, pos, ui.input(|i| i.modifiers))
+            }
+            _ => continue,
+        };
+
+        let (columna, fila) = g.celda_en(posicion);
+        // El movimiento solo se informa al cambiar de celda.
+        if accion == Accion::Mover && estado.ultima_celda == Some((columna, fila)) {
+            continue;
+        }
+        estado.ultima_celda = Some((columna, fila));
+        let evento = EventoRaton {
+            boton,
+            accion,
+            columna,
+            fila,
+            teclas: teclas_de(modificadores),
+        };
+        if let Some(bytes) = raton::codificar(&evento, grilla.raton_sgr) {
+            estado.salida.extend_from_slice(&bytes);
+        }
+    }
+}
+
 /// Selección con el ratón: arrastrar, doble clic (palabra), triple clic (línea)
 /// y clic simple para quitarla. Arrastrar fuera del área desplaza el historial.
-fn manejar_raton(ui: &egui::Ui, respuesta: &egui::Response, grilla: &mut Grilla, g: Geometria) {
-    let celda_en = |posicion: Pos2| -> (usize, usize) {
-        let columna = ((posicion.x - g.origen.x) / g.ancho_celda).floor().max(0.0) as usize;
-        let fila = ((posicion.y - g.origen.y) / g.alto_celda).floor().max(0.0) as usize;
-        (columna.min(g.columnas - 1), fila.min(g.filas - 1))
-    };
+fn manejar_raton(ui: &egui::Ui, respuesta: &egui::Response, grilla: &mut Grilla, g: &Geometria) {
+    let celda_en = |posicion: Pos2| g.celda_en(posicion);
     let Some(posicion) = respuesta.interact_pointer_pos() else {
         return;
     };
@@ -280,7 +430,7 @@ fn manejar_raton(ui: &egui::Ui, respuesta: &egui::Response, grilla: &mut Grilla,
 /// Indicador de posición dentro del historial, visible solo si hay historial.
 fn dibujar_barra(pintor: &egui::Painter, area: Rect, grilla: &Grilla, paleta: &Paleta) {
     let historial = grilla.lineas_historial();
-    if historial == 0 {
+    if historial == 0 || grilla.en_alterna() {
         return;
     }
     let total = (historial + grilla.filas) as f32;
@@ -297,4 +447,9 @@ fn dibujar_barra(pintor: &egui::Painter, area: Rect, grilla: &Grilla, paleta: &P
 #[derive(Default)]
 pub struct EstadoVista {
     resto_rueda: f32,
+    /// Botón pulsado mientras el programa recibe eventos de ratón.
+    boton: Option<Boton>,
+    ultima_celda: Option<(usize, usize)>,
+    /// Bytes que la vista quiere enviar al shell (ratón y rueda); la aplicación los recoge.
+    pub salida: Vec<u8>,
 }

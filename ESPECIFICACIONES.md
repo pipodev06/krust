@@ -112,7 +112,7 @@ Maqueta HTML aprobada el 2026-12-10 (ventana principal oscura y clara, paneles d
 - [x] Fase 3: parser `vte` en `src/terminal/parser.rs` (texto, cursor, borrado, inserción, SGR de 16, 256 y truecolor, atributos). Reemplaza al intérprete provisional.
 - [x] Fase 4: historial (10 000 líneas), rueda del ratón y Mayús+RePág/AvPág, barra de posición y redimensionado que conserva el contenido (al achicar sube al historial; al agrandar se recupera). El ancho recorta o rellena: no hay reflujo de líneas largas.
 - [x] Fase 5: selección con ratón (arrastrar, doble clic palabra, triple clic línea), copiar (Ctrl+C con selección o Ctrl+Mayús+C), pegar (Ctrl+V o Ctrl+Mayús+V) con pegado entre corchetes, teclas F1-F12 y modificadores (Ctrl, Alt, Mayús) y modo de flechas de aplicación. Sin pegar con clic derecho todavía.
-- [ ] Fase 6: compatibilidad (pantalla alterna, reporte de ratón, Unicode ancho).
+- [x] Fase 6: compatibilidad (pantalla alterna, regiones de desplazamiento, reporte de ratón SGR/clásico, Unicode ancho, dibujo de líneas, título OSC, borrado con fondo).
 
 Requisito descubierto: ConPTY consulta la posición del cursor (`ESC[6n`) y no continúa hasta recibir `ESC[fila;colR`. El parser de la fase 3 debe seguir respondiendo esa consulta. Además, en Windows la lectura del PTY no termina al salir el shell: el fin se detecta esperando al proceso hijo.
 

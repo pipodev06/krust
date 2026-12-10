@@ -1,6 +1,7 @@
 //! Ventana, dibujo de la grilla y entrada de teclado y ratón.
 
 mod entrada;
+mod raton;
 mod tema;
 mod vista_terminal;
 
@@ -26,6 +27,7 @@ pub struct AplicacionColmena {
     /// Mensaje que se muestra en la barra de estado (error o fin del shell).
     aviso: Option<String>,
     vista: vista_terminal::EstadoVista,
+    titulo_aplicado: String,
 }
 
 impl AplicacionColmena {
@@ -49,6 +51,7 @@ impl AplicacionColmena {
             sesion,
             aviso,
             vista: Default::default(),
+            titulo_aplicado: String::new(),
         }
     }
 
@@ -72,6 +75,19 @@ impl AplicacionColmena {
                     return;
                 }
             }
+        }
+    }
+
+    /// El título de la ventana sigue al que pide el programa (OSC 0 y 2).
+    fn actualizar_titulo(&mut self, ctx: &egui::Context) {
+        if self.grilla.titulo != self.titulo_aplicado {
+            self.titulo_aplicado = self.grilla.titulo.clone();
+            let titulo = if self.titulo_aplicado.is_empty() {
+                "colmena".to_owned()
+            } else {
+                format!("{} — colmena", self.titulo_aplicado)
+            };
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(titulo));
         }
     }
 
@@ -129,16 +145,8 @@ impl eframe::App for AplicacionColmena {
                     None => ("colmena", paleta.texto_tenue),
                 };
                 ui.label(egui::RichText::new(texto).color(color));
+                // Sin controles que puedan tomar el foco: Tab y Enter son del shell.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let oscuro = ctx.theme() == egui::Theme::Dark;
-                    let etiqueta = if oscuro { "Tema oscuro" } else { "Tema claro" };
-                    if ui.button(etiqueta).clicked() {
-                        ctx.set_theme(if oscuro {
-                            egui::Theme::Light
-                        } else {
-                            egui::Theme::Dark
-                        });
-                    }
                     ui.label(
                         egui::RichText::new(format!(
                             "{} × {}",
@@ -171,5 +179,14 @@ impl eframe::App for AplicacionColmena {
                     }
                 }
             });
+
+        // Ratón y rueda que la vista quiere enviar al programa.
+        if !self.vista.salida.is_empty() {
+            let salida = std::mem::take(&mut self.vista.salida);
+            if let Some(sesion) = &mut self.sesion {
+                sesion.escribir(&salida);
+            }
+        }
+        self.actualizar_titulo(&ctx);
     }
 }
