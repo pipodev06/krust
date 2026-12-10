@@ -5,7 +5,8 @@ mod disposicion;
 mod entrada;
 mod panel;
 mod raton;
-mod tema;
+pub mod tema;
+pub use tema::es_color_valido;
 mod vista_terminal;
 
 use std::collections::HashMap;
@@ -147,7 +148,7 @@ fn atajos(ctx: &egui::Context) -> Vec<Orden> {
 impl AplicacionColmena {
     pub fn nueva(contexto: &egui::Context) -> Self {
         let (configuracion, mut aviso) = Configuracion::cargar();
-        tema::aplicar(contexto, configuracion.tema);
+        tema::aplicar(contexto, &configuracion);
         // El zoom de la fuente lo manejamos nosotros; el de egui escalaría toda la interfaz.
         contexto.options_mut(|o| o.zoom_with_keyboard = false);
         if let Some(error) = cargar_fuente(contexto, &configuracion.fuente) {
@@ -270,7 +271,7 @@ impl AplicacionColmena {
 
     /// Aplica en vivo la configuración guardada desde los ajustes.
     fn aplicar_configuracion(&mut self, ctx: &egui::Context, nueva: Configuracion) {
-        tema::aplicar(ctx, nueva.tema);
+        tema::aplicar(ctx, &nueva);
         self.aviso = if nueva.fuente != self.configuracion.fuente {
             cargar_fuente(ctx, &nueva.fuente)
         } else {

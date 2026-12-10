@@ -4,6 +4,18 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+/// Colores sueltos (`#rrggbb`) que se aplican encima del esquema elegido. Vacío = sin cambio.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct Colores {
+    pub fondo: String,
+    pub texto: String,
+    pub primario: String,
+    /// Los 16 colores ANSI, en orden (negro, rojo, verde, amarillo, azul, magenta, cian, blanco
+    /// y sus versiones brillantes). Debe tener 16 o ninguno.
+    pub ansi: Vec<String>,
+}
+
 /// Qué tema usar: el del sistema o uno fijo.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[serde(rename_all = "lowercase")]
@@ -18,6 +30,9 @@ pub enum Tema {
 #[serde(default)]
 pub struct Configuracion {
     pub tema: Tema,
+    /// Esquema de colores: «colmena» u otro con nombre (dracula, nord, gruvbox, ...).
+    pub esquema: String,
+    pub colores: Colores,
     /// Tamaño de la fuente en puntos.
     pub tamano_fuente: f32,
     /// Ruta a un archivo `.ttf` u `.otf` monoespaciado; vacío usa la fuente incluida.
@@ -34,6 +49,8 @@ impl Default for Configuracion {
     fn default() -> Self {
         Self {
             tema: Tema::Sistema,
+            esquema: "colmena".to_owned(),
+            colores: Colores::default(),
             tamano_fuente: 14.0,
             fuente: String::new(),
             shell: String::new(),
@@ -48,6 +65,10 @@ const PLANTILLA: &str = "\
 
 # \"sistema\", \"oscuro\" o \"claro\"
 tema = \"sistema\"
+
+# Esquema de colores: \"colmena\", \"dracula\", \"nord\", \"gruvbox\", \"tokyo-night\",
+# \"solarized-oscuro\" o \"solarized-claro\". Los que no son «colmena» fijan el tema.
+esquema = \"colmena\"
 
 # Tamaño de la fuente (entre 8 y 48)
 tamano_fuente = 14
@@ -72,6 +93,17 @@ impl Configuracion {
         let mut configuracion: Self =
             toml::from_str(texto).map_err(|e| format!("Configuración inválida: {e}"))?;
         configuracion.tamano_fuente = configuracion.tamano_fuente.clamp(8.0, 48.0);
+        let c = &configuracion.colores;
+        for texto in [&c.fondo, &c.texto, &c.primario].into_iter().chain(&c.ansi) {
+            if !texto.is_empty() && !crate::interfaz::es_color_valido(texto) {
+                return Err(format!(
+                    "Configuración inválida: el color «{texto}» debe ser como #1a2b3c."
+                ));
+            }
+        }
+        if !c.ansi.is_empty() && c.ansi.len() != 16 {
+            return Err("Configuración inválida: «ansi» debe tener 16 colores.".to_owned());
+        }
         Ok(configuracion)
     }
 
@@ -146,6 +178,28 @@ mod pruebas {
     fn el_tamano_de_fuente_se_limita() {
         let c = Configuracion::desde_texto("tamano_fuente = 400").unwrap();
         assert_eq!(c.tamano_fuente, 48.0);
+    }
+
+    #[test]
+    fn los_colores_propios_se_validan() {
+        let c = Configuracion::desde_texto("[colores]\nfondo = \"#101418\"").unwrap();
+        assert_eq!(c.colores.fondo, "#101418");
+        assert!(Configuracion::desde_texto("[colores]\nfondo = \"rojo\"").is_err());
+        assert!(Configuracion::desde_texto("[colores]\nansi = [\"#000000\"]").is_err());
+    }
+
+    #[test]
+    fn la_configuracion_guardada_se_lee_igual() {
+        let c = Configuracion {
+            esquema: "nord".into(),
+            colores: Colores {
+                primario: "#88c0d0".into(),
+                ..Colores::default()
+            },
+            ..Configuracion::default()
+        };
+        let texto = toml::to_string_pretty(&c).unwrap();
+        assert_eq!(Configuracion::desde_texto(&texto).unwrap(), c);
     }
 
     #[test]

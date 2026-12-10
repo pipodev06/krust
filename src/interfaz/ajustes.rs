@@ -43,15 +43,31 @@ impl Ajustes {
                     .num_columns(2)
                     .spacing([16.0, 12.0])
                     .show(ui, |ui| {
+                        ui.label("Esquema de colores");
+                        egui::ComboBox::from_id_salt("esquema")
+                            .selected_text(self.borrador.esquema.clone())
+                            .show_ui(ui, |ui| {
+                                for nombre in crate::interfaz::tema::nombres_de_esquemas() {
+                                    ui.selectable_value(
+                                        &mut self.borrador.esquema,
+                                        nombre.to_owned(),
+                                        nombre,
+                                    );
+                                }
+                            });
+                        ui.end_row();
+
                         ui.label("Tema");
-                        ui.horizontal(|ui| {
-                            for (valor, nombre) in [
-                                (Tema::Sistema, "Sistema"),
-                                (Tema::Oscuro, "Oscuro"),
-                                (Tema::Claro, "Claro"),
-                            ] {
-                                ui.selectable_value(&mut self.borrador.tema, valor, nombre);
-                            }
+                        ui.add_enabled_ui(self.borrador.esquema == "colmena", |ui| {
+                            ui.horizontal(|ui| {
+                                for (valor, nombre) in [
+                                    (Tema::Sistema, "Sistema"),
+                                    (Tema::Oscuro, "Oscuro"),
+                                    (Tema::Claro, "Claro"),
+                                ] {
+                                    ui.selectable_value(&mut self.borrador.tema, valor, nombre);
+                                }
+                            });
                         });
                         ui.end_row();
 

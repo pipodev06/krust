@@ -1,7 +1,11 @@
 //! Tema visual: única fuente de colores, espaciado y radios de la interfaz.
 //! Los valores salen del sistema de diseño (tokens oscuro y claro).
 
+use std::sync::RwLock;
+
 use eframe::egui::{self, Color32, CornerRadius, Margin, Stroke, Theme, Visuals, vec2};
+
+use crate::configuracion::{Colores, Configuracion, Tema};
 
 /// Radio de controles (`--radius-sm`).
 const RADIO_CONTROL: u8 = 6;
@@ -23,6 +27,8 @@ pub struct Paleta {
     pub advertencia: Color32,
     pub peligro: Color32,
     pub info: Color32,
+    /// Los 16 colores ANSI del esquema; sin ellos se derivan de los colores del tema.
+    pub ansi16: Option<[Color32; 16]>,
 }
 
 const fn hex(valor: u32) -> Color32 {
@@ -43,6 +49,7 @@ pub const PALETA_OSCURA: Paleta = Paleta {
     advertencia: hex(0xf0a84a),
     peligro: hex(0xf2707c),
     info: hex(0x62b0f5),
+    ansi16: None,
 };
 
 pub const PALETA_CLARA: Paleta = Paleta {
@@ -59,6 +66,7 @@ pub const PALETA_CLARA: Paleta = Paleta {
     advertencia: hex(0xa15c00),
     peligro: hex(0xc22f3d),
     info: hex(0x1668b8),
+    ansi16: None,
 };
 
 impl Paleta {
@@ -78,11 +86,177 @@ impl Paleta {
     }
 }
 
+/// Paletas vigentes (oscura y clara). Se reemplazan al cambiar de esquema; cada reemplazo
+/// «filtra» unos cientos de bytes, que es irrelevante porque ocurre pocas veces.
+static PALETAS: RwLock<(&'static Paleta, &'static Paleta)> =
+    RwLock::new((&PALETA_OSCURA, &PALETA_CLARA));
+
 /// Paleta del tema activo en este momento.
 pub fn paleta_actual(ctx: &egui::Context) -> &'static Paleta {
+    let paletas = *PALETAS.read().unwrap_or_else(|e| e.into_inner());
     match ctx.theme() {
-        Theme::Dark => &PALETA_OSCURA,
-        Theme::Light => &PALETA_CLARA,
+        Theme::Dark => paletas.0,
+        Theme::Light => paletas.1,
+    }
+}
+
+/// Esquema de colores con nombre: fondo, texto, acento y los 16 colores ANSI.
+struct Esquema {
+    nombre: &'static str,
+    oscuro: bool,
+    fondo: u32,
+    texto: u32,
+    primario: u32,
+    ansi: [u32; 16],
+}
+
+const ESQUEMAS: [Esquema; 6] = [
+    Esquema {
+        nombre: "dracula",
+        oscuro: true,
+        fondo: 0x282a36,
+        texto: 0xf8f8f2,
+        primario: 0xbd93f9,
+        ansi: [
+            0x21222c, 0xff5555, 0x50fa7b, 0xf1fa8c, 0xbd93f9, 0xff79c6, 0x8be9fd, 0xf8f8f2,
+            0x6272a4, 0xff6e6e, 0x69ff94, 0xffffa5, 0xd6acff, 0xff92df, 0xa4ffff, 0xffffff,
+        ],
+    },
+    Esquema {
+        nombre: "nord",
+        oscuro: true,
+        fondo: 0x2e3440,
+        texto: 0xd8dee9,
+        primario: 0x88c0d0,
+        ansi: [
+            0x3b4252, 0xbf616a, 0xa3be8c, 0xebcb8b, 0x81a1c1, 0xb48ead, 0x88c0d0, 0xe5e9f0,
+            0x4c566a, 0xbf616a, 0xa3be8c, 0xebcb8b, 0x81a1c1, 0xb48ead, 0x8fbcbb, 0xeceff4,
+        ],
+    },
+    Esquema {
+        nombre: "gruvbox",
+        oscuro: true,
+        fondo: 0x282828,
+        texto: 0xebdbb2,
+        primario: 0x83a598,
+        ansi: [
+            0x282828, 0xcc241d, 0x98971a, 0xd79921, 0x458588, 0xb16286, 0x689d6a, 0xa89984,
+            0x928374, 0xfb4934, 0xb8bb26, 0xfabd2f, 0x83a598, 0xd3869b, 0x8ec07c, 0xebdbb2,
+        ],
+    },
+    Esquema {
+        nombre: "tokyo-night",
+        oscuro: true,
+        fondo: 0x1a1b26,
+        texto: 0xc0caf5,
+        primario: 0x7aa2f7,
+        ansi: [
+            0x15161e, 0xf7768e, 0x9ece6a, 0xe0af68, 0x7aa2f7, 0xbb9af7, 0x7dcfff, 0xa9b1d6,
+            0x414868, 0xf7768e, 0x9ece6a, 0xe0af68, 0x7aa2f7, 0xbb9af7, 0x7dcfff, 0xc0caf5,
+        ],
+    },
+    Esquema {
+        nombre: "solarized-oscuro",
+        oscuro: true,
+        fondo: 0x002b36,
+        texto: 0x839496,
+        primario: 0x268bd2,
+        ansi: [
+            0x073642, 0xdc322f, 0x859900, 0xb58900, 0x268bd2, 0xd33682, 0x2aa198, 0xeee8d5,
+            0x002b36, 0xcb4b16, 0x586e75, 0x657b83, 0x839496, 0x6c71c4, 0x93a1a1, 0xfdf6e3,
+        ],
+    },
+    Esquema {
+        nombre: "solarized-claro",
+        oscuro: false,
+        fondo: 0xfdf6e3,
+        texto: 0x657b83,
+        primario: 0x268bd2,
+        ansi: [
+            0x073642, 0xdc322f, 0x859900, 0xb58900, 0x268bd2, 0xd33682, 0x2aa198, 0xeee8d5,
+            0x002b36, 0xcb4b16, 0x586e75, 0x657b83, 0x839496, 0x6c71c4, 0x93a1a1, 0xfdf6e3,
+        ],
+    },
+];
+
+/// Nombres de los esquemas disponibles; «colmena» es el propio, con tema claro y oscuro.
+pub fn nombres_de_esquemas() -> Vec<&'static str> {
+    std::iter::once("colmena")
+        .chain(ESQUEMAS.iter().map(|e| e.nombre))
+        .collect()
+}
+
+fn mezclar(a: Color32, b: Color32, t: f32) -> Color32 {
+    a.lerp_to_gamma(b, t)
+}
+
+/// Paleta de la interfaz derivada de un esquema de terminal.
+fn paleta_de(esquema: &Esquema) -> Paleta {
+    let (fondo, texto, primario) = (
+        hex(esquema.fondo),
+        hex(esquema.texto),
+        hex(esquema.primario),
+    );
+    let ansi: [Color32; 16] = esquema.ansi.map(hex);
+    Paleta {
+        fondo,
+        superficie: mezclar(fondo, texto, 0.05),
+        superficie_2: mezclar(fondo, texto, 0.10),
+        borde: mezclar(fondo, texto, 0.20),
+        texto,
+        texto_tenue: mezclar(texto, fondo, 0.40),
+        primario,
+        primario_contraste: fondo,
+        primario_suave: mezclar(fondo, primario, 0.25),
+        exito: ansi[2],
+        advertencia: ansi[3],
+        peligro: ansi[1],
+        info: ansi[6],
+        ansi16: Some(ansi),
+    }
+}
+
+fn color_de_texto(texto: &str) -> Option<Color32> {
+    let limpio = texto.trim().trim_start_matches('#');
+    (limpio.len() == 6)
+        .then(|| u32::from_str_radix(limpio, 16).ok())
+        .flatten()
+        .map(hex)
+}
+
+/// Comprueba que un color escrito como `#rrggbb` sea válido.
+pub fn es_color_valido(texto: &str) -> bool {
+    color_de_texto(texto).is_some()
+}
+
+/// Aplica los colores sueltos del usuario encima de una paleta.
+fn con_colores(mut paleta: Paleta, colores: &Colores) -> Paleta {
+    if let Some(c) = color_de_texto(&colores.fondo) {
+        paleta.fondo = c;
+        paleta.primario_contraste = c;
+    }
+    if let Some(c) = color_de_texto(&colores.texto) {
+        paleta.texto = c;
+    }
+    if let Some(c) = color_de_texto(&colores.primario) {
+        paleta.primario = c;
+    }
+    if colores.ansi.len() == 16 {
+        let mut tabla = paleta.ansi16.unwrap_or([Color32::BLACK; 16]);
+        for (destino, texto) in tabla.iter_mut().zip(&colores.ansi) {
+            if let Some(c) = color_de_texto(texto) {
+                *destino = c;
+            }
+        }
+        paleta.ansi16 = Some(tabla);
+    }
+    paleta
+}
+
+fn clonar(p: &Paleta) -> Paleta {
+    Paleta {
+        ansi16: p.ansi16,
+        ..Paleta { ..*p }
     }
 }
 
@@ -134,10 +308,19 @@ fn visuales(paleta: &Paleta, base: Visuals) -> Visuals {
 
 /// Registra los dos temas en el contexto: colores, espaciado en escala de 4 px y radios.
 /// El tema inicial es el elegido en la configuración (por defecto, el del sistema).
-pub fn aplicar(ctx: &egui::Context, preferencia: crate::configuracion::Tema) {
+pub fn aplicar(ctx: &egui::Context, configuracion: &Configuracion) {
+    let esquema = ESQUEMAS.iter().find(|e| e.nombre == configuracion.esquema);
+    let (oscura, clara) = match esquema {
+        Some(e) => (paleta_de(e), paleta_de(e)),
+        None => (clonar(&PALETA_OSCURA), clonar(&PALETA_CLARA)),
+    };
+    let oscura: &'static Paleta = Box::leak(Box::new(con_colores(oscura, &configuracion.colores)));
+    let clara: &'static Paleta = Box::leak(Box::new(con_colores(clara, &configuracion.colores)));
+    *PALETAS.write().unwrap_or_else(|e| e.into_inner()) = (oscura, clara);
+
     for (tema, paleta, base) in [
-        (Theme::Dark, &PALETA_OSCURA, Visuals::dark()),
-        (Theme::Light, &PALETA_CLARA, Visuals::light()),
+        (Theme::Dark, oscura, Visuals::dark()),
+        (Theme::Light, clara, Visuals::light()),
     ] {
         ctx.style_mut_of(tema, |estilo| {
             estilo.visuals = visuales(paleta, base);
@@ -146,9 +329,12 @@ pub fn aplicar(ctx: &egui::Context, preferencia: crate::configuracion::Tema) {
             estilo.spacing.window_margin = Margin::same(16);
         });
     }
-    ctx.set_theme(match preferencia {
-        crate::configuracion::Tema::Sistema => egui::ThemePreference::System,
-        crate::configuracion::Tema::Oscuro => egui::ThemePreference::Dark,
-        crate::configuracion::Tema::Claro => egui::ThemePreference::Light,
+    // Un esquema con nombre fija si la interfaz es clara u oscura; «colmena» sigue la preferencia.
+    ctx.set_theme(match (esquema, configuracion.tema) {
+        (Some(e), _) if e.oscuro => egui::ThemePreference::Dark,
+        (Some(_), _) => egui::ThemePreference::Light,
+        (None, Tema::Sistema) => egui::ThemePreference::System,
+        (None, Tema::Oscuro) => egui::ThemePreference::Dark,
+        (None, Tema::Claro) => egui::ThemePreference::Light,
     });
 }
