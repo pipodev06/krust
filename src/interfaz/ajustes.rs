@@ -2,8 +2,16 @@
 
 use eframe::egui;
 
-use crate::configuracion::{Configuracion, Tema};
+use crate::configuracion::{AnchoPestanas, Configuracion, Tema};
 use crate::terminal::grilla::FormaCursor;
+
+/// Lo que el usuario pidió en la ventana de ajustes.
+pub enum Resultado {
+    /// Pulsó «Guardar»: esta es la configuración nueva, ya escrita en el archivo.
+    Guardada(Box<Configuracion>),
+    /// Pulsó «Recargar»: hay que leer de nuevo el archivo.
+    Recargar,
+}
 
 #[derive(Default)]
 pub struct Ajustes {
@@ -21,7 +29,11 @@ impl Ajustes {
     }
 
     /// Dibuja la ventana. Devuelve la configuración nueva cuando el usuario pulsa «Guardar».
-    pub fn mostrar(&mut self, ctx: &egui::Context) -> Option<Configuracion> {
+    pub fn mostrar(
+        &mut self,
+        ctx: &egui::Context,
+        atajos: &[(&'static str, String)],
+    ) -> Option<Resultado> {
         if !self.abierta {
             return None;
         }
@@ -31,6 +43,7 @@ impl Ajustes {
         }
 
         let mut guardar = false;
+        let mut recargar = false;
         let mut cancelar = false;
         let mut abierta = true;
         egui::Window::new("Ajustes")
@@ -105,6 +118,27 @@ impl Ajustes {
                         );
                         ui.end_row();
 
+                        ui.label("Pestañas");
+                        ui.horizontal(|ui| {
+                            ui.selectable_value(
+                                &mut self.borrador.ancho_pestanas,
+                                AnchoPestanas::Dinamico,
+                                "Dinámico",
+                            );
+                            ui.selectable_value(
+                                &mut self.borrador.ancho_pestanas,
+                                AnchoPestanas::Fijo,
+                                "Fijo",
+                            );
+                            ui.add_enabled(
+                                self.borrador.ancho_pestanas == AnchoPestanas::Fijo,
+                                egui::Slider::new(&mut self.borrador.ancho_pestana, 80.0..=400.0)
+                                    .step_by(10.0)
+                                    .suffix(" px"),
+                            );
+                        });
+                        ui.end_row();
+
                         ui.label("Archivo de fuente");
                         ui.add(
                             egui::TextEdit::singleline(&mut self.borrador.fuente)
@@ -151,6 +185,32 @@ impl Ajustes {
                         ui.end_row();
                     });
 
+                ui.add_space(4.0);
+                ui.collapsing("Atajos de teclado", |ui| {
+                    egui::Grid::new("lista_atajos")
+                        .num_columns(2)
+                        .spacing([16.0, 4.0])
+                        .show(ui, |ui| {
+                            for (nombre, atajo) in atajos {
+                                ui.label(*nombre);
+                                if atajo.is_empty() {
+                                    ui.weak("sin asignar");
+                                } else {
+                                    ui.monospace(atajo);
+                                }
+                                ui.end_row();
+                            }
+                        });
+                    ui.weak("Se cambian en la sección [atajos] de config.toml.");
+                });
+                ui.horizontal(|ui| {
+                    if ui.button("Abrir config.toml").clicked()
+                        && let Err(error) = Configuracion::abrir_en_editor()
+                    {
+                        self.mensaje = Some(error);
+                    }
+                    recargar = ui.button("Recargar desde el archivo").clicked();
+                });
                 ui.add_space(8.0);
                 ui.weak("Los perfiles propios se definen en config.toml. El perfil, la integración y el historial se aplican a los paneles nuevos.");
                 if let Some(mensaje) = &self.mensaje {
@@ -167,11 +227,15 @@ impl Ajustes {
             self.abierta = false;
             return None;
         }
+        if recargar {
+            self.abierta = false;
+            return Some(Resultado::Recargar);
+        }
         if guardar {
             match self.borrador.guardar() {
                 Ok(()) => {
                     self.abierta = false;
-                    return Some(self.borrador.clone());
+                    return Some(Resultado::Guardada(Box::new(self.borrador.clone())));
                 }
                 Err(error) => self.mensaje = Some(error),
             }

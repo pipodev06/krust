@@ -118,8 +118,10 @@ impl Panel {
     pub fn enviar_entrada(&mut self, ctx: &egui::Context) {
         let hay_seleccion = self.grilla.hay_seleccion();
         let cursor_aplicacion = self.grilla.teclas_cursor_aplicacion;
-        let entrada =
-            ctx.input(|i| entrada::interpretar(&i.events, hay_seleccion, cursor_aplicacion));
+        let ctrl_retroceso = entrada::bytes_ctrl_retroceso(&self.perfil.programa);
+        let entrada = ctx.input(|i| {
+            entrada::interpretar(&i.events, hay_seleccion, cursor_aplicacion, ctrl_retroceso)
+        });
 
         let pagina = self.grilla.filas.saturating_sub(1).max(1) as isize;
         self.grilla.desplazar_vista(entrada.paginas * pagina);

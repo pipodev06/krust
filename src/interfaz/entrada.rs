@@ -72,7 +72,13 @@ fn codificar(tecla: Especial, mods: u8, cursor_aplicacion: bool) -> String {
     }
 }
 
-fn procesar_tecla(entrada: &mut Entrada, tecla: Key, m: Modifiers, cursor_aplicacion: bool) {
+fn procesar_tecla(
+    entrada: &mut Entrada,
+    tecla: Key,
+    m: Modifiers,
+    cursor_aplicacion: bool,
+    ctrl_retroceso: &[u8],
+) {
     if m.ctrl && m.shift && !m.alt {
         match tecla {
             Key::C => {
@@ -108,6 +114,7 @@ fn procesar_tecla(entrada: &mut Entrada, tecla: Key, m: Modifiers, cursor_aplica
 
     match tecla {
         Key::Enter => entrada.bytes.push(b'\r'),
+        Key::Backspace if m.ctrl => entrada.bytes.extend_from_slice(ctrl_retroceso),
         Key::Backspace if m.alt => entrada.bytes.extend_from_slice(&[0x1b, 0x7f]),
         Key::Backspace => entrada.bytes.push(0x7f),
         Key::Tab if m.shift => entrada.bytes.extend_from_slice(b"\x1b[Z"),
@@ -128,9 +135,26 @@ fn procesar_tecla(entrada: &mut Entrada, tecla: Key, m: Modifiers, cursor_aplica
     }
 }
 
+/// Bytes de Ctrl+Retroceso (borrar una palabra) según el shell: PowerShell y cmd esperan
+/// `^H`, como en Windows Terminal; los shells de Unix, `^W`.
+pub fn bytes_ctrl_retroceso(programa: &str) -> &'static [u8] {
+    let nombre = std::path::Path::new(programa.trim())
+        .file_stem()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let de_windows = matches!(nombre.as_str(), "pwsh" | "powershell" | "cmd")
+        || (nombre.is_empty() && cfg!(windows));
+    if de_windows { &[0x08] } else { &[0x17] }
+}
+
 /// Interpreta los eventos de un cuadro. `hay_seleccion` decide si Ctrl+C copia o
 /// interrumpe; `cursor_aplicacion` es el modo 1 que activan programas como `less`.
-pub fn interpretar(eventos: &[Event], hay_seleccion: bool, cursor_aplicacion: bool) -> Entrada {
+pub fn interpretar(
+    eventos: &[Event],
+    hay_seleccion: bool,
+    cursor_aplicacion: bool,
+    ctrl_retroceso: &[u8],
+) -> Entrada {
     let mut entrada = Entrada::default();
     for evento in eventos {
         match evento {
@@ -145,7 +169,13 @@ pub fn interpretar(eventos: &[Event], hay_seleccion: bool, cursor_aplicacion: bo
                 pressed: true,
                 modifiers,
                 ..
-            } => procesar_tecla(&mut entrada, *key, *modifiers, cursor_aplicacion),
+            } => procesar_tecla(
+                &mut entrada,
+                *key,
+                *modifiers,
+                cursor_aplicacion,
+                ctrl_retroceso,
+            ),
             _ => {}
         }
     }
@@ -213,28 +243,34 @@ mod pruebas {
     #[test]
     fn las_flechas_cambian_con_el_modo_aplicacion_y_los_modificadores() {
         let arriba = [tecla(Key::ArrowUp, sin_modificadores())];
-        assert_eq!(interpretar(&arriba, false, false).bytes, b"\x1b[A");
-        assert_eq!(interpretar(&arriba, false, true).bytes, b"\x1bOA");
+        assert_eq!(interpretar(&arriba, false, false, &[0x17]).bytes, b"\x1b[A");
+        assert_eq!(interpretar(&arriba, false, true, &[0x17]).bytes, b"\x1bOA");
         let con_ctrl = [tecla(Key::ArrowUp, Modifiers::CTRL)];
-        assert_eq!(interpretar(&con_ctrl, false, true).bytes, b"\x1b[1;5A");
+        assert_eq!(
+            interpretar(&con_ctrl, false, true, &[0x17]).bytes,
+            b"\x1b[1;5A"
+        );
     }
 
     #[test]
     fn teclas_de_funcion() {
         let f1 = [tecla(Key::F1, sin_modificadores())];
-        assert_eq!(interpretar(&f1, false, false).bytes, b"\x1bOP");
+        assert_eq!(interpretar(&f1, false, false, &[0x17]).bytes, b"\x1bOP");
         let f5 = [tecla(Key::F5, sin_modificadores())];
-        assert_eq!(interpretar(&f5, false, false).bytes, b"\x1b[15~");
+        assert_eq!(interpretar(&f5, false, false, &[0x17]).bytes, b"\x1b[15~");
         let mayus_f5 = [tecla(Key::F5, Modifiers::SHIFT)];
-        assert_eq!(interpretar(&mayus_f5, false, false).bytes, b"\x1b[15;2~");
+        assert_eq!(
+            interpretar(&mayus_f5, false, false, &[0x17]).bytes,
+            b"\x1b[15;2~"
+        );
     }
 
     #[test]
     fn ctrl_c_copia_con_seleccion_y_interrumpe_sin_ella() {
         let eventos = [Event::Copy];
-        let con = interpretar(&eventos, true, false);
+        let con = interpretar(&eventos, true, false, &[0x17]);
         assert!(con.copiar && con.bytes.is_empty());
-        let sin = interpretar(&eventos, false, false);
+        let sin = interpretar(&eventos, false, false, &[0x17]);
         assert!(!sin.copiar);
         assert_eq!(sin.bytes, [0x03]);
     }
@@ -242,22 +278,38 @@ mod pruebas {
     #[test]
     fn ctrl_mayus_c_y_v_son_acciones_no_bytes() {
         let m = Modifiers::CTRL | Modifiers::SHIFT;
-        let copiar = interpretar(&[tecla(Key::C, m)], false, false);
+        let copiar = interpretar(&[tecla(Key::C, m)], false, false, &[0x17]);
         assert!(copiar.copiar && copiar.bytes.is_empty());
-        let pegar = interpretar(&[tecla(Key::V, m)], false, false);
+        let pegar = interpretar(&[tecla(Key::V, m)], false, false, &[0x17]);
         assert!(pegar.pegar_del_portapapeles && pegar.bytes.is_empty());
     }
 
     #[test]
     fn alt_mas_letra_envia_escape_y_la_letra() {
         let eventos = [tecla(Key::B, Modifiers::ALT), Event::Text("b".into())];
-        assert_eq!(interpretar(&eventos, false, false).bytes, b"\x1bb");
+        assert_eq!(interpretar(&eventos, false, false, &[0x17]).bytes, b"\x1bb");
     }
 
     #[test]
     fn ctrl_mas_letra_envia_el_caracter_de_control() {
         let eventos = [tecla(Key::Z, Modifiers::CTRL)];
-        assert_eq!(interpretar(&eventos, false, false).bytes, [0x1a]);
+        assert_eq!(interpretar(&eventos, false, false, &[0x17]).bytes, [0x1a]);
+    }
+
+    #[test]
+    fn ctrl_retroceso_borra_una_palabra_segun_el_shell() {
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Modifiers::NONE
+        };
+        let evento = [tecla(Key::Backspace, ctrl)];
+        assert_eq!(interpretar(&evento, false, false, &[0x08]).bytes, [0x08]);
+        assert_eq!(interpretar(&evento, false, false, &[0x17]).bytes, [0x17]);
+        assert_eq!(bytes_ctrl_retroceso(r"C:\\Archivos\\pwsh.exe"), [0x08]);
+        assert_eq!(bytes_ctrl_retroceso("/bin/bash"), [0x17]);
+        // Retroceso sin Ctrl sigue siendo DEL.
+        let simple = [tecla(Key::Backspace, Modifiers::NONE)];
+        assert_eq!(interpretar(&simple, false, false, &[0x17]).bytes, [0x7f]);
     }
 
     #[test]
@@ -267,7 +319,7 @@ mod pruebas {
             tecla(Key::PageUp, Modifiers::SHIFT),
             tecla(Key::PageDown, Modifiers::SHIFT),
         ];
-        let entrada = interpretar(&eventos, false, false);
+        let entrada = interpretar(&eventos, false, false, &[0x17]);
         assert_eq!(entrada.paginas, 1);
         assert!(entrada.bytes.is_empty());
     }

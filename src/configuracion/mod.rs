@@ -1,5 +1,6 @@
 //! Configuración del usuario: un archivo TOML en la carpeta de configuración del sistema.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -71,6 +72,15 @@ pub struct Colores {
     pub ansi: Vec<String>,
 }
 
+/// Ancho de las pestañas: se ajustan al título o todas miden lo mismo.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AnchoPestanas {
+    #[default]
+    Dinamico,
+    Fijo,
+}
+
 /// Qué tema usar: el del sistema o uno fijo.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[serde(rename_all = "lowercase")]
@@ -97,6 +107,10 @@ pub struct Configuracion {
     pub margen: f32,
     /// Alto de línea respecto del tamaño de la fuente (1.0 a 2.5).
     pub interlineado: f32,
+    /// `dinamico`: cada pestaña mide lo que su título; `fijo`: todas miden `ancho_pestana`.
+    pub ancho_pestanas: AnchoPestanas,
+    /// Ancho de las pestañas fijas, en píxeles (80 a 400).
+    pub ancho_pestana: f32,
     /// Ruta a un archivo `.ttf` u `.otf` monoespaciado; vacío usa la fuente incluida.
     pub fuente: String,
     /// Programa que se lanza en vez del shell por defecto; vacío usa el de siempre.
@@ -105,6 +119,8 @@ pub struct Configuracion {
     pub perfiles: Vec<Perfil>,
     /// Nombre del perfil que abre «nueva pestaña»; vacío o desconocido: el primero.
     pub perfil_predeterminado: String,
+    /// Atajos de teclado cambiados por el usuario: `acción = "ctrl+shift+t"`; vacío la desactiva.
+    pub atajos: BTreeMap<String, String>,
     /// Hace que PowerShell y cmd avisen de la carpeta actual (se ve en el nombre de la pestaña).
     pub integracion_shell: bool,
     /// Líneas que se conservan en el historial.
@@ -122,10 +138,13 @@ impl Default for Configuracion {
             cursor_parpadeo: false,
             margen: 16.0,
             interlineado: 1.4,
+            ancho_pestanas: AnchoPestanas::Dinamico,
+            ancho_pestana: 160.0,
             fuente: String::new(),
             shell: String::new(),
             perfiles: Vec::new(),
             perfil_predeterminado: String::new(),
+            atajos: BTreeMap::new(),
             integracion_shell: true,
             lineas_historial: crate::terminal::grilla::LIMITE_HISTORIAL,
         }
@@ -153,9 +172,20 @@ cursor_parpadeo = false
 margen = 16
 interlineado = 1.4
 
+# Pestañas: \"dinamico\" (ancho según el título) o \"fijo\" (todas de ancho_pestana px, 80 a 400)
+ancho_pestanas = \"dinamico\"
+ancho_pestana = 160
+
 # Ruta a una fuente monoespaciada (.ttf u .otf). Vacío usa la fuente incluida.
 # Ejemplo en Windows: \"C:/Windows/Fonts/CascadiaMono.ttf\"
 fuente = \"\"
+
+# Atajos de teclado: solo hace falta escribir los que cambian, por ejemplo
+#   [atajos]
+#   nueva_pestana = \"ctrl+alt+n\"
+#   ajustes = \"\"        # vacío: sin atajo
+# Los nombres están en Ajustes. Teclas: letras, números, tab, izquierda, derecha, arriba,
+# abajo, repag, avpag, mas, menos, coma, etc. Hace falta ctrl o alt.
 
 # Perfiles de terminal (se ofrecen en el menú ▾ junto al «+»). Sin ellos se usan los
 # instalados en el equipo. Ejemplo:
@@ -209,6 +239,7 @@ impl Configuracion {
         configuracion.tamano_fuente = configuracion.tamano_fuente.clamp(8.0, 48.0);
         configuracion.margen = configuracion.margen.clamp(0.0, 64.0);
         configuracion.interlineado = configuracion.interlineado.clamp(1.0, 2.5);
+        configuracion.ancho_pestana = configuracion.ancho_pestana.clamp(80.0, 400.0);
         let c = &configuracion.colores;
         for texto in [&c.fondo, &c.texto, &c.primario].into_iter().chain(&c.ansi) {
             if !texto.is_empty() && !crate::interfaz::es_color_valido(texto) {
@@ -217,6 +248,7 @@ impl Configuracion {
                 ));
             }
         }
+        crate::interfaz::validar_atajos(&configuracion.atajos)?;
         if !c.ansi.is_empty() && c.ansi.len() != 16 {
             return Err("Configuración inválida: «ansi» debe tener 16 colores.".to_owned());
         }
@@ -243,6 +275,28 @@ impl Configuracion {
             return Some(PathBuf::from(ruta));
         }
         Some(dirs::config_dir()?.join("colmena").join("config.toml"))
+    }
+
+    /// Abre `config.toml` con el programa que el sistema tenga asociado.
+    pub fn abrir_en_editor() -> Result<(), String> {
+        let ruta = Self::ruta().ok_or("No se encontró la carpeta de configuración.")?;
+        if !ruta.exists() {
+            Self::default().guardar()?;
+        }
+        let mut orden = if cfg!(windows) {
+            let mut o = std::process::Command::new("cmd");
+            o.args(["/C", "start", ""]);
+            o
+        } else if cfg!(target_os = "macos") {
+            std::process::Command::new("open")
+        } else {
+            std::process::Command::new("xdg-open")
+        };
+        orden
+            .arg(&ruta)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("No se pudo abrir el archivo de configuración: {e}"))
     }
 
     /// Lee la configuración. Si el archivo no existe lo crea con valores comentados;

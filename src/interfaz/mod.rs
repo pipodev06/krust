@@ -1,20 +1,23 @@
 //! Ventana: pestañas, paneles divididos, barra de estado y atajos.
 
 mod ajustes;
+mod atajos;
 mod disposicion;
 mod entrada;
 mod panel;
 mod raton;
 pub mod tema;
+pub use atajos::validar as validar_atajos;
 pub use tema::es_color_valido;
 mod vista_terminal;
 
 use std::collections::HashMap;
 
-use eframe::egui::{self, Key, Modifiers};
+use eframe::egui;
 
-use crate::configuracion::{Configuracion, Perfil};
-use disposicion::{Direccion, Eje, Nodo};
+use crate::configuracion::{AnchoPestanas, Configuracion, Perfil};
+use atajos::{Orden, Tabla};
+use disposicion::{Eje, Nodo};
 use panel::Panel;
 
 /// Una pestaña: sus paneles repartidos en un árbol y cuál tiene el foco.
@@ -38,6 +41,7 @@ pub struct AplicacionColmena {
     foco_reportado: Option<usize>,
     /// Botón «▾» sobre el que está abierto el menú de perfiles, si lo está.
     menu_perfiles: Option<egui::Rect>,
+    atajos: Tabla,
 }
 
 /// Botones de la ventana, que dibujamos nosotros porque no usa el marco del sistema.
@@ -94,70 +98,6 @@ fn dibujar_control(
     }
 }
 
-/// Lo que piden los atajos de teclado en un cuadro.
-#[derive(Clone, Copy)]
-enum Orden {
-    NuevaPestana,
-    Dividir(Eje),
-    CerrarPanel,
-    PestanaSiguiente,
-    PestanaAnterior,
-    Foco(Direccion),
-    Ajustes,
-    /// Cambia el tamaño de la fuente: +1, -1 o 0 para volver al tamaño por defecto.
-    Zoom(i8),
-    /// Nueva pestaña con el perfil número `n` (empezando en 0).
-    PestanaConPerfil(usize),
-}
-
-fn atajos(ctx: &egui::Context) -> Vec<Orden> {
-    let ctrl_mayus = Modifiers {
-        ctrl: true,
-        shift: true,
-        ..Modifiers::NONE
-    };
-    let alt_mayus = Modifiers {
-        alt: true,
-        shift: true,
-        ..Modifiers::NONE
-    };
-    let tabla = [
-        (ctrl_mayus, Key::T, Orden::NuevaPestana),
-        (ctrl_mayus, Key::D, Orden::Dividir(Eje::Horizontal)),
-        (ctrl_mayus, Key::E, Orden::Dividir(Eje::Vertical)),
-        (ctrl_mayus, Key::W, Orden::CerrarPanel),
-        (ctrl_mayus, Key::Tab, Orden::PestanaAnterior),
-        (Modifiers::CTRL, Key::Tab, Orden::PestanaSiguiente),
-        (ctrl_mayus, Key::Num1, Orden::PestanaConPerfil(0)),
-        (ctrl_mayus, Key::Num2, Orden::PestanaConPerfil(1)),
-        (ctrl_mayus, Key::Num3, Orden::PestanaConPerfil(2)),
-        (ctrl_mayus, Key::Num4, Orden::PestanaConPerfil(3)),
-        (ctrl_mayus, Key::Num5, Orden::PestanaConPerfil(4)),
-        (ctrl_mayus, Key::Num6, Orden::PestanaConPerfil(5)),
-        (ctrl_mayus, Key::Num7, Orden::PestanaConPerfil(6)),
-        (ctrl_mayus, Key::Num8, Orden::PestanaConPerfil(7)),
-        (ctrl_mayus, Key::Num9, Orden::PestanaConPerfil(8)),
-        (Modifiers::CTRL, Key::Comma, Orden::Ajustes),
-        (Modifiers::CTRL, Key::Plus, Orden::Zoom(1)),
-        (Modifiers::CTRL, Key::Equals, Orden::Zoom(1)),
-        (Modifiers::CTRL, Key::Minus, Orden::Zoom(-1)),
-        (Modifiers::CTRL, Key::Num0, Orden::Zoom(0)),
-        (alt_mayus, Key::ArrowLeft, Orden::Foco(Direccion::Izquierda)),
-        (alt_mayus, Key::ArrowRight, Orden::Foco(Direccion::Derecha)),
-        (alt_mayus, Key::ArrowUp, Orden::Foco(Direccion::Arriba)),
-        (alt_mayus, Key::ArrowDown, Orden::Foco(Direccion::Abajo)),
-    ];
-    let mut ordenes = Vec::new();
-    ctx.input_mut(|i| {
-        for (modificadores, tecla, orden) in tabla {
-            if i.consume_key(modificadores, tecla) {
-                ordenes.push(orden);
-            }
-        }
-    });
-    ordenes
-}
-
 impl AplicacionColmena {
     pub fn nueva(contexto: &egui::Context) -> Self {
         let (configuracion, mut aviso) = Configuracion::cargar();
@@ -167,6 +107,7 @@ impl AplicacionColmena {
         if let Some(error) = cargar_fuente(contexto, &configuracion.fuente) {
             aviso.get_or_insert(error);
         }
+        let atajos = Tabla::nueva(&configuracion.atajos);
         let mut aplicacion = Self {
             configuracion,
             paneles: HashMap::new(),
@@ -178,6 +119,7 @@ impl AplicacionColmena {
             ajustes: Default::default(),
             foco_reportado: None,
             menu_perfiles: None,
+            atajos,
         };
         aplicacion.nueva_pestana(contexto);
         aplicacion
@@ -282,6 +224,7 @@ impl AplicacionColmena {
                 let id = self.pestanas[self.activa].enfocado;
                 self.cerrar_panel(ctx, id);
             }
+            Orden::MoverPestana(paso) => self.mover_pestana(self.activa, paso),
             Orden::PestanaSiguiente => self.activa = (self.activa + 1) % self.pestanas.len(),
             Orden::PestanaAnterior => {
                 self.activa = (self.activa + self.pestanas.len() - 1) % self.pestanas.len();
@@ -295,6 +238,21 @@ impl AplicacionColmena {
                     self.pestanas[self.activa].enfocado = vecino;
                 }
             }
+        }
+    }
+
+    /// Cambia de lugar la pestaña `indice` (-1 a la izquierda, 1 a la derecha); la activa la sigue.
+    fn mover_pestana(&mut self, indice: usize, paso: i8) {
+        let destino = indice as isize + isize::from(paso);
+        if destino < 0 || destino as usize >= self.pestanas.len() {
+            return;
+        }
+        let destino = destino as usize;
+        self.pestanas.swap(indice, destino);
+        if self.activa == indice {
+            self.activa = destino;
+        } else if self.activa == destino {
+            self.activa = indice;
         }
     }
 
@@ -349,6 +307,7 @@ impl AplicacionColmena {
         } else {
             None
         };
+        self.atajos = Tabla::nueva(&nueva.atajos);
         self.configuracion = nueva;
     }
 
@@ -400,6 +359,7 @@ impl AplicacionColmena {
     fn dibujar_pestanas(&mut self, ui: &mut egui::Ui, paleta: &tema::Paleta) {
         enum Accion {
             Elegir(usize),
+            Mover(usize, i8),
             Cerrar(usize),
             Nueva,
             Ajustes,
@@ -413,6 +373,8 @@ impl AplicacionColmena {
         egui::Panel::top("pestanas").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
+                let mut rects_pestanas = Vec::new();
+                let mut arrastrada = None;
                 for (i, titulo) in titulos.iter().enumerate() {
                     let recortado: String = titulo.chars().take(24).collect();
                     let activa = i == self.activa;
@@ -424,8 +386,17 @@ impl AplicacionColmena {
                     let galeria = ui
                         .painter()
                         .layout_no_wrap(recortado, fuente.clone(), color);
-                    let tam = egui::vec2(galeria.size().x + 16.0 + 24.0, 28.0);
-                    let (rect, resp) = ui.allocate_exact_size(tam, egui::Sense::CLICK);
+                    let ancho = match self.configuracion.ancho_pestanas {
+                        AnchoPestanas::Dinamico => galeria.size().x + 16.0 + 24.0,
+                        AnchoPestanas::Fijo => self.configuracion.ancho_pestana,
+                    };
+                    let tam = egui::vec2(ancho, 28.0);
+                    let (rect, resp) =
+                        ui.allocate_exact_size(tam, egui::Sense::CLICK | egui::Sense::DRAG);
+                    rects_pestanas.push(rect);
+                    if resp.dragged() {
+                        arrastrada = Some(i);
+                    }
                     let rect_cerrar = egui::Rect::from_min_size(
                         egui::pos2(rect.max.x - 24.0, rect.min.y),
                         egui::vec2(24.0, 28.0),
@@ -448,7 +419,12 @@ impl AplicacionColmena {
                         );
                         ui.painter().rect_filled(barra, 0.0, paleta.primario);
                     }
-                    ui.painter().galley(
+                    // El título no pasa del botón de cerrar, aunque la pestaña sea fija y estrecha.
+                    let zona_titulo = egui::Rect::from_min_max(
+                        rect.min,
+                        egui::pos2(rect.max.x - 24.0, rect.max.y),
+                    );
+                    ui.painter().with_clip_rect(zona_titulo).galley(
                         egui::pos2(rect.min.x + 8.0, rect.center().y - galeria.size().y / 2.0),
                         galeria,
                         color,
@@ -470,8 +446,18 @@ impl AplicacionColmena {
 
                     if resp_cerrar.clicked() || resp.middle_clicked() {
                         accion = Some(Accion::Cerrar(i));
-                    } else if resp.clicked() {
+                    } else if resp.clicked() || resp.drag_started() {
                         accion = Some(Accion::Elegir(i));
+                    }
+                }
+                // Al arrastrar una pestaña más allá del centro de su vecina, se intercambian.
+                if let (Some(i), Some(puntero)) = (arrastrada, ui.ctx().pointer_interact_pos()) {
+                    if i > 0 && puntero.x < rects_pestanas[i - 1].center().x {
+                        accion = Some(Accion::Mover(i, -1));
+                    } else if i + 1 < rects_pestanas.len()
+                        && puntero.x > rects_pestanas[i + 1].center().x
+                    {
+                        accion = Some(Accion::Mover(i, 1));
                     }
                 }
                 let (rect, resp) =
@@ -565,6 +551,7 @@ impl AplicacionColmena {
 
         let ctx = ui.ctx().clone();
         match accion {
+            Some(Accion::Mover(i, paso)) => self.mover_pestana(i, paso),
             Some(Accion::Elegir(i)) => self.activa = i,
             Some(Accion::Cerrar(i)) => self.cerrar_pestana(&ctx, i),
             Some(Accion::Nueva) => self.nueva_pestana(&ctx),
@@ -724,7 +711,7 @@ impl eframe::App for AplicacionColmena {
         let paleta = tema::paleta_actual(&ctx);
 
         let ajustes_abiertos = self.ajustes.abierta || self.menu_perfiles.is_some();
-        for orden in atajos(&ctx) {
+        for orden in self.atajos.consumir(&ctx) {
             if ajustes_abiertos {
                 break;
             }
@@ -776,8 +763,14 @@ impl eframe::App for AplicacionColmena {
             self.aplicar(&ctx, Orden::Zoom(pasos_zoom.signum() as i8));
         }
         self.mostrar_menu_perfiles(&ctx);
-        if let Some(nueva) = self.ajustes.mostrar(&ctx) {
-            self.aplicar_configuracion(&ctx, nueva);
+        match self.ajustes.mostrar(&ctx, self.atajos.vigentes()) {
+            Some(ajustes::Resultado::Guardada(nueva)) => self.aplicar_configuracion(&ctx, *nueva),
+            Some(ajustes::Resultado::Recargar) => {
+                let (nueva, aviso) = Configuracion::cargar();
+                self.aplicar_configuracion(&ctx, nueva);
+                self.aviso = aviso.or(self.aviso.take());
+            }
+            None => {}
         }
         bordes_de_ventana(ui, paleta);
         if !self.pestanas.is_empty() {
