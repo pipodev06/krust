@@ -363,6 +363,13 @@ impl Ajustes {
                 );
                 ui.end_row();
 
+                ui.label("Panel lateral");
+                ui.checkbox(
+                    &mut self.borrador.panel_lateral,
+                    "Mostrarlo al iniciar (Ctrl+Mayús+B lo alterna)",
+                );
+                ui.end_row();
+
                 ui.label("Cambio de ancho");
                 ui.checkbox(
                     &mut self.borrador.reflujo_lineas,

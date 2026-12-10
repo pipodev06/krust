@@ -1,0 +1,314 @@
+//! Panel lateral: lista de sesiones (con el estado de los agentes que corren en ellas) y las
+//! rutas de archivo que han aparecido en la salida del panel con foco.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use eframe::egui;
+
+use super::enlaces::{self, Destino, Objetivo};
+use super::tema::Paleta;
+use crate::terminal::grilla::Grilla;
+
+/// Cuántas líneas hacia atrás se examinan en busca de rutas.
+const LINEAS_EXAMINADAS: usize = 1500;
+/// Máximo de archivos que se listan.
+const MAX_ARCHIVOS: usize = 40;
+/// Cada cuánto se vuelve a examinar la salida.
+const REFRESCO: Duration = Duration::from_millis(1500);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Vista {
+    Sesiones,
+    Archivos,
+}
+
+/// Qué está pasando en una sesión, resumido para la lista.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Estado {
+    Quieta,
+    Escribiendo,
+    /// Terminó de escribir mientras no se miraba.
+    Lista,
+    /// Mandó una campana.
+    Campana,
+    /// Un agente espera que apruebes algo.
+    PidePermiso,
+}
+
+/// Una fila de la lista de sesiones.
+pub struct FilaSesion {
+    pub pestana: usize,
+    pub panel: usize,
+    pub titulo: String,
+    pub icono: &'static str,
+    pub agente: bool,
+    pub estado: Estado,
+    pub activa: bool,
+}
+
+/// Lo que el usuario pidió en el panel lateral.
+pub enum Salida {
+    Ir { pestana: usize, panel: usize },
+    Abrir(Destino),
+}
+
+/// Un archivo mencionado en la salida.
+struct Archivo {
+    ruta: PathBuf,
+    linea: Option<u32>,
+    columna: Option<u32>,
+    nombre: String,
+    carpeta: String,
+}
+
+pub struct Lateral {
+    pub visible: bool,
+    vista: Vista,
+    archivos: Vec<Archivo>,
+    calculado: Option<(usize, Instant)>,
+    /// Resultado de resolver cada texto de ruta, para no consultar el disco una y otra vez.
+    cache: HashMap<String, Option<Destino>>,
+}
+
+impl Lateral {
+    pub fn nuevo(visible: bool) -> Self {
+        Self {
+            visible,
+            vista: Vista::Sesiones,
+            archivos: Vec::new(),
+            calculado: None,
+            cache: HashMap::new(),
+        }
+    }
+
+    /// Vuelve a buscar rutas en la salida del panel `id` si pasó el tiempo o cambió el panel.
+    pub fn refrescar(&mut self, id: usize, grilla: &Grilla) {
+        if self.vista != Vista::Archivos {
+            return;
+        }
+        if let Some((anterior, cuando)) = self.calculado
+            && anterior == id
+            && cuando.elapsed() < REFRESCO
+        {
+            return;
+        }
+        self.calculado = Some((id, Instant::now()));
+        if self.cache.len() > 2000 {
+            self.cache.clear();
+        }
+        let directorio = grilla.directorio.clone();
+        let mut encontrados: Vec<Archivo> = Vec::new();
+        let total = grilla.total_lineas();
+        'filas: for absoluta in (total.saturating_sub(LINEAS_EXAMINADAS)..total).rev() {
+            let Some(celdas) = grilla.linea_en_caracteres(absoluta) else {
+                continue;
+            };
+            let mut c = 0;
+            while c < celdas.len() {
+                if enlaces::es_borde(celdas[c]) {
+                    c += 1;
+                    continue;
+                }
+                match enlaces::buscar(&celdas, c) {
+                    Some(enlace) => {
+                        c = enlace.fin.max(c + 1);
+                        let Objetivo::Ruta { texto, .. } = &enlace.objetivo else {
+                            continue;
+                        };
+                        let clave = format!("{texto}|{directorio}");
+                        let destino = self
+                            .cache
+                            .entry(clave)
+                            .or_insert_with(|| enlaces::resolver(&enlace.objetivo, &directorio))
+                            .clone();
+                        if let Some(Destino::Archivo {
+                            ruta,
+                            linea,
+                            columna,
+                        }) = destino
+                            && ruta.is_file()
+                            && !encontrados.iter().any(|a| a.ruta == ruta)
+                        {
+                            let nombre = ruta
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_default();
+                            let carpeta = ruta
+                                .parent()
+                                .map(|p| p.to_string_lossy().into_owned())
+                                .unwrap_or_default();
+                            encontrados.push(Archivo {
+                                ruta,
+                                linea,
+                                columna,
+                                nombre,
+                                carpeta,
+                            });
+                            if encontrados.len() >= MAX_ARCHIVOS {
+                                break 'filas;
+                            }
+                        }
+                    }
+                    None => {
+                        while c < celdas.len() && !enlaces::es_borde(celdas[c]) {
+                            c += 1;
+                        }
+                    }
+                }
+            }
+        }
+        self.archivos = encontrados;
+    }
+
+    /// Dibuja el contenido del panel; devuelve lo que el usuario eligió.
+    pub fn mostrar(
+        &mut self,
+        ui: &mut egui::Ui,
+        paleta: &Paleta,
+        filas: &[FilaSesion],
+    ) -> Option<Salida> {
+        let mut salida = None;
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            for (vista, texto) in [
+                (
+                    Vista::Sesiones,
+                    format!("{}  Sesiones", egui_phosphor::regular::TREE_STRUCTURE),
+                ),
+                (
+                    Vista::Archivos,
+                    format!("{}  Archivos", egui_phosphor::regular::FILE_CODE),
+                ),
+            ] {
+                if ui.selectable_label(self.vista == vista, texto).clicked() {
+                    self.vista = vista;
+                    self.calculado = None;
+                }
+            }
+        });
+        ui.separator();
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| match self.vista {
+                Vista::Sesiones => {
+                    if let Some(s) = sesiones(ui, paleta, filas) {
+                        salida = Some(s);
+                    }
+                }
+                Vista::Archivos => {
+                    if let Some(s) = self.archivos(ui) {
+                        salida = Some(s);
+                    }
+                }
+            });
+        salida
+    }
+
+    fn archivos(&self, ui: &mut egui::Ui) -> Option<Salida> {
+        if self.archivos.is_empty() {
+            ui.weak("Aún no hay rutas de archivos en la salida de este panel.");
+            return None;
+        }
+        let mut salida = None;
+        ui.weak("Más recientes primero. Clic para abrir.");
+        ui.add_space(4.0);
+        for archivo in &self.archivos {
+            let respuesta = ui
+                .selectable_label(
+                    false,
+                    format!("{}  {}", egui_phosphor::regular::FILE, archivo.nombre),
+                )
+                .on_hover_text(archivo.ruta.to_string_lossy());
+            ui.weak(&archivo.carpeta);
+            if respuesta.clicked() {
+                salida = Some(Salida::Abrir(Destino::Archivo {
+                    ruta: archivo.ruta.clone(),
+                    linea: archivo.linea,
+                    columna: archivo.columna,
+                }));
+            }
+            ui.add_space(2.0);
+        }
+        salida
+    }
+}
+
+fn sesiones(ui: &mut egui::Ui, paleta: &Paleta, filas: &[FilaSesion]) -> Option<Salida> {
+    let mut salida = None;
+    let mut pestana_actual = None;
+    for fila in filas {
+        if pestana_actual != Some(fila.pestana) {
+            pestana_actual = Some(fila.pestana);
+            ui.add_space(6.0);
+            ui.weak(format!("Pestaña {}", fila.pestana + 1));
+        }
+        ui.horizontal(|ui| {
+            let respuesta =
+                ui.selectable_label(fila.activa, format!("{}  {}", fila.icono, fila.titulo));
+            if respuesta.clicked() {
+                salida = Some(Salida::Ir {
+                    pestana: fila.pestana,
+                    panel: fila.panel,
+                });
+            }
+            if fila.agente {
+                ui.colored_label(
+                    paleta.primario,
+                    format!("{} Claude", egui_phosphor::regular::SPARKLE),
+                );
+            }
+            let (texto, color) = match fila.estado {
+                Estado::Quieta => ("", paleta.texto_tenue),
+                Estado::Escribiendo => ("trabajando", paleta.texto_tenue),
+                Estado::Lista => ("listo", paleta.exito),
+                Estado::Campana => ("aviso", paleta.advertencia),
+                Estado::PidePermiso => ("pide permiso", paleta.advertencia),
+            };
+            if !texto.is_empty() {
+                ui.colored_label(color, texto);
+            }
+        });
+    }
+    salida
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+
+    #[test]
+    fn lista_los_archivos_existentes_mencionados_en_la_salida() {
+        let carpeta = std::env::temp_dir();
+        let existente = carpeta.join("colmena_lateral_prueba.rs");
+        std::fs::write(&existente, "fn main() {}").unwrap();
+
+        let mut grilla = Grilla::nueva(80, 6);
+        for linea in [
+            "editando colmena_lateral_prueba.rs:12:3",
+            "y tambien no_existe_jamas.rs y https://ejemplo.com",
+            "otra vez colmena_lateral_prueba.rs",
+        ] {
+            for c in linea.chars() {
+                grilla.poner_caracter(c);
+            }
+            grilla.cursor.0 = 0;
+            grilla.salto_linea();
+        }
+        grilla.directorio = carpeta.to_string_lossy().into_owned();
+
+        let mut lateral = Lateral::nuevo(true);
+        lateral.vista = Vista::Archivos;
+        lateral.refrescar(1, &grilla);
+        assert_eq!(
+            lateral.archivos.len(),
+            1,
+            "sin repetidos, sin inexistentes ni URLs"
+        );
+        assert_eq!(lateral.archivos[0].nombre, "colmena_lateral_prueba.rs");
+        // La mención más reciente es la de abajo, que no trae línea.
+        assert_eq!(lateral.archivos[0].linea, None);
+        std::fs::remove_file(existente).ok();
+    }
+}

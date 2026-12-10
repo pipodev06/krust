@@ -6,6 +6,7 @@ mod busqueda;
 mod disposicion;
 mod enlaces;
 mod entrada;
+mod lateral;
 mod panel;
 mod raton;
 pub mod tema;
@@ -50,6 +51,7 @@ pub struct AplicacionColmena {
     /// Botón «▾» sobre el que está abierto el menú de perfiles, si lo está.
     menu_perfiles: Option<egui::Rect>,
     atajos: Tabla,
+    lateral: lateral::Lateral,
     /// Cierre pendiente de que el usuario lo confirme.
     confirmacion: Option<Confirmacion>,
     /// Ya se confirmó (o no hacía falta): el siguiente cierre de ventana no se intercepta.
@@ -128,6 +130,7 @@ impl AplicacionColmena {
             aviso.get_or_insert(error);
         }
         let atajos = Tabla::nueva(&configuracion.atajos);
+        let lateral_visible = configuracion.panel_lateral;
         let mut aplicacion = Self {
             configuracion,
             paneles: HashMap::new(),
@@ -140,6 +143,7 @@ impl AplicacionColmena {
             foco_reportado: None,
             menu_perfiles: None,
             atajos,
+            lateral: lateral::Lateral::nuevo(lateral_visible),
             confirmacion: None,
             cierre_confirmado: false,
         };
@@ -355,6 +359,7 @@ impl AplicacionColmena {
                 }
             }
             Orden::Ajustes => self.abrir_ajustes(),
+            Orden::Lateral => self.lateral.visible = !self.lateral.visible,
             Orden::Zoom(paso) => {
                 let actual = self.configuracion.tamano_fuente;
                 self.configuracion.tamano_fuente = if paso == 0 {
@@ -506,13 +511,71 @@ impl AplicacionColmena {
         if pestana.ajustes {
             return "Ajustes".to_owned();
         }
-        match self.paneles.get(&pestana.enfocado) {
-            Some(panel) if !panel.grilla.directorio.is_empty() => {
-                carpeta_corta(&panel.grilla.directorio)
+        self.paneles
+            .get(&pestana.enfocado)
+            .map_or_else(|| "Terminal".to_owned(), titulo_panel)
+    }
+
+    /// Panel lateral a la izquierda: sesiones de todas las pestañas y archivos del panel con foco.
+    fn dibujar_lateral(&mut self, ui: &mut egui::Ui, paleta: &tema::Paleta) {
+        let ctx = ui.ctx().clone();
+        let activa = self.activa;
+        let enfocado = self.pestanas[activa].enfocado;
+        let mut filas = Vec::new();
+        for (indice, pestana) in self.pestanas.iter().enumerate() {
+            if pestana.ajustes {
+                continue;
             }
-            Some(panel) if !panel.grilla.titulo.is_empty() => nombre_corto(&panel.grilla.titulo),
-            Some(panel) if panel.perfil.es_ssh() => panel.perfil.nombre.clone(),
-            _ => "Terminal".to_owned(),
+            for id in pestana.nodo.hojas() {
+                let Some(panel) = self.paneles.get(&id) else {
+                    continue;
+                };
+                let agente = panel.es_agente();
+                let estado = if agente && panel.pide_permiso() {
+                    lateral::Estado::PidePermiso
+                } else {
+                    match panel.aviso_actividad {
+                        Actividad::Campana => lateral::Estado::Campana,
+                        Actividad::Lista => lateral::Estado::Lista,
+                        _ if panel.escribiendo() => lateral::Estado::Escribiendo,
+                        _ => lateral::Estado::Quieta,
+                    }
+                };
+                filas.push(lateral::FilaSesion {
+                    pestana: indice,
+                    panel: id,
+                    titulo: titulo_panel(panel),
+                    icono: icono_de(&panel.perfil),
+                    agente,
+                    estado,
+                    activa: indice == activa && id == enfocado,
+                });
+            }
+        }
+        if let Some(panel) = self.paneles.get(&enfocado) {
+            self.lateral.refrescar(enfocado, &panel.grilla);
+        }
+        let mut salida = None;
+        egui::Panel::left("panel_lateral")
+            .default_size(260.0)
+            .size_range(180.0..=520.0)
+            .resizable(true)
+            .show(ui, |ui| {
+                salida = self.lateral.mostrar(ui, paleta, &filas);
+            });
+        // Los estados cambian con el tiempo (silencio, permisos): se vuelve a mirar cada segundo.
+        ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        match salida {
+            Some(lateral::Salida::Ir { pestana, panel }) => {
+                self.activa = pestana;
+                self.pestanas[pestana].enfocado = panel;
+            }
+            Some(lateral::Salida::Abrir(destino)) => {
+                if let Err(error) = enlaces::abrir(&destino, &self.configuracion.editor) {
+                    self.aviso = Some(error);
+                }
+            }
+            None => {}
         }
     }
 
@@ -538,6 +601,7 @@ impl AplicacionColmena {
             Cerrar(usize),
             Nueva,
             Ajustes,
+            Lateral,
             Menu(egui::Rect),
             Ventana(Control),
         }
@@ -742,6 +806,22 @@ impl AplicacionColmena {
                         accion = Some(Accion::Ajustes);
                     }
 
+                    let (rect, resp) =
+                        ui.allocate_exact_size(egui::vec2(32.0, 28.0), egui::Sense::CLICK);
+                    if resp.hovered() || self.lateral.visible {
+                        ui.painter().rect_filled(rect, 4.0, paleta.superficie_2);
+                    }
+                    ui.painter().text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        egui_phosphor::regular::SIDEBAR_SIMPLE,
+                        egui::FontId::proportional(16.0),
+                        paleta.texto_tenue,
+                    );
+                    if resp.on_hover_text("Panel lateral (Ctrl+Mayús+B)").clicked() {
+                        accion = Some(Accion::Lateral);
+                    }
+
                     let libre = egui::vec2(ui.available_width().max(0.0), 28.0);
                     let (_, arrastre) =
                         ui.allocate_exact_size(libre, egui::Sense::CLICK | egui::Sense::DRAG);
@@ -769,6 +849,7 @@ impl AplicacionColmena {
                 };
             }
             Some(Accion::Ajustes) => self.abrir_ajustes(),
+            Some(Accion::Lateral) => self.lateral.visible = !self.lateral.visible,
             Some(Accion::Ventana(control)) => {
                 let maximizada = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
                 ctx.send_viewport_cmd(match control {
@@ -1000,6 +1081,9 @@ impl eframe::App for AplicacionColmena {
 
         self.dibujar_pestanas(ui, paleta);
         self.dibujar_estado(ui, paleta);
+        if self.lateral.visible {
+            self.dibujar_lateral(ui, paleta);
+        }
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| self.dibujar_paneles(ui, paleta));
@@ -1072,6 +1156,19 @@ fn cargar_fuente(ctx: &egui::Context, ruta: &str) -> Option<String> {
 }
 
 /// Último componente de una ruta (`C:\\a\\b` da `b`); una unidad sola se deja con su barra.
+/// Nombre con el que se muestra un panel: su carpeta, el título del programa o el perfil.
+fn titulo_panel(panel: &Panel) -> String {
+    if !panel.grilla.directorio.is_empty() {
+        carpeta_corta(&panel.grilla.directorio)
+    } else if !panel.grilla.titulo.is_empty() {
+        nombre_corto(&panel.grilla.titulo)
+    } else if panel.perfil.es_ssh() {
+        panel.perfil.nombre.clone()
+    } else {
+        "Terminal".to_owned()
+    }
+}
+
 fn carpeta_corta(ruta: &str) -> String {
     let ultimo = ruta
         .rsplit(['\\', '/'])

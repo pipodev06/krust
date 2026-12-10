@@ -365,6 +365,20 @@ impl Grilla {
         (fila < self.filas).then_some(fila)
     }
 
+    /// Líneas absolutas disponibles: el historial más la pantalla.
+    pub fn total_lineas(&self) -> usize {
+        self.historial.len() + self.filas
+    }
+
+    /// Los caracteres de una línea absoluta, uno por celda (`'\0'` en la segunda celda de un
+    /// carácter ancho). Sirve para analizar el texto sin pasar por el dibujo.
+    pub fn linea_en_caracteres(&self, absoluta: usize) -> Option<Vec<char>> {
+        let celdas = self.linea(absoluta)?;
+        let mut caracteres: Vec<char> = celdas.iter().map(|c| c.caracter).collect();
+        caracteres.resize(self.columnas, ' ');
+        Some(caracteres)
+    }
+
     pub fn lineas_historial(&self) -> usize {
         self.historial.len()
     }

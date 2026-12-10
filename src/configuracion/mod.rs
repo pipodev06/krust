@@ -149,6 +149,8 @@ pub struct Configuracion {
     pub editor: String,
     /// Pide confirmación al cerrar si hay algo en uso (un programa corriendo, SSH, varios paneles).
     pub confirmar_cierre: bool,
+    /// Muestra el panel lateral (sesiones y archivos) al iniciar.
+    pub panel_lateral: bool,
     /// Al cambiar el ancho de la ventana, vuelve a repartir las líneas largas.
     pub reflujo_lineas: bool,
     /// Agrega al menú de perfiles los hosts de `~/.ssh/config`.
@@ -180,6 +182,7 @@ impl Default for Configuracion {
             perfil_predeterminado: String::new(),
             editor: String::new(),
             confirmar_cierre: true,
+            panel_lateral: false,
             reflujo_lineas: true,
             ssh_desde_config: true,
             atajos: BTreeMap::new(),
@@ -220,6 +223,9 @@ fuente = \"\"
 
 # Pedir confirmación al cerrar la ventana, una pestaña o un panel con algo en uso
 confirmar_cierre = true
+
+# Mostrar al iniciar el panel lateral (sesiones y archivos); Ctrl+Mayús+B lo alterna
+panel_lateral = false
 
 # Al cambiar el ancho de la ventana, las líneas largas se vuelven a repartir
 reflujo_lineas = true

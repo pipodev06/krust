@@ -35,7 +35,7 @@ pub struct Enlace {
 }
 
 /// Caracteres que cortan un enlace: espacios y los que suelen envolver rutas y URLs.
-fn es_borde(c: char) -> bool {
+pub fn es_borde(c: char) -> bool {
     c.is_whitespace()
         || matches!(
             c,

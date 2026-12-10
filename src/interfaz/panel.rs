@@ -177,6 +177,39 @@ impl Panel {
                 || self.ultima_salida.elapsed() < Duration::from_secs(3))
     }
 
+    /// Salió texto en los últimos segundos.
+    pub fn escribiendo(&self) -> bool {
+        self.sesion.is_some() && self.ultima_salida.elapsed() < SILENCIO
+    }
+
+    /// Texto en minúsculas de las filas de la pantalla en vivo indicadas.
+    fn texto_de_filas(&self, filas: std::ops::Range<usize>) -> String {
+        let base = self.grilla.lineas_historial();
+        filas
+            .filter_map(|f| self.grilla.linea_en_caracteres(base + f))
+            .map(|l| l.into_iter().filter(|c| *c != '\0').collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+            .to_lowercase()
+    }
+
+    /// Parece que aquí corre Claude Code: lo dice el título de la ventana o la pantalla.
+    pub fn es_agente(&self) -> bool {
+        self.sesion.is_some()
+            && (self.grilla.titulo.to_lowercase().contains("claude")
+                || self
+                    .texto_de_filas(0..self.grilla.filas)
+                    .contains("claude code"))
+    }
+
+    /// Un agente muestra una pregunta de permiso en las últimas filas de la pantalla.
+    pub fn pide_permiso(&self) -> bool {
+        const PISTAS: [&str; 4] = ["do you want to", "esc to cancel", "(y/n)", "[y/n]"];
+        let filas = self.grilla.filas;
+        let texto = self.texto_de_filas(filas.saturating_sub(15)..filas);
+        PISTAS.iter().any(|p| texto.contains(p))
+    }
+
     /// Lanza de nuevo el programa del perfil en este mismo panel.
     fn reconectar(&mut self) {
         let contexto = self.contexto.clone();
