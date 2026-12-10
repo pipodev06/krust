@@ -78,6 +78,13 @@ impl Ajustes {
                         );
                         ui.end_row();
 
+                        ui.label("Integración con el shell");
+                        ui.checkbox(
+                            &mut self.borrador.integracion_shell,
+                            "Mostrar la carpeta actual en la pestaña",
+                        );
+                        ui.end_row();
+
                         ui.label("Líneas de historial");
                         ui.add(
                             egui::DragValue::new(&mut self.borrador.lineas_historial)
@@ -88,7 +95,7 @@ impl Ajustes {
                     });
 
                 ui.add_space(8.0);
-                ui.weak("El shell y el historial se aplican a los paneles nuevos.");
+                ui.weak("El shell, la integración y el historial se aplican a los paneles nuevos.");
                 if let Some(mensaje) = &self.mensaje {
                     ui.colored_label(ui.visuals().error_fg_color, mensaje);
                 }

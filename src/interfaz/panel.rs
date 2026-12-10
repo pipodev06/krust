@@ -30,6 +30,7 @@ impl Panel {
         let para_redibujar = contexto.clone();
         let resultado = SesionPty::iniciar(
             &configuracion.shell,
+            configuracion.integracion_shell,
             COLUMNAS_INICIALES as u16,
             FILAS_INICIALES as u16,
             move || para_redibujar.request_repaint(),

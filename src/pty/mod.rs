@@ -32,11 +32,17 @@ impl SesionPty {
     /// `shell` vacío usa el shell por defecto del sistema.
     pub fn iniciar(
         shell: &str,
+        integracion: bool,
         columnas: u16,
         filas: u16,
         al_recibir: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self, String> {
-        Self::iniciar_con(comando_shell(shell), columnas, filas, al_recibir)
+        Self::iniciar_con(
+            comando_shell(shell, integracion),
+            columnas,
+            filas,
+            al_recibir,
+        )
     }
 
     pub fn iniciar_con(
@@ -150,7 +156,7 @@ fn buscar_en_path(nombre: &str) -> Option<PathBuf> {
 
 /// Shell por defecto: en Windows PowerShell 7 si existe, si no PowerShell clásico o `cmd`;
 /// en el resto de sistemas, el que indique `SHELL`.
-fn comando_shell(elegido: &str) -> CommandBuilder {
+fn comando_shell(elegido: &str, integracion: bool) -> CommandBuilder {
     let programa: PathBuf = if !elegido.trim().is_empty() {
         PathBuf::from(elegido.trim())
     } else if cfg!(windows) {
@@ -163,13 +169,47 @@ fn comando_shell(elegido: &str) -> CommandBuilder {
             .unwrap_or_else(|| PathBuf::from("/bin/sh"))
     };
 
-    let mut comando = CommandBuilder::new(programa);
+    let nombre = programa
+        .file_stem()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let mut comando = CommandBuilder::new(&programa);
+    if integracion {
+        integrar_shell(&mut comando, &nombre);
+    }
     comando.env("TERM", "xterm-256color");
     comando.env("COLORTERM", "truecolor");
     if let Some(inicio) = std::env::home_dir() {
         comando.cwd(inicio);
     }
     comando
+}
+
+/// Script de PowerShell que envuelve el `prompt` del usuario para anunciar la carpeta
+/// actual (OSC 9;9) antes de cada línea de comandos. No modifica ningún archivo.
+const SCRIPT_POWERSHELL: &str = "\
+$global:__colmena_prompt = $function:prompt; \
+function global:prompt { \
+$r = & $global:__colmena_prompt; \
+$l = $executionContext.SessionState.Path.CurrentLocation; \
+if ($l.Provider.Name -eq 'FileSystem') { \
+$e = [char]27; $q = [char]34; \
+return ($e + ']9;9;' + $q + $l.ProviderPath + $q + $e + '\\' + $r) \
+}; \
+return $r }";
+
+/// Activa el aviso de carpeta actual en los shells que lo permiten sin tocar archivos del usuario.
+fn integrar_shell(comando: &mut CommandBuilder, nombre: &str) {
+    match nombre {
+        "pwsh" | "powershell" => {
+            comando.args(["-NoLogo", "-NoExit", "-Command", SCRIPT_POWERSHELL]);
+        }
+        // `PROMPT` admite secuencias de escape; solo se define si el usuario no tiene la suya.
+        "cmd" if std::env::var_os("PROMPT").is_none() => {
+            comando.env("PROMPT", "$E]9;9;$P$E\\$P$G");
+        }
+        _ => {}
+    }
 }
 
 #[cfg(test)]
@@ -216,5 +256,49 @@ mod pruebas {
             String::from_utf8_lossy(&salida)
         );
         assert!(terminado, "no se informó el fin del proceso");
+    }
+    /// Comprueba de punta a punta que el shell anuncia su carpeta (OSC 9;9) al mostrar el prompt.
+    fn anuncia_la_carpeta(shell: &str, nombre: &str) {
+        if buscar_en_path(nombre).is_none() {
+            return;
+        }
+        let mut sesion = SesionPty::iniciar(shell, true, 100, 30, || {}).expect("debe iniciar");
+        let limite = Instant::now() + Duration::from_secs(20);
+        let mut salida = Vec::new();
+        let mut respondido = false;
+        while Instant::now() < limite {
+            if let Ok(EventoPty::Datos(bytes)) =
+                sesion.receptor.recv_timeout(Duration::from_millis(200))
+            {
+                salida.extend(bytes);
+                let consulta = b"\x1b[6n";
+                if !respondido && salida.windows(consulta.len()).any(|v| v == consulta) {
+                    sesion.escribir(b"\x1b[1;1R");
+                    respondido = true;
+                }
+                if salida.windows(6).any(|v| v == b"\x1b]9;9;") {
+                    return;
+                }
+            }
+        }
+        panic!(
+            "sin aviso de carpeta; salida: {:?}",
+            String::from_utf8_lossy(&salida)
+        );
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn powershell_anuncia_la_carpeta_actual() {
+        anuncia_la_carpeta("", "pwsh.exe");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn cmd_anuncia_la_carpeta_actual() {
+        // Solo si el usuario no definió su propio PROMPT.
+        if std::env::var_os("PROMPT").is_none() {
+            anuncia_la_carpeta("cmd.exe", "cmd.exe");
+        }
     }
 }

@@ -24,6 +24,8 @@ pub struct Configuracion {
     pub fuente: String,
     /// Programa que se lanza en vez del shell por defecto; vacío usa el de siempre.
     pub shell: String,
+    /// Hace que PowerShell y cmd avisen de la carpeta actual (se ve en el nombre de la pestaña).
+    pub integracion_shell: bool,
     /// Líneas que se conservan en el historial.
     pub lineas_historial: usize,
 }
@@ -35,6 +37,7 @@ impl Default for Configuracion {
             tamano_fuente: 14.0,
             fuente: String::new(),
             shell: String::new(),
+            integracion_shell: true,
             lineas_historial: crate::terminal::grilla::LIMITE_HISTORIAL,
         }
     }
@@ -55,6 +58,9 @@ fuente = \"\"
 
 # Programa a lanzar en lugar del shell por defecto. Vacío usa el de siempre.
 shell = \"\"
+
+# PowerShell y cmd avisan de la carpeta actual para mostrarla en la pestaña.
+integracion_shell = true
 
 # Líneas de historial que se conservan
 lineas_historial = 10000
