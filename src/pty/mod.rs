@@ -1,1 +1,208 @@
-//! Conexión con el shell mediante un pseudoterminal (fase 2).
+//! Conexión con el shell mediante un pseudoterminal (ConPTY en Windows, PTY en Unix).
+//!
+//! La lectura corre en un hilo aparte y entrega los bytes por un canal; la
+//! grilla nunca se comparte entre hilos: la modifica solo el hilo de la interfaz.
+
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::Duration;
+
+use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
+
+/// Lo que el hilo lector le informa a la interfaz.
+pub enum EventoPty {
+    Datos(Vec<u8>),
+    Terminado,
+}
+
+pub struct SesionPty {
+    maestro: Box<dyn MasterPty + Send>,
+    escritor: Box<dyn Write + Send>,
+    matador: Box<dyn ChildKiller + Send + Sync>,
+    pub receptor: Receiver<EventoPty>,
+}
+
+impl SesionPty {
+    /// Lanza el shell por defecto. `al_recibir` se llama desde el hilo lector
+    /// cada vez que hay algo nuevo (sirve para pedir que se redibuje la ventana).
+    pub fn iniciar(
+        columnas: u16,
+        filas: u16,
+        al_recibir: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Self, String> {
+        Self::iniciar_con(comando_shell(), columnas, filas, al_recibir)
+    }
+
+    pub fn iniciar_con(
+        comando: CommandBuilder,
+        columnas: u16,
+        filas: u16,
+        al_recibir: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Self, String> {
+        let par = native_pty_system()
+            .openpty(PtySize {
+                rows: filas,
+                cols: columnas,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .map_err(|e| format!("No se pudo crear el pseudoterminal: {e}"))?;
+
+        let hijo = par
+            .slave
+            .spawn_command(comando)
+            .map_err(|e| format!("No se pudo iniciar el shell: {e}"))?;
+        // En Unix el extremo esclavo debe cerrarse aquí para detectar el fin del shell.
+        drop(par.slave);
+
+        let mut lector = par
+            .master
+            .try_clone_reader()
+            .map_err(|e| format!("No se pudo leer del pseudoterminal: {e}"))?;
+        let escritor = par
+            .master
+            .take_writer()
+            .map_err(|e| format!("No se pudo escribir en el pseudoterminal: {e}"))?;
+
+        let al_recibir = Arc::new(al_recibir);
+        let (emisor, receptor) = mpsc::channel();
+
+        let emisor_datos = emisor.clone();
+        let aviso_datos = Arc::clone(&al_recibir);
+        thread::spawn(move || {
+            let mut bufer = [0u8; 8192];
+            // En Windows la lectura no termina sola al salir el shell; el fin lo
+            // informa el hilo que espera al proceso.
+            while let Ok(n) = lector.read(&mut bufer) {
+                if n == 0 {
+                    break;
+                }
+                let datos = EventoPty::Datos(bufer[..n].to_vec());
+                if emisor_datos.send(datos).is_err() {
+                    break;
+                }
+                aviso_datos();
+            }
+        });
+
+        let mut proceso = hijo;
+        let matador = proceso.clone_killer();
+        thread::spawn(move || {
+            let _ = proceso.wait();
+            // Margen para que el lector entregue la última salida antes del aviso.
+            thread::sleep(Duration::from_millis(150));
+            let _ = emisor.send(EventoPty::Terminado);
+            al_recibir();
+        });
+
+        Ok(Self {
+            maestro: par.master,
+            escritor,
+            matador,
+            receptor,
+        })
+    }
+
+    /// Envía bytes al shell (teclas, texto pegado).
+    pub fn escribir(&mut self, bytes: &[u8]) {
+        if self.escritor.write_all(bytes).is_ok() {
+            let _ = self.escritor.flush();
+        }
+    }
+
+    /// Avisa al shell del nuevo tamaño de la ventana.
+    pub fn redimensionar(&self, columnas: u16, filas: u16) {
+        let _ = self.maestro.resize(PtySize {
+            rows: filas,
+            cols: columnas,
+            pixel_width: 0,
+            pixel_height: 0,
+        });
+    }
+}
+
+impl Drop for SesionPty {
+    fn drop(&mut self) {
+        let _ = self.matador.kill();
+    }
+}
+
+/// Busca un ejecutable en las carpetas de la variable PATH.
+fn buscar_en_path(nombre: &str) -> Option<PathBuf> {
+    let rutas = std::env::var_os("PATH")?;
+    std::env::split_paths(&rutas)
+        .map(|carpeta| carpeta.join(nombre))
+        .find(|ruta| ruta.is_file())
+}
+
+/// Shell por defecto: en Windows PowerShell 7 si existe, si no PowerShell clásico o `cmd`;
+/// en el resto de sistemas, el que indique `SHELL`.
+fn comando_shell() -> CommandBuilder {
+    let programa: PathBuf = if cfg!(windows) {
+        buscar_en_path("pwsh.exe")
+            .or_else(|| buscar_en_path("powershell.exe"))
+            .unwrap_or_else(|| PathBuf::from("cmd.exe"))
+    } else {
+        std::env::var_os("SHELL")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/bin/sh"))
+    };
+
+    let mut comando = CommandBuilder::new(programa);
+    comando.env("TERM", "xterm-256color");
+    comando.env("COLORTERM", "truecolor");
+    if let Some(inicio) = std::env::home_dir() {
+        comando.cwd(inicio);
+    }
+    comando
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn lee_la_salida_de_un_comando_y_avisa_del_final() {
+        let comando = if cfg!(windows) {
+            let mut c = CommandBuilder::new("cmd.exe");
+            c.args(["/c", "echo colmena_prueba"]);
+            c
+        } else {
+            let mut c = CommandBuilder::new("sh");
+            c.args(["-c", "echo colmena_prueba"]);
+            c
+        };
+        let mut sesion = SesionPty::iniciar_con(comando, 80, 24, || {}).expect("debe iniciar");
+
+        let limite = Instant::now() + Duration::from_secs(10);
+        let mut salida = Vec::new();
+        let mut terminado = false;
+        let mut respondido = false;
+        while Instant::now() < limite && !terminado {
+            match sesion.receptor.recv_timeout(Duration::from_millis(200)) {
+                Ok(EventoPty::Datos(bytes)) => {
+                    salida.extend(bytes);
+                    // ConPTY consulta la posición del cursor y espera respuesta.
+                    let consulta = b"\x1b[6n";
+                    if !respondido && salida.windows(consulta.len()).any(|v| v == consulta) {
+                        sesion.escribir(b"\x1b[1;1R");
+                        respondido = true;
+                    }
+                }
+                Ok(EventoPty::Terminado) => terminado = true,
+                Err(_) => {}
+            }
+        }
+
+        assert!(
+            String::from_utf8_lossy(&salida).contains("colmena_prueba"),
+            "salida recibida: {:?}",
+            String::from_utf8_lossy(&salida)
+        );
+        assert!(terminado, "no se informó el fin del proceso");
+    }
+}

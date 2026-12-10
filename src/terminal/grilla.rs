@@ -1,6 +1,7 @@
 //! Grilla de celdas: lo que la terminal muestra en pantalla.
 
 /// Color de una celda, resuelto contra la paleta del tema al dibujar.
+#[allow(dead_code)] // Tenue y Ansi los usa el parser desde la fase 3.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ColorCelda {
     Texto,
@@ -44,56 +45,81 @@ impl Grilla {
         self.celdas[fila * self.columnas + columna]
     }
 
-    /// Escribe un texto desde (columna, fila); lo que no cabe se descarta.
-    pub fn escribir(&mut self, columna: usize, fila: usize, texto: &str, color: ColorCelda) {
-        if fila >= self.filas {
-            return;
-        }
-        for (desplazamiento, caracter) in texto.chars().enumerate() {
-            let col = columna + desplazamiento;
-            if col >= self.columnas {
-                break;
+    /// Cambia el tamaño conservando lo que cabe desde la esquina superior izquierda.
+    pub fn redimensionar(&mut self, columnas: usize, filas: usize) {
+        let mut nueva = Self::nueva(columnas, filas);
+        for fila in 0..filas.min(self.filas) {
+            for columna in 0..columnas.min(self.columnas) {
+                nueva.celdas[fila * columnas + columna] = self.celda(columna, fila);
             }
-            self.celdas[fila * self.columnas + col] = Celda { caracter, color };
+        }
+        nueva.cursor = (
+            self.cursor.0.min(columnas.saturating_sub(1)),
+            self.cursor.1.min(filas.saturating_sub(1)),
+        );
+        *self = nueva;
+    }
+
+    /// Escribe un carácter en el cursor y lo avanza; al llegar al borde baja de línea.
+    pub fn poner_caracter(&mut self, caracter: char) {
+        if self.cursor.0 >= self.columnas {
+            self.cursor.0 = 0;
+            self.salto_linea();
+        }
+        let indice = self.cursor.1 * self.columnas + self.cursor.0;
+        self.celdas[indice] = Celda {
+            caracter,
+            color: ColorCelda::Texto,
+        };
+        self.cursor.0 += 1;
+    }
+
+    /// Baja el cursor una fila; si estaba en la última, desplaza todo hacia arriba.
+    pub fn salto_linea(&mut self) {
+        if self.cursor.1 + 1 >= self.filas {
+            self.desplazar_arriba();
+        } else {
+            self.cursor.1 += 1;
         }
     }
 
-    /// Contenido de muestra para la fase 1, hasta que exista el PTY.
-    pub fn ejemplo() -> Self {
-        use ColorCelda::{Ansi, Tenue, Texto};
-        let mut g = Self::nueva(120, 32);
-        let ruta = "D:\\projects\\colmena";
-        let indicador = |g: &mut Self, fila: usize, orden: &str| {
-            g.escribir(0, fila, "PS", Ansi(4));
-            g.escribir(3, fila, ruta, Ansi(6));
-            g.escribir(3 + ruta.len(), fila, ">", Tenue);
-            g.escribir(5 + ruta.len(), fila, orden, Texto);
-        };
+    fn desplazar_arriba(&mut self) {
+        self.celdas.copy_within(self.columnas.., 0);
+        let inicio_ultima = (self.filas - 1) * self.columnas;
+        self.celdas[inicio_ultima..].fill(Celda::VACIA);
+    }
 
-        indicador(&mut g, 0, "cargo build --release");
-        g.escribir(3, 1, "Compiling", Ansi(2));
-        g.escribir(13, 1, "eframe v0.38.0", Texto);
-        g.escribir(3, 2, "Compiling", Ansi(2));
-        g.escribir(13, 2, "colmena v0.1.0 (D:\\projects\\colmena)", Texto);
-        g.escribir(4, 3, "Finished", Ansi(2));
-        g.escribir(13, 3, "`release` profile [optimized] in 14.2s", Texto);
-
-        indicador(&mut g, 5, "git status --short");
-        g.escribir(1, 6, "M", Ansi(3));
-        g.escribir(3, 6, "src/interfaz/mod.rs", Texto);
-        g.escribir(0, 7, "??", Ansi(1));
-        g.escribir(3, 7, "src/interfaz/tema.rs", Texto);
-
-        indicador(&mut g, 9, "ls src");
-        g.escribir(
-            0,
-            10,
-            "configuracion  interfaz  pty  terminal  main.rs",
-            Ansi(6),
+    /// Mueve el cursor a una posición absoluta, limitada a la grilla.
+    pub fn mover_a(&mut self, columna: usize, fila: usize) {
+        self.cursor = (
+            columna.min(self.columnas.saturating_sub(1)),
+            fila.min(self.filas.saturating_sub(1)),
         );
+    }
 
-        indicador(&mut g, 12, "");
-        g.cursor = (5 + ruta.len(), 12);
-        g
+    /// Borra parte de la línea del cursor: 0 hasta el final, 1 desde el inicio, 2 toda.
+    pub fn borrar_en_linea(&mut self, modo: usize) {
+        let (columna, fila) = self.cursor;
+        let base = fila * self.columnas;
+        let columna = columna.min(self.columnas.saturating_sub(1));
+        let rango = match modo {
+            0 => base + columna..base + self.columnas,
+            1 => base..base + columna + 1,
+            _ => base..base + self.columnas,
+        };
+        self.celdas[rango].fill(Celda::VACIA);
+    }
+
+    /// Borra parte de la pantalla: 0 desde el cursor, 1 hasta el cursor, otro valor toda.
+    pub fn borrar_pantalla(&mut self, modo: usize) {
+        let (columna, fila) = self.cursor;
+        let columna = columna.min(self.columnas.saturating_sub(1));
+        let cursor = fila * self.columnas + columna;
+        let rango = match modo {
+            0 => cursor..self.celdas.len(),
+            1 => 0..cursor + 1,
+            _ => 0..self.celdas.len(),
+        };
+        self.celdas[rango].fill(Celda::VACIA);
     }
 }
