@@ -20,6 +20,15 @@ pub struct Apariencia {
     pub cursor_parpadeo: bool,
 }
 
+/// Coincidencia de búsqueda a resaltar, en coordenadas de la pantalla visible.
+#[derive(Clone, Copy)]
+pub struct Resaltado {
+    pub fila: usize,
+    pub columna: usize,
+    pub largo: usize,
+    pub actual: bool,
+}
+
 /// Medio ciclo del parpadeo del cursor, en segundos.
 const MEDIO_PARPADEO: f64 = 0.53;
 
@@ -222,6 +231,25 @@ pub fn dibujar(
                 let linea = y + alto_celda / 2.0;
                 pintor.line_segment([Pos2::new(x, linea), Pos2::new(x + ancho, linea)], trazo);
             }
+        }
+    }
+
+    for r in &estado.resaltados {
+        if r.fila < filas && r.columna < columnas {
+            let ancho = r.largo.min(columnas - r.columna) as f32 * ancho_celda;
+            let rect = Rect::from_min_size(
+                Pos2::new(
+                    origen.x + r.columna as f32 * ancho_celda,
+                    origen.y + r.fila as f32 * alto_celda,
+                ),
+                Vec2::new(ancho, alto_celda),
+            );
+            let color = if r.actual {
+                paleta.advertencia.gamma_multiply(0.7)
+            } else {
+                paleta.advertencia.gamma_multiply(0.3)
+            };
+            pintor.rect_filled(rect, 2.0, color);
         }
     }
 
@@ -567,4 +595,6 @@ pub struct EstadoVista {
     /// Enlace que el usuario abrió con Ctrl+clic; la aplicación lo recoge.
     pub abrir: Option<Destino>,
     resto_zoom: f32,
+    /// Coincidencias de la búsqueda que se ven ahora; las pone la aplicación en cada cuadro.
+    pub resaltados: Vec<Resaltado>,
 }

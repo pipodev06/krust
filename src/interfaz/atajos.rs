@@ -19,6 +19,8 @@ pub enum Orden {
     MoverPestana(i8),
     Foco(Direccion),
     Ajustes,
+    /// Abre la búsqueda en el panel con el foco.
+    Buscar,
     /// Cambia el tamaño de la fuente: +1, -1 o 0 para volver al tamaño por defecto.
     Zoom(i8),
     /// Nueva pestaña con el perfil número `n` (empezando en 0).
@@ -85,6 +87,7 @@ const DEFINICIONES: &[Definicion] = &[
         Orden::Foco(Direccion::Abajo),
     ),
     d("ajustes", "ctrl+coma", Orden::Ajustes),
+    d("buscar", "ctrl+shift+f", Orden::Buscar),
     d("zoom_mas", "ctrl+mas", Orden::Zoom(1)),
     d("zoom_mas_alterno", "ctrl+igual", Orden::Zoom(1)),
     d("zoom_menos", "ctrl+menos", Orden::Zoom(-1)),

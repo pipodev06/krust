@@ -2,6 +2,7 @@
 
 mod ajustes;
 mod atajos;
+mod busqueda;
 mod disposicion;
 mod enlaces;
 mod entrada;
@@ -318,6 +319,15 @@ impl AplicacionColmena {
             Orden::PestanaConPerfil(n) => {
                 if let Some(perfil) = self.configuracion.perfiles_disponibles().get(n).cloned() {
                     self.nueva_pestana_con(ctx, perfil);
+                }
+            }
+            Orden::Buscar => {
+                let id = self.pestanas[self.activa].enfocado;
+                if let Some(panel) = self.paneles.get_mut(&id) {
+                    match &mut panel.busqueda {
+                        Some(b) => b.enfocar(),
+                        None => panel.busqueda = Some(busqueda::Busqueda::nueva()),
+                    }
                 }
             }
             Orden::Ajustes => self.ajustes.abrir(&self.configuracion),
@@ -794,6 +804,13 @@ impl AplicacionColmena {
             };
             let con_foco = id == enfocado;
             let mut hijo = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+            panel.vista.resaltados = match &mut panel.busqueda {
+                Some(b) if con_foco => {
+                    b.refrescar(&mut panel.grilla);
+                    b.visibles(&panel.grilla)
+                }
+                _ => Vec::new(),
+            };
             let medidas = vista_terminal::dibujar(
                 &mut hijo,
                 &mut panel.grilla,
@@ -809,7 +826,11 @@ impl AplicacionColmena {
             {
                 panel.redimensionar(columnas, filas);
             }
-            if con_foco && !self.ajustes.abierta && self.menu_perfiles.is_none() {
+            if con_foco
+                && !self.ajustes.abierta
+                && self.menu_perfiles.is_none()
+                && panel.busqueda.is_none()
+            {
                 // Tab y las flechas son del shell, no de la navegación de egui.
                 let respuesta = &medidas.respuesta;
                 respuesta.request_focus();
@@ -824,6 +845,12 @@ impl AplicacionColmena {
                         },
                     );
                 });
+            }
+            if con_foco
+                && let Some(b) = &mut panel.busqueda
+                && b.mostrar(&ctx, rect, paleta, &mut panel.grilla)
+            {
+                panel.busqueda = None;
             }
             if medidas.respuesta.hovered() && ctx.input(|i| i.pointer.any_pressed()) {
                 nuevo_foco = Some(id);
@@ -917,7 +944,10 @@ impl eframe::App for AplicacionColmena {
 
         let enfocado = self.pestanas[self.activa].enfocado;
         self.avisar_foco(&ctx, enfocado);
-        if !ajustes_abiertos && let Some(panel) = self.paneles.get_mut(&enfocado) {
+        if !ajustes_abiertos
+            && let Some(panel) = self.paneles.get_mut(&enfocado)
+            && panel.busqueda.is_none()
+        {
             panel.enviar_entrada(&ctx);
         }
 

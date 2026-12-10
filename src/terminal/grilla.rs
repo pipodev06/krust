@@ -71,6 +71,25 @@ pub enum ModoRaton {
     Movimiento,
 }
 
+/// Una coincidencia de búsqueda: línea absoluta, columna de inicio y ancho en celdas.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Coincidencia {
+    pub linea: usize,
+    pub columna: usize,
+    pub largo: usize,
+}
+
+/// Máximo de coincidencias que se reúnen; más allá no aporta y cuesta memoria.
+const MAX_COINCIDENCIAS: usize = 5000;
+
+fn plegar(c: char, distinguir: bool) -> char {
+    if distinguir {
+        c
+    } else {
+        c.to_lowercase().next().unwrap_or(c)
+    }
+}
+
 /// Forma del cursor (DECSCUSR).
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -246,6 +265,80 @@ impl Grilla {
         } else {
             1
         }
+    }
+
+    /// Busca `consulta` en el historial y la pantalla (solo la pantalla si hay una alterna).
+    pub fn buscar(&self, consulta: &str, distinguir: bool) -> Vec<Coincidencia> {
+        let buscado: Vec<char> = consulta.chars().map(|c| plegar(c, distinguir)).collect();
+        let n = buscado.len();
+        let mut encontradas = Vec::new();
+        if n == 0 {
+            return encontradas;
+        }
+        let desde = if self.en_alterna() {
+            self.historial.len()
+        } else {
+            0
+        };
+        for absoluta in desde..self.historial.len() + self.filas {
+            let Some(celdas) = self.linea(absoluta) else {
+                continue;
+            };
+            // Letras con su columna: la segunda celda de un carácter ancho no cuenta.
+            let letras: Vec<(char, usize)> = celdas
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.caracter != CONTINUACION)
+                .map(|(i, c)| (plegar(c.caracter, distinguir), i))
+                .collect();
+            let mut i = 0;
+            while i + n <= letras.len() {
+                if letras[i..i + n]
+                    .iter()
+                    .map(|l| l.0)
+                    .eq(buscado.iter().copied())
+                {
+                    let columna = letras[i].1;
+                    let ultima = letras[i + n - 1].1;
+                    let ancho = if celdas
+                        .get(ultima + 1)
+                        .is_some_and(|c| c.caracter == CONTINUACION)
+                    {
+                        2
+                    } else {
+                        1
+                    };
+                    encontradas.push(Coincidencia {
+                        linea: absoluta,
+                        columna,
+                        largo: ultima + ancho - columna,
+                    });
+                    if encontradas.len() >= MAX_COINCIDENCIAS {
+                        return encontradas;
+                    }
+                    i += n;
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        encontradas
+    }
+
+    /// Desplaza la vista para que la línea absoluta quede hacia el centro de la pantalla.
+    pub fn mostrar_linea(&mut self, absoluta: usize) {
+        if self.en_alterna() {
+            return;
+        }
+        let historial = self.historial.len() as isize;
+        let deseado = historial + (self.filas / 2) as isize - absoluta as isize;
+        self.desplazamiento = deseado.clamp(0, historial) as usize;
+    }
+
+    /// Fila de la pantalla donde se ve la línea absoluta, si está a la vista.
+    pub fn fila_visible_de(&self, absoluta: usize) -> Option<usize> {
+        let fila = (absoluta + self.desplazamiento).checked_sub(self.historial.len())?;
+        (fila < self.filas).then_some(fila)
     }
 
     pub fn lineas_historial(&self) -> usize {
@@ -800,6 +893,22 @@ mod pruebas {
             .collect::<String>()
             .trim_end()
             .to_owned()
+    }
+
+    #[test]
+    fn busca_en_el_historial_y_la_pantalla() {
+        let mut g = Grilla::con_limite(10, 3, 100);
+        escribir(&mut g, "uno\nDos y dos\ntres\ncuatro dos");
+        let sin = g.buscar("dos", false);
+        assert_eq!(sin.len(), 3);
+        assert_eq!((sin[0].columna, sin[0].largo), (0, 3));
+        assert_eq!(g.buscar("dos", true).len(), 2, "distingue mayúsculas");
+        assert_eq!(g.buscar("Dos", true).len(), 1);
+        assert!(g.buscar("", false).is_empty());
+        // La línea 0 ya está en el historial; mostrarla desplaza la vista hacia atrás.
+        g.mostrar_linea(0);
+        assert!(g.desplazamiento() > 0);
+        assert!(g.fila_visible_de(0).is_some());
     }
 
     #[test]

@@ -3,6 +3,7 @@
 use eframe::egui;
 use std::time::{Duration, Instant};
 
+use super::busqueda::Busqueda;
 use super::entrada;
 use super::vista_terminal::EstadoVista;
 use crate::configuracion::{Configuracion, Perfil};
@@ -28,6 +29,8 @@ pub struct Panel {
     pub perfil: Perfil,
     /// Aviso pendiente de ver (solo se llena si el panel no está a la vista).
     pub aviso_actividad: Actividad,
+    /// Barra de búsqueda abierta en este panel.
+    pub busqueda: Option<Busqueda>,
     ultima_salida: Instant,
     campana_avisada: bool,
     contexto: egui::Context,
@@ -80,6 +83,7 @@ impl Panel {
             vista: EstadoVista::default(),
             perfil,
             aviso_actividad: Actividad::Ninguna,
+            busqueda: None,
             ultima_salida: Instant::now(),
             campana_avisada: false,
             contexto: contexto.clone(),
