@@ -1,34 +1,81 @@
-//! Ventana, dibujo de la grilla y entrada de teclado y ratón.
+//! Ventana: pestañas, paneles divididos, barra de estado y atajos.
 
+mod disposicion;
 mod entrada;
+mod panel;
 mod raton;
 mod tema;
 mod vista_terminal;
 
-use eframe::egui;
+use std::collections::HashMap;
+
+use eframe::egui::{self, Key, Modifiers};
 
 use crate::configuracion::Configuracion;
-use crate::pty::{EventoPty, SesionPty};
-use crate::terminal::grilla::Grilla;
-use crate::terminal::parser::Emulador;
+use disposicion::{Direccion, Eje, Nodo};
+use panel::Panel;
 
-const COLUMNAS_INICIALES: usize = 120;
-const FILAS_INICIALES: usize = 32;
-
-fn leer_portapapeles() -> Option<String> {
-    arboard::Clipboard::new().ok()?.get_text().ok()
+/// Una pestaña: sus paneles repartidos en un árbol y cuál tiene el foco.
+struct Pestana {
+    nodo: Nodo,
+    enfocado: usize,
 }
 
-/// Aplicación principal: conecta el shell con la grilla y la ventana.
+/// Aplicación principal: pestañas con paneles, cada uno con su shell.
 pub struct AplicacionColmena {
-    grilla: Grilla,
-    emulador: Emulador,
-    sesion: Option<SesionPty>,
-    /// Mensaje que se muestra en la barra de estado (error o fin del shell).
+    configuracion: Configuracion,
+    paneles: HashMap<usize, Panel>,
+    pestanas: Vec<Pestana>,
+    activa: usize,
+    siguiente_id: usize,
+    /// Mensaje de la configuración (error al leerla), para la barra de estado.
     aviso: Option<String>,
-    vista: vista_terminal::EstadoVista,
     titulo_aplicado: String,
-    tamano_fuente: f32,
+}
+
+/// Lo que piden los atajos de teclado en un cuadro.
+#[derive(Clone, Copy)]
+enum Orden {
+    NuevaPestana,
+    Dividir(Eje),
+    CerrarPanel,
+    PestanaSiguiente,
+    PestanaAnterior,
+    Foco(Direccion),
+}
+
+fn atajos(ctx: &egui::Context) -> Vec<Orden> {
+    let ctrl_mayus = Modifiers {
+        ctrl: true,
+        shift: true,
+        ..Modifiers::NONE
+    };
+    let alt_mayus = Modifiers {
+        alt: true,
+        shift: true,
+        ..Modifiers::NONE
+    };
+    let tabla = [
+        (ctrl_mayus, Key::T, Orden::NuevaPestana),
+        (ctrl_mayus, Key::D, Orden::Dividir(Eje::Horizontal)),
+        (ctrl_mayus, Key::E, Orden::Dividir(Eje::Vertical)),
+        (ctrl_mayus, Key::W, Orden::CerrarPanel),
+        (ctrl_mayus, Key::Tab, Orden::PestanaAnterior),
+        (Modifiers::CTRL, Key::Tab, Orden::PestanaSiguiente),
+        (alt_mayus, Key::ArrowLeft, Orden::Foco(Direccion::Izquierda)),
+        (alt_mayus, Key::ArrowRight, Orden::Foco(Direccion::Derecha)),
+        (alt_mayus, Key::ArrowUp, Orden::Foco(Direccion::Arriba)),
+        (alt_mayus, Key::ArrowDown, Orden::Foco(Direccion::Abajo)),
+    ];
+    let mut ordenes = Vec::new();
+    ctx.input_mut(|i| {
+        for (modificadores, tecla, orden) in tabla {
+            if i.consume_key(modificadores, tecla) {
+                ordenes.push(orden);
+            }
+        }
+    });
+    ordenes
 }
 
 impl AplicacionColmena {
@@ -38,108 +85,353 @@ impl AplicacionColmena {
         if let Some(error) = cargar_fuente(contexto, &configuracion.fuente) {
             aviso.get_or_insert(error);
         }
-
-        let para_redibujar = contexto.clone();
-        let resultado = SesionPty::iniciar(
-            &configuracion.shell,
-            COLUMNAS_INICIALES as u16,
-            FILAS_INICIALES as u16,
-            move || para_redibujar.request_repaint(),
-        );
-        let sesion = match resultado {
-            Ok(sesion) => Some(sesion),
-            Err(error) => {
-                aviso = Some(error);
-                None
-            }
-        };
-
-        Self {
-            tamano_fuente: configuracion.tamano_fuente,
-            grilla: Grilla::con_limite(
-                COLUMNAS_INICIALES,
-                FILAS_INICIALES,
-                configuracion.lineas_historial,
-            ),
-            emulador: Emulador::nuevo(),
-            sesion,
+        let mut aplicacion = Self {
+            configuracion,
+            paneles: HashMap::new(),
+            pestanas: Vec::new(),
+            activa: 0,
+            siguiente_id: 0,
             aviso,
-            vista: Default::default(),
             titulo_aplicado: String::new(),
+        };
+        aplicacion.nueva_pestana(contexto);
+        aplicacion
+    }
+
+    fn crear_panel(&mut self, ctx: &egui::Context) -> usize {
+        let id = self.siguiente_id;
+        self.siguiente_id += 1;
+        self.paneles
+            .insert(id, Panel::nuevo(ctx, &self.configuracion));
+        id
+    }
+
+    fn nueva_pestana(&mut self, ctx: &egui::Context) {
+        let id = self.crear_panel(ctx);
+        self.pestanas.push(Pestana {
+            nodo: Nodo::Hoja(id),
+            enfocado: id,
+        });
+        self.activa = self.pestanas.len() - 1;
+    }
+
+    fn dividir(&mut self, ctx: &egui::Context, eje: Eje) {
+        let enfocado = self.pestanas[self.activa].enfocado;
+        let nuevo = self.crear_panel(ctx);
+        let pestana = &mut self.pestanas[self.activa];
+        if pestana.nodo.dividir(enfocado, eje, nuevo) {
+            pestana.enfocado = nuevo;
+        } else {
+            self.paneles.remove(&nuevo);
         }
     }
 
-    /// Vuelca en la grilla lo que el shell ha escrito desde el cuadro anterior.
-    fn leer_salida(&mut self) {
-        let Some(sesion) = &mut self.sesion else {
+    /// Cierra un panel; si era el último de su pestaña cierra la pestaña, y si era
+    /// la última pestaña cierra la ventana.
+    fn cerrar_panel(&mut self, ctx: &egui::Context, id: usize) {
+        let Some(indice) = self
+            .pestanas
+            .iter()
+            .position(|p| p.nodo.hojas().contains(&id))
+        else {
             return;
         };
-        while let Ok(evento) = sesion.receptor.try_recv() {
-            match evento {
-                EventoPty::Datos(bytes) => {
-                    self.emulador.procesar(&mut self.grilla, &bytes);
-                    let respuestas = self.emulador.tomar_respuestas();
-                    if !respuestas.is_empty() {
-                        sesion.escribir(&respuestas);
-                    }
+        self.paneles.remove(&id);
+        let pestana = &mut self.pestanas[indice];
+        let nodo = std::mem::replace(&mut pestana.nodo, Nodo::Hoja(usize::MAX));
+        match nodo.quitar(id) {
+            Some(resto) => {
+                if pestana.enfocado == id {
+                    pestana.enfocado = resto.hojas()[0];
                 }
-                EventoPty::Terminado => {
-                    self.aviso = Some("El shell terminó. Cierra la ventana para salir.".into());
-                    self.sesion = None;
+                pestana.nodo = resto;
+            }
+            None => {
+                self.pestanas.remove(indice);
+                if self.pestanas.is_empty() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     return;
                 }
+                if self.activa > indice || self.activa >= self.pestanas.len() {
+                    self.activa = self.activa.saturating_sub(1);
+                }
             }
         }
     }
 
-    /// El título de la ventana sigue al que pide el programa (OSC 0 y 2).
+    fn cerrar_pestana(&mut self, ctx: &egui::Context, indice: usize) {
+        for id in self.pestanas[indice].nodo.hojas() {
+            self.cerrar_panel(ctx, id);
+        }
+    }
+
+    fn aplicar(&mut self, ctx: &egui::Context, orden: Orden) {
+        match orden {
+            Orden::NuevaPestana => self.nueva_pestana(ctx),
+            Orden::Dividir(eje) => self.dividir(ctx, eje),
+            Orden::CerrarPanel => {
+                let id = self.pestanas[self.activa].enfocado;
+                self.cerrar_panel(ctx, id);
+            }
+            Orden::PestanaSiguiente => self.activa = (self.activa + 1) % self.pestanas.len(),
+            Orden::PestanaAnterior => {
+                self.activa = (self.activa + self.pestanas.len() - 1) % self.pestanas.len();
+            }
+            Orden::Foco(direccion) => {
+                let pestana = &self.pestanas[self.activa];
+                // El área no importa: solo cuentan las posiciones relativas.
+                let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 1000.0));
+                let (rects, _) = pestana.nodo.repartir(area);
+                if let Some(vecino) = disposicion::vecino(&rects, pestana.enfocado, direccion) {
+                    self.pestanas[self.activa].enfocado = vecino;
+                }
+            }
+        }
+    }
+
+    fn titulo_de(&self, pestana: &Pestana) -> String {
+        match self.paneles.get(&pestana.enfocado) {
+            Some(panel) if !panel.grilla.titulo.is_empty() => panel.grilla.titulo.clone(),
+            _ => "colmena".to_owned(),
+        }
+    }
+
+    /// El título de la ventana sigue al del panel con foco (OSC 0 y 2).
     fn actualizar_titulo(&mut self, ctx: &egui::Context) {
-        if self.grilla.titulo != self.titulo_aplicado {
-            self.titulo_aplicado = self.grilla.titulo.clone();
-            let titulo = if self.titulo_aplicado.is_empty() {
-                "colmena".to_owned()
+        let titulo = self.titulo_de(&self.pestanas[self.activa]);
+        if titulo != self.titulo_aplicado {
+            let completo = if titulo == "colmena" {
+                titulo.clone()
             } else {
-                format!("{} — colmena", self.titulo_aplicado)
+                format!("{titulo} — colmena")
             };
-            ctx.send_viewport_cmd(egui::ViewportCommand::Title(titulo));
+            self.titulo_aplicado = titulo;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(completo));
         }
     }
 
-    fn enviar_entrada(&mut self, ctx: &egui::Context) {
-        let hay_seleccion = self.grilla.hay_seleccion();
-        let cursor_aplicacion = self.grilla.teclas_cursor_aplicacion;
-        let entrada =
-            ctx.input(|i| entrada::interpretar(&i.events, hay_seleccion, cursor_aplicacion));
+    /// Barra de pestañas. Sus controles no son enfocables: Tab y Enter son del shell.
+    fn dibujar_pestanas(&mut self, ui: &mut egui::Ui, paleta: &tema::Paleta) {
+        enum Accion {
+            Elegir(usize),
+            Cerrar(usize),
+            Nueva,
+        }
+        let mut accion = None;
+        let titulos: Vec<String> = self.pestanas.iter().map(|p| self.titulo_de(p)).collect();
+        let fuente = egui::FontId::proportional(13.0);
 
-        let pagina = self.grilla.filas.saturating_sub(1).max(1) as isize;
-        self.grilla.desplazar_vista(entrada.paginas * pagina);
+        egui::Panel::top("pestanas").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for (i, titulo) in titulos.iter().enumerate() {
+                    let recortado: String = titulo.chars().take(24).collect();
+                    let activa = i == self.activa;
+                    let color = if activa {
+                        paleta.texto
+                    } else {
+                        paleta.texto_tenue
+                    };
+                    let galeria = ui
+                        .painter()
+                        .layout_no_wrap(recortado, fuente.clone(), color);
+                    let tam = egui::vec2(galeria.size().x + 16.0 + 24.0, 28.0);
+                    let (rect, resp) = ui.allocate_exact_size(tam, egui::Sense::CLICK);
+                    let rect_cerrar = egui::Rect::from_min_size(
+                        egui::pos2(rect.max.x - 24.0, rect.min.y),
+                        egui::vec2(24.0, 28.0),
+                    );
+                    let resp_cerrar =
+                        ui.interact(rect_cerrar, resp.id.with("cerrar"), egui::Sense::CLICK);
 
-        if entrada.copiar {
-            if let Some(texto) = self.grilla.texto_seleccionado() {
-                ctx.copy_text(texto);
+                    if activa || resp.hovered() {
+                        let fondo = if activa {
+                            paleta.superficie_2
+                        } else {
+                            paleta.superficie
+                        };
+                        ui.painter().rect_filled(rect, 4.0, fondo);
+                    }
+                    if activa {
+                        let barra = egui::Rect::from_min_size(
+                            egui::pos2(rect.min.x, rect.max.y - 2.0),
+                            egui::vec2(rect.width(), 2.0),
+                        );
+                        ui.painter().rect_filled(barra, 0.0, paleta.primario);
+                    }
+                    ui.painter().galley(
+                        egui::pos2(rect.min.x + 8.0, rect.center().y - galeria.size().y / 2.0),
+                        galeria,
+                        color,
+                    );
+                    if activa || resp.hovered() {
+                        let color_x = if resp_cerrar.hovered() {
+                            paleta.peligro
+                        } else {
+                            paleta.texto_tenue
+                        };
+                        ui.painter().text(
+                            rect_cerrar.center(),
+                            egui::Align2::CENTER_CENTER,
+                            "×",
+                            fuente.clone(),
+                            color_x,
+                        );
+                    }
+
+                    if resp_cerrar.clicked() || resp.middle_clicked() {
+                        accion = Some(Accion::Cerrar(i));
+                    } else if resp.clicked() {
+                        accion = Some(Accion::Elegir(i));
+                    }
+                }
+                let (rect, resp) =
+                    ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::CLICK);
+                if resp.hovered() {
+                    ui.painter().rect_filled(rect, 4.0, paleta.superficie_2);
+                }
+                ui.painter().text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "+",
+                    fuente.clone(),
+                    paleta.texto,
+                );
+                if resp.clicked() {
+                    accion = Some(Accion::Nueva);
+                }
+            });
+        });
+
+        let ctx = ui.ctx().clone();
+        match accion {
+            Some(Accion::Elegir(i)) => self.activa = i,
+            Some(Accion::Cerrar(i)) => self.cerrar_pestana(&ctx, i),
+            Some(Accion::Nueva) => self.nueva_pestana(&ctx),
+            None => {}
+        }
+    }
+
+    fn dibujar_estado(&self, ui: &mut egui::Ui, paleta: &tema::Paleta) {
+        let enfocado = self.paneles.get(&self.pestanas[self.activa].enfocado);
+        let aviso = self
+            .aviso
+            .as_deref()
+            .or_else(|| enfocado.and_then(|p| p.aviso.as_deref()));
+        egui::Panel::bottom("barra_estado").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let (texto, color) = match aviso {
+                    Some(aviso) => (aviso, paleta.peligro),
+                    None => ("colmena", paleta.texto_tenue),
+                };
+                ui.label(egui::RichText::new(texto).color(color));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if let Some(panel) = enfocado {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{} × {}",
+                                panel.grilla.columnas, panel.grilla.filas
+                            ))
+                            .color(paleta.texto_tenue),
+                        );
+                    }
+                });
+            });
+        });
+    }
+
+    /// Dibuja los paneles de la pestaña activa, las barras entre ellos y gestiona el foco.
+    fn dibujar_paneles(&mut self, ui: &mut egui::Ui, paleta: &tema::Paleta) {
+        let ctx = ui.ctx().clone();
+        let area = ui.available_rect_before_wrap();
+        let (rects, divisores) = self.pestanas[self.activa].nodo.repartir(area);
+        let enfocado = self.pestanas[self.activa].enfocado;
+        let varios = rects.len() > 1;
+        let mut nuevo_foco = None;
+        let tamano = self.configuracion.tamano_fuente;
+
+        for (id, rect) in rects {
+            let Some(panel) = self.paneles.get_mut(&id) else {
+                continue;
+            };
+            let con_foco = id == enfocado;
+            let mut hijo = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+            let medidas = vista_terminal::dibujar(
+                &mut hijo,
+                &mut panel.grilla,
+                paleta,
+                tamano,
+                &mut panel.vista,
+                con_foco,
+            );
+            let (columnas, filas) = (medidas.columnas, medidas.filas);
+            if columnas > 0
+                && filas > 0
+                && (columnas, filas) != (panel.grilla.columnas, panel.grilla.filas)
+            {
+                panel.redimensionar(columnas, filas);
             }
-            self.grilla.limpiar_seleccion();
-        }
-
-        let mut bytes = entrada.bytes;
-        let con_corchetes = self.grilla.pegado_con_corchetes;
-        let mut textos = entrada.pegar;
-        if entrada.pegar_del_portapapeles
-            && let Some(texto) = leer_portapapeles()
-        {
-            textos.push(texto);
-        }
-        for texto in textos {
-            bytes.extend(entrada::preparar_pegado(&texto, con_corchetes));
-        }
-
-        if !bytes.is_empty() {
-            // Al escribir o pegar, la vista vuelve a la pantalla en vivo y se quita la selección.
-            self.grilla.ir_al_final();
-            self.grilla.limpiar_seleccion();
-            if let Some(sesion) = &mut self.sesion {
-                sesion.escribir(&bytes);
+            if con_foco {
+                // Tab y las flechas son del shell, no de la navegación de egui.
+                let respuesta = &medidas.respuesta;
+                respuesta.request_focus();
+                ctx.memory_mut(|m| {
+                    m.set_focus_lock_filter(
+                        respuesta.id,
+                        egui::EventFilter {
+                            tab: true,
+                            horizontal_arrows: true,
+                            vertical_arrows: true,
+                            escape: true,
+                        },
+                    );
+                });
             }
+            if medidas.respuesta.hovered() && ctx.input(|i| i.pointer.any_pressed()) {
+                nuevo_foco = Some(id);
+            }
+            if varios {
+                let color = if con_foco {
+                    paleta.primario
+                } else {
+                    paleta.borde
+                };
+                ui.painter().rect_stroke(
+                    rect,
+                    0.0,
+                    egui::Stroke::new(1.0, color),
+                    egui::StrokeKind::Inside,
+                );
+            }
+        }
+
+        for divisor in &divisores {
+            let id = ui.scope_id().with(("divisor", &divisor.ruta));
+            let resp = ui.interact(divisor.zona, id, egui::Sense::DRAG);
+            if resp.hovered() || resp.dragged() {
+                ctx.set_cursor_icon(match divisor.eje {
+                    Eje::Horizontal => egui::CursorIcon::ResizeHorizontal,
+                    Eje::Vertical => egui::CursorIcon::ResizeVertical,
+                });
+            }
+            if resp.dragged()
+                && let Some(puntero) = resp.interact_pointer_pos()
+            {
+                let proporcion = disposicion::proporcion_para(divisor, puntero);
+                self.pestanas[self.activa]
+                    .nodo
+                    .fijar_proporcion(&divisor.ruta, proporcion);
+            }
+            let color = if resp.hovered() || resp.dragged() {
+                paleta.primario
+            } else {
+                paleta.borde
+            };
+            ui.painter().rect_filled(divisor.zona, 0.0, color);
+        }
+
+        if let Some(id) = nuevo_foco {
+            self.pestanas[self.activa].enfocado = id;
         }
     }
 }
@@ -149,59 +441,43 @@ impl eframe::App for AplicacionColmena {
         let ctx = ui.ctx().clone();
         let paleta = tema::paleta_actual(&ctx);
 
-        self.leer_salida();
-        self.enviar_entrada(&ctx);
+        for orden in atajos(&ctx) {
+            if self.pestanas.is_empty() {
+                break;
+            }
+            self.aplicar(&ctx, orden);
+        }
 
-        egui::Panel::bottom("barra_estado").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let (texto, color) = match &self.aviso {
-                    Some(aviso) => (aviso.as_str(), paleta.peligro),
-                    None => ("colmena", paleta.texto_tenue),
-                };
-                ui.label(egui::RichText::new(texto).color(color));
-                // Sin controles que puedan tomar el foco: Tab y Enter son del shell.
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "{} × {}",
-                            self.grilla.columnas, self.grilla.filas
-                        ))
-                        .color(paleta.texto_tenue),
-                    );
-                });
-            });
-        });
+        // Todos los shells se leen aunque su pestaña no se vea; los que terminan se cierran.
+        let terminados: Vec<usize> = self
+            .paneles
+            .iter_mut()
+            .filter_map(|(id, panel)| panel.leer_salida().then_some(*id))
+            .collect();
+        for id in terminados {
+            self.cerrar_panel(&ctx, id);
+        }
+        if self.pestanas.is_empty() {
+            return;
+        }
 
+        let enfocado = self.pestanas[self.activa].enfocado;
+        if let Some(panel) = self.paneles.get_mut(&enfocado) {
+            panel.enviar_entrada(&ctx);
+        }
+
+        self.dibujar_pestanas(ui, paleta);
+        self.dibujar_estado(ui, paleta);
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
-            .show(ui, |ui| {
-                let medidas = vista_terminal::dibujar(
-                    ui,
-                    &mut self.grilla,
-                    paleta,
-                    self.tamano_fuente,
-                    &mut self.vista,
-                );
-                let (columnas, filas) = (medidas.columnas, medidas.filas);
-                let cambio = columnas > 0
-                    && filas > 0
-                    && (columnas, filas) != (self.grilla.columnas, self.grilla.filas);
-                if cambio {
-                    self.grilla.redimensionar(columnas, filas);
-                    if let Some(sesion) = &self.sesion {
-                        sesion.redimensionar(columnas as u16, filas as u16);
-                    }
-                }
-            });
+            .show(ui, |ui| self.dibujar_paneles(ui, paleta));
 
-        // Ratón y rueda que la vista quiere enviar al programa.
-        if !self.vista.salida.is_empty() {
-            let salida = std::mem::take(&mut self.vista.salida);
-            if let Some(sesion) = &mut self.sesion {
-                sesion.escribir(&salida);
-            }
+        for panel in self.paneles.values_mut() {
+            panel.enviar_salida_de_vista();
         }
-        self.actualizar_titulo(&ctx);
+        if !self.pestanas.is_empty() {
+            self.actualizar_titulo(&ctx);
+        }
     }
 }
 

@@ -13,6 +13,7 @@ const INTERLINEADO: f32 = 1.4;
 
 /// Columnas y filas que caben en el área dibujada.
 pub struct Dimensiones {
+    pub respuesta: egui::Response,
     pub columnas: usize,
     pub filas: usize,
 }
@@ -73,6 +74,7 @@ pub fn dibujar(
     paleta: &Paleta,
     tamano_fuente: f32,
     estado: &mut EstadoVista,
+    enfocado: bool,
 ) -> Dimensiones {
     let fuente = FontId::monospace(tamano_fuente);
     let ancho_celda = ui
@@ -89,6 +91,7 @@ pub fn dibujar(
     let origen = area.min + Vec2::splat(MARGEN);
     let util = area.size() - Vec2::splat(MARGEN * 2.0);
     let dimensiones = Dimensiones {
+        respuesta: respuesta.clone(),
         columnas: (util.x / ancho_celda).floor().max(0.0) as usize,
         filas: (util.y / alto_celda).floor().max(0.0) as usize,
     };
@@ -221,13 +224,20 @@ pub fn dibujar(
             origen.x + col_cursor as f32 * ancho_celda,
             origen.y + fila_cursor as f32 * alto_celda,
         );
-        pintor.rect_filled(
-            Rect::from_min_size(esquina, Vec2::new(ancho_celda, alto_celda)),
-            0.0,
-            paleta.primario,
-        );
+        let rect_cursor = Rect::from_min_size(esquina, Vec2::new(ancho_celda, alto_celda));
+        if enfocado {
+            pintor.rect_filled(rect_cursor, 0.0, paleta.primario);
+        } else {
+            // Sin foco, el cursor es solo un contorno.
+            pintor.rect_stroke(
+                rect_cursor.shrink(0.5),
+                0.0,
+                Stroke::new(1.0, paleta.primario),
+                egui::StrokeKind::Inside,
+            );
+        }
         let caracter = grilla.celda(col_cursor, fila_cursor).caracter;
-        if caracter != ' ' {
+        if enfocado && caracter != ' ' {
             pintor.text(
                 esquina,
                 Align2::LEFT_TOP,

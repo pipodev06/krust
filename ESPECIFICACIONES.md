@@ -114,6 +114,7 @@ Maqueta HTML aprobada el 2026-12-10 (ventana principal oscura y clara, paneles d
 - [x] Fase 5: selección con ratón (arrastrar, doble clic palabra, triple clic línea), copiar (Ctrl+C con selección o Ctrl+Mayús+C), pegar (Ctrl+V o Ctrl+Mayús+V) con pegado entre corchetes, teclas F1-F12 y modificadores (Ctrl, Alt, Mayús) y modo de flechas de aplicación. Sin pegar con clic derecho todavía.
 - [x] Fase 6: compatibilidad (pantalla alterna, regiones de desplazamiento, reporte de ratón SGR/clásico, Unicode ancho, dibujo de líneas, título OSC, borrado con fondo).
 - [x] Fase 7: configuración TOML (`config.toml` en la carpeta de configuración del sistema): tema, tamaño y archivo de fuente, shell e historial.
+- [x] Fase 8: pestañas y paneles divididos (árbol de divisiones, barras arrastrables, foco por clic y por dirección). Atajos: Ctrl+Mayús+T nueva pestaña, +D dividir a la derecha, +E dividir abajo, +W cerrar panel, Ctrl+Tab y Ctrl+Mayús+Tab cambiar de pestaña, Alt+Mayús+flechas mover el foco.
 
 Requisito descubierto: ConPTY consulta la posición del cursor (`ESC[6n`) y no continúa hasta recibir `ESC[fila;colR`. El parser de la fase 3 debe seguir respondiendo esa consulta. Además, en Windows la lectura del PTY no termina al salir el shell: el fin se detecta esperando al proceso hijo.
 
