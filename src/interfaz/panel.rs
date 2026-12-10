@@ -157,6 +157,15 @@ impl Panel {
         }
     }
 
+    /// Hay algo que perder al cerrarlo: un programa a pantalla completa (vim, less), una
+    /// conexión SSH o salida escribiéndose ahora mismo. Un shell quieto en su prompt no cuenta.
+    pub fn ocupado(&self) -> bool {
+        self.sesion.is_some()
+            && (self.grilla.en_alterna()
+                || self.perfil.es_ssh()
+                || self.ultima_salida.elapsed() < Duration::from_secs(3))
+    }
+
     /// Lanza de nuevo el programa del perfil en este mismo panel.
     fn reconectar(&mut self) {
         let contexto = self.contexto.clone();

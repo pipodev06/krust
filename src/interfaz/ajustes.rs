@@ -177,6 +177,13 @@ impl Ajustes {
                         );
                         ui.end_row();
 
+                        ui.label("Cierre");
+                        ui.checkbox(
+                            &mut self.borrador.confirmar_cierre,
+                            "Confirmar si hay algo en uso",
+                        );
+                        ui.end_row();
+
                         ui.label("Integración con el shell");
                         ui.checkbox(
                             &mut self.borrador.integracion_shell,

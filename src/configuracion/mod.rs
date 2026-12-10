@@ -147,6 +147,8 @@ pub struct Configuracion {
     /// Programa para abrir rutas con Ctrl+clic, con `{archivo}`, `{linea}` y `{columna}`.
     /// Vacío usa el programa asociado del sistema.
     pub editor: String,
+    /// Pide confirmación al cerrar si hay algo en uso (un programa corriendo, SSH, varios paneles).
+    pub confirmar_cierre: bool,
     /// Agrega al menú de perfiles los hosts de `~/.ssh/config`.
     pub ssh_desde_config: bool,
     /// Atajos de teclado cambiados por el usuario: `acción = "ctrl+shift+t"`; vacío la desactiva.
@@ -175,6 +177,7 @@ impl Default for Configuracion {
             perfiles: Vec::new(),
             perfil_predeterminado: String::new(),
             editor: String::new(),
+            confirmar_cierre: true,
             ssh_desde_config: true,
             atajos: BTreeMap::new(),
             integracion_shell: true,
@@ -211,6 +214,9 @@ ancho_pestana = 160
 # Ruta a una fuente monoespaciada (.ttf u .otf). Vacío usa la fuente incluida.
 # Ejemplo en Windows: \"C:/Windows/Fonts/CascadiaMono.ttf\"
 fuente = \"\"
+
+# Pedir confirmación al cerrar la ventana, una pestaña o un panel con algo en uso
+confirmar_cierre = true
 
 # Editor para las rutas que se abren con Ctrl+clic. Vacío: el programa asociado del sistema.
 # Ejemplo: editor = \"code.cmd -g {archivo}:{linea}:{columna}\"

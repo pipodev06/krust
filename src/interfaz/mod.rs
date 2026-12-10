@@ -44,6 +44,18 @@ pub struct AplicacionColmena {
     /// Botón «▾» sobre el que está abierto el menú de perfiles, si lo está.
     menu_perfiles: Option<egui::Rect>,
     atajos: Tabla,
+    /// Cierre pendiente de que el usuario lo confirme.
+    confirmacion: Option<Confirmacion>,
+    /// Ya se confirmó (o no hacía falta): el siguiente cierre de ventana no se intercepta.
+    cierre_confirmado: bool,
+}
+
+/// Qué se quiere cerrar cuando se pide confirmación.
+#[derive(Clone, Copy)]
+enum Confirmacion {
+    Ventana,
+    Pestana(usize),
+    Panel(usize),
 }
 
 /// Botones de la ventana, que dibujamos nosotros porque no usa el marco del sistema.
@@ -122,6 +134,8 @@ impl AplicacionColmena {
             foco_reportado: None,
             menu_perfiles: None,
             atajos,
+            confirmacion: None,
+            cierre_confirmado: false,
         };
         aplicacion.nueva_pestana(contexto);
         aplicacion
@@ -188,6 +202,7 @@ impl AplicacionColmena {
             None => {
                 self.pestanas.remove(indice);
                 if self.pestanas.is_empty() {
+                    self.cierre_confirmado = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     return;
                 }
@@ -195,6 +210,99 @@ impl AplicacionColmena {
                     self.activa = self.activa.saturating_sub(1);
                 }
             }
+        }
+    }
+
+    /// Cierra el panel, o pide confirmación si tiene algo en uso.
+    fn solicitar_cerrar_panel(&mut self, ctx: &egui::Context, id: usize) {
+        let ocupado = self.paneles.get(&id).is_some_and(Panel::ocupado);
+        if self.configuracion.confirmar_cierre && ocupado {
+            self.confirmacion = Some(Confirmacion::Panel(id));
+        } else {
+            self.cerrar_panel(ctx, id);
+        }
+    }
+
+    fn solicitar_cerrar_pestana(&mut self, ctx: &egui::Context, indice: usize) {
+        let ocupada = self.pestanas[indice]
+            .nodo
+            .hojas()
+            .iter()
+            .any(|id| self.paneles.get(id).is_some_and(Panel::ocupado));
+        if self.configuracion.confirmar_cierre && ocupada {
+            self.confirmacion = Some(Confirmacion::Pestana(indice));
+        } else {
+            self.cerrar_pestana(ctx, indice);
+        }
+    }
+
+    /// Intercepta el cierre de la ventana si hay varios paneles o alguno está en uso.
+    fn vigilar_cierre_de_ventana(&mut self, ctx: &egui::Context) {
+        if !ctx.input(|i| i.viewport().close_requested()) || self.cierre_confirmado {
+            return;
+        }
+        let en_uso = self.paneles.len() > 1 || self.paneles.values().any(Panel::ocupado);
+        if self.configuracion.confirmar_cierre && en_uso {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.confirmacion = Some(Confirmacion::Ventana);
+        }
+    }
+
+    /// Diálogo «¿Cerrar?»; Intro confirma y Escape cancela.
+    fn mostrar_confirmacion(&mut self, ctx: &egui::Context) {
+        let Some(que) = self.confirmacion else {
+            return;
+        };
+        let mensaje = match que {
+            Confirmacion::Ventana => format!(
+                "Hay {} terminales abiertas y alguna puede estar en uso. Se cerrarán todas.",
+                self.paneles.len()
+            ),
+            Confirmacion::Pestana(_) => "Esta pestaña tiene algo en uso. Se cerrará.".to_owned(),
+            Confirmacion::Panel(_) => "Este panel tiene algo en uso. Se cerrará.".to_owned(),
+        };
+        let etiqueta = if matches!(que, Confirmacion::Ventana) {
+            "Cerrar colmena"
+        } else {
+            "Cerrar"
+        };
+        let mut decision = None;
+        egui::Window::new("Confirmar cierre")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label(mensaje);
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button(etiqueta).clicked() {
+                        decision = Some(true);
+                    }
+                    if ui.button("Cancelar").clicked() {
+                        decision = Some(false);
+                    }
+                });
+            });
+        if ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
+            decision = Some(true);
+        } else if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            decision = Some(false);
+        }
+        let Some(aceptado) = decision else {
+            return;
+        };
+        self.confirmacion = None;
+        if !aceptado {
+            return;
+        }
+        match que {
+            Confirmacion::Ventana => {
+                self.cierre_confirmado = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Confirmacion::Pestana(i) if i < self.pestanas.len() => self.cerrar_pestana(ctx, i),
+            Confirmacion::Panel(id) => self.cerrar_panel(ctx, id),
+            Confirmacion::Pestana(_) => {}
         }
     }
 
@@ -224,7 +332,7 @@ impl AplicacionColmena {
             Orden::Dividir(eje) => self.dividir(ctx, eje),
             Orden::CerrarPanel => {
                 let id = self.pestanas[self.activa].enfocado;
-                self.cerrar_panel(ctx, id);
+                self.solicitar_cerrar_panel(ctx, id);
             }
             Orden::MoverPestana(paso) => self.mover_pestana(self.activa, paso),
             Orden::PestanaSiguiente => self.activa = (self.activa + 1) % self.pestanas.len(),
@@ -614,7 +722,7 @@ impl AplicacionColmena {
         match accion {
             Some(Accion::Mover(i, paso)) => self.mover_pestana(i, paso),
             Some(Accion::Elegir(i)) => self.activa = i,
-            Some(Accion::Cerrar(i)) => self.cerrar_pestana(&ctx, i),
+            Some(Accion::Cerrar(i)) => self.solicitar_cerrar_pestana(&ctx, i),
             Some(Accion::Nueva) => self.nueva_pestana(&ctx),
             Some(Accion::Menu(rect)) => {
                 self.menu_perfiles = if self.menu_perfiles.is_some() {
@@ -771,7 +879,9 @@ impl eframe::App for AplicacionColmena {
         let ctx = ui.ctx().clone();
         let paleta = tema::paleta_actual(&ctx);
 
-        let ajustes_abiertos = self.ajustes.abierta || self.menu_perfiles.is_some();
+        self.vigilar_cierre_de_ventana(&ctx);
+        let ajustes_abiertos =
+            self.ajustes.abierta || self.menu_perfiles.is_some() || self.confirmacion.is_some();
         for orden in self.atajos.consumir(&ctx) {
             if ajustes_abiertos {
                 break;
@@ -834,6 +944,7 @@ impl eframe::App for AplicacionColmena {
             self.aplicar(&ctx, Orden::Zoom(pasos_zoom.signum() as i8));
         }
         self.mostrar_menu_perfiles(&ctx);
+        self.mostrar_confirmacion(&ctx);
         match self.ajustes.mostrar(&ctx, self.atajos.vigentes()) {
             Some(ajustes::Resultado::Guardada(nueva)) => self.aplicar_configuracion(&ctx, *nueva),
             Some(ajustes::Resultado::Recargar) => {

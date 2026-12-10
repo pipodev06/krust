@@ -122,6 +122,7 @@ Maqueta HTML aprobada el 2026-12-10 (ventana principal oscura y clara, paneles d
 - [x] Enlaces: Ctrl+clic abre URLs y rutas existentes (`archivo:línea:col`) en el editor de `editor` o el programa del sistema; subrayado al mantener Ctrl.
 - [x] Perfiles SSH: hosts de ~/.ssh/config en el menú de perfiles, reconexión con Intro si la conexión cae, franja de color por perfil y nombre del host en la pestaña.
 - [x] Iconos Phosphor (`egui-phosphor`) en la barra de pestañas, el menú de perfiles y Ajustes, con tooltips.
+- [x] Confirmación al cerrar ventana, pestaña o panel con algo en uso (opción `confirmar_cierre`).
 
 Requisito descubierto: ConPTY consulta la posición del cursor (`ESC[6n`) y no continúa hasta recibir `ESC[fila;colR`. El parser de la fase 3 debe seguir respondiendo esa consulta. Además, en Windows la lectura del PTY no termina al salir el shell: el fin se detecta esperando al proceso hijo.
 
