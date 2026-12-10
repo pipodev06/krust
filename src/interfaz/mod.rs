@@ -7,11 +7,11 @@ mod vista_terminal;
 
 use eframe::egui;
 
+use crate::configuracion::Configuracion;
 use crate::pty::{EventoPty, SesionPty};
 use crate::terminal::grilla::Grilla;
 use crate::terminal::parser::Emulador;
 
-const TAMANO_FUENTE: f32 = 14.0;
 const COLUMNAS_INICIALES: usize = 120;
 const FILAS_INICIALES: usize = 32;
 
@@ -28,25 +28,39 @@ pub struct AplicacionColmena {
     aviso: Option<String>,
     vista: vista_terminal::EstadoVista,
     titulo_aplicado: String,
+    tamano_fuente: f32,
 }
 
 impl AplicacionColmena {
     pub fn nueva(contexto: &egui::Context) -> Self {
-        tema::aplicar(contexto);
+        let (configuracion, mut aviso) = Configuracion::cargar();
+        tema::aplicar(contexto, configuracion.tema);
+        if let Some(error) = cargar_fuente(contexto, &configuracion.fuente) {
+            aviso.get_or_insert(error);
+        }
 
         let para_redibujar = contexto.clone();
         let resultado = SesionPty::iniciar(
+            &configuracion.shell,
             COLUMNAS_INICIALES as u16,
             FILAS_INICIALES as u16,
             move || para_redibujar.request_repaint(),
         );
-        let (sesion, aviso) = match resultado {
-            Ok(sesion) => (Some(sesion), None),
-            Err(error) => (None, Some(error)),
+        let sesion = match resultado {
+            Ok(sesion) => Some(sesion),
+            Err(error) => {
+                aviso = Some(error);
+                None
+            }
         };
 
         Self {
-            grilla: Grilla::nueva(COLUMNAS_INICIALES, FILAS_INICIALES),
+            tamano_fuente: configuracion.tamano_fuente,
+            grilla: Grilla::con_limite(
+                COLUMNAS_INICIALES,
+                FILAS_INICIALES,
+                configuracion.lineas_historial,
+            ),
             emulador: Emulador::nuevo(),
             sesion,
             aviso,
@@ -165,7 +179,7 @@ impl eframe::App for AplicacionColmena {
                     ui,
                     &mut self.grilla,
                     paleta,
-                    TAMANO_FUENTE,
+                    self.tamano_fuente,
                     &mut self.vista,
                 );
                 let (columnas, filas) = (medidas.columnas, medidas.filas);
@@ -189,4 +203,29 @@ impl eframe::App for AplicacionColmena {
         }
         self.actualizar_titulo(&ctx);
     }
+}
+
+/// Usa la fuente monoespaciada indicada en la configuración en lugar de la de egui.
+/// Devuelve un mensaje si no se pudo cargar.
+fn cargar_fuente(ctx: &egui::Context, ruta: &str) -> Option<String> {
+    let ruta = ruta.trim();
+    if ruta.is_empty() {
+        return None;
+    }
+    let bytes = match std::fs::read(ruta) {
+        Ok(bytes) => bytes,
+        Err(e) => return Some(format!("No se pudo leer la fuente «{ruta}»: {e}")),
+    };
+    let mut fuentes = egui::FontDefinitions::default();
+    fuentes.font_data.insert(
+        "usuario".to_owned(),
+        std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+    );
+    fuentes
+        .families
+        .entry(egui::FontFamily::Monospace)
+        .or_default()
+        .insert(0, "usuario".to_owned());
+    ctx.set_fonts(fuentes);
+    None
 }

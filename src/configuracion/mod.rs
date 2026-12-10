@@ -1,1 +1,133 @@
-//! Lectura de la configuración TOML: fuente, tema, shell y atajos (fase 7).
+//! Configuración del usuario: un archivo TOML en la carpeta de configuración del sistema.
+
+use std::path::PathBuf;
+
+use serde::Deserialize;
+
+/// Qué tema usar: el del sistema o uno fijo.
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Tema {
+    #[default]
+    Sistema,
+    Oscuro,
+    Claro,
+}
+
+#[derive(Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct Configuracion {
+    pub tema: Tema,
+    /// Tamaño de la fuente en puntos.
+    pub tamano_fuente: f32,
+    /// Ruta a un archivo `.ttf` u `.otf` monoespaciado; vacío usa la fuente incluida.
+    pub fuente: String,
+    /// Programa que se lanza en vez del shell por defecto; vacío usa el de siempre.
+    pub shell: String,
+    /// Líneas que se conservan en el historial.
+    pub lineas_historial: usize,
+}
+
+impl Default for Configuracion {
+    fn default() -> Self {
+        Self {
+            tema: Tema::Sistema,
+            tamano_fuente: 14.0,
+            fuente: String::new(),
+            shell: String::new(),
+            lineas_historial: crate::terminal::grilla::LIMITE_HISTORIAL,
+        }
+    }
+}
+
+const PLANTILLA: &str = "\
+# Configuración de colmena. Los cambios se aplican al volver a abrir la aplicación.
+
+# \"sistema\", \"oscuro\" o \"claro\"
+tema = \"sistema\"
+
+# Tamaño de la fuente (entre 8 y 48)
+tamano_fuente = 14
+
+# Ruta a una fuente monoespaciada (.ttf u .otf). Vacío usa la fuente incluida.
+# Ejemplo en Windows: \"C:/Windows/Fonts/CascadiaMono.ttf\"
+fuente = \"\"
+
+# Programa a lanzar en lugar del shell por defecto. Vacío usa el de siempre.
+shell = \"\"
+
+# Líneas de historial que se conservan
+lineas_historial = 10000
+";
+
+impl Configuracion {
+    /// Interpreta un texto TOML y deja los valores dentro de límites razonables.
+    pub fn desde_texto(texto: &str) -> Result<Self, String> {
+        let mut configuracion: Self =
+            toml::from_str(texto).map_err(|e| format!("Configuración inválida: {e}"))?;
+        configuracion.tamano_fuente = configuracion.tamano_fuente.clamp(8.0, 48.0);
+        Ok(configuracion)
+    }
+
+    /// Ruta del archivo: `<carpeta de configuración>/colmena/config.toml`.
+    pub fn ruta() -> Option<PathBuf> {
+        Some(dirs::config_dir()?.join("colmena").join("config.toml"))
+    }
+
+    /// Lee la configuración. Si el archivo no existe lo crea con valores comentados;
+    /// si no se puede leer o está mal escrito, usa los valores por defecto y avisa.
+    pub fn cargar() -> (Self, Option<String>) {
+        let Some(ruta) = Self::ruta() else {
+            return (Self::default(), None);
+        };
+        match std::fs::read_to_string(&ruta) {
+            Ok(texto) => match Self::desde_texto(&texto) {
+                Ok(configuracion) => (configuracion, None),
+                Err(error) => (Self::default(), Some(error)),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if let Some(carpeta) = ruta.parent() {
+                    let _ = std::fs::create_dir_all(carpeta);
+                }
+                let _ = std::fs::write(&ruta, PLANTILLA);
+                (Self::default(), None)
+            }
+            Err(e) => (
+                Self::default(),
+                Some(format!("No se pudo leer la configuración: {e}")),
+            ),
+        }
+    }
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+
+    #[test]
+    fn la_plantilla_es_valida_y_equivale_a_los_valores_por_defecto() {
+        assert_eq!(
+            Configuracion::desde_texto(PLANTILLA).unwrap(),
+            Configuracion::default()
+        );
+    }
+
+    #[test]
+    fn los_campos_ausentes_usan_el_valor_por_defecto() {
+        let c = Configuracion::desde_texto("tema = \"claro\"").unwrap();
+        assert_eq!(c.tema, Tema::Claro);
+        assert_eq!(c.tamano_fuente, 14.0);
+    }
+
+    #[test]
+    fn el_tamano_de_fuente_se_limita() {
+        let c = Configuracion::desde_texto("tamano_fuente = 400").unwrap();
+        assert_eq!(c.tamano_fuente, 48.0);
+    }
+
+    #[test]
+    fn un_valor_incorrecto_da_error_en_espanol() {
+        let error = Configuracion::desde_texto("tema = \"verde\"").unwrap_err();
+        assert!(error.starts_with("Configuración inválida"));
+    }
+}

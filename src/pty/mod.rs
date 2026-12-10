@@ -28,12 +28,14 @@ pub struct SesionPty {
 impl SesionPty {
     /// Lanza el shell por defecto. `al_recibir` se llama desde el hilo lector
     /// cada vez que hay algo nuevo (sirve para pedir que se redibuje la ventana).
+    /// `shell` vacío usa el shell por defecto del sistema.
     pub fn iniciar(
+        shell: &str,
         columnas: u16,
         filas: u16,
         al_recibir: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self, String> {
-        Self::iniciar_con(comando_shell(), columnas, filas, al_recibir)
+        Self::iniciar_con(comando_shell(shell), columnas, filas, al_recibir)
     }
 
     pub fn iniciar_con(
@@ -140,8 +142,10 @@ fn buscar_en_path(nombre: &str) -> Option<PathBuf> {
 
 /// Shell por defecto: en Windows PowerShell 7 si existe, si no PowerShell clásico o `cmd`;
 /// en el resto de sistemas, el que indique `SHELL`.
-fn comando_shell() -> CommandBuilder {
-    let programa: PathBuf = if cfg!(windows) {
+fn comando_shell(elegido: &str) -> CommandBuilder {
+    let programa: PathBuf = if !elegido.trim().is_empty() {
+        PathBuf::from(elegido.trim())
+    } else if cfg!(windows) {
         buscar_en_path("pwsh.exe")
             .or_else(|| buscar_en_path("powershell.exe"))
             .unwrap_or_else(|| PathBuf::from("cmd.exe"))

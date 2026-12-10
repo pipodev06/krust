@@ -133,8 +133,8 @@ fn visuales(paleta: &Paleta, base: Visuals) -> Visuals {
 }
 
 /// Registra los dos temas en el contexto: colores, espaciado en escala de 4 px y radios.
-/// El tema inicial sigue al del sistema.
-pub fn aplicar(ctx: &egui::Context) {
+/// El tema inicial es el elegido en la configuración (por defecto, el del sistema).
+pub fn aplicar(ctx: &egui::Context, preferencia: crate::configuracion::Tema) {
     for (tema, paleta, base) in [
         (Theme::Dark, &PALETA_OSCURA, Visuals::dark()),
         (Theme::Light, &PALETA_CLARA, Visuals::light()),
@@ -146,5 +146,9 @@ pub fn aplicar(ctx: &egui::Context) {
             estilo.spacing.window_margin = Margin::same(16);
         });
     }
-    ctx.set_theme(egui::ThemePreference::System);
+    ctx.set_theme(match preferencia {
+        crate::configuracion::Tema::Sistema => egui::ThemePreference::System,
+        crate::configuracion::Tema::Oscuro => egui::ThemePreference::Dark,
+        crate::configuracion::Tema::Claro => egui::ThemePreference::Light,
+    });
 }

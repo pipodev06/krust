@@ -164,6 +164,7 @@ fn dibujo_de_lineas(c: char) -> char {
 }
 
 impl Grilla {
+    #[cfg(test)]
     pub fn nueva(columnas: usize, filas: usize) -> Self {
         Self::con_limite(columnas, filas, LIMITE_HISTORIAL)
     }
