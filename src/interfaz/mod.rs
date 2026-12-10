@@ -965,7 +965,9 @@ impl eframe::App for AplicacionColmena {
         }
 
         let (texto, fondo) = (paleta.texto, paleta.fondo);
+        let reflujo = self.configuracion.reflujo_lineas;
         for panel in self.paneles.values_mut() {
+            panel.grilla.reflujo = reflujo;
             panel.fijar_colores(
                 (texto.r(), texto.g(), texto.b()),
                 (fondo.r(), fondo.g(), fondo.b()),

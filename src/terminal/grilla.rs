@@ -23,6 +23,8 @@ pub mod atributo {
     pub const SUBRAYADO: u8 = 8;
     pub const INVERSO: u8 = 16;
     pub const TACHADO: u8 = 32;
+    /// Marca la última celda de una fila que sigue en la fila de abajo (línea partida por ancho).
+    pub const ENVUELTA: u8 = 64;
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
@@ -150,6 +152,8 @@ pub struct Grilla {
     pub directorio: String,
     /// El programa envió BEL (0x07); el panel lo recoge para avisar al usuario.
     pub campana: bool,
+    /// Recompone las líneas partidas al cambiar el ancho; si no, se recortan o se rellenan.
+    pub reflujo: bool,
 }
 
 /// Zona seleccionada. Cada punto es (columna, línea absoluta); la línea absoluta
@@ -165,6 +169,25 @@ pub const LIMITE_HISTORIAL: usize = 10_000;
 
 /// Cambia el tamaño de un bloque de celdas recortando o rellenando desde la esquina
 /// superior izquierda.
+/// Rangos de una línea lógica al partirla en filas de `ancho` celdas sin separar un carácter
+/// ancho de su celda de continuación.
+fn partir(linea: &[Celda], ancho: usize) -> Vec<(usize, usize)> {
+    let mut trozos = Vec::new();
+    let mut inicio = 0;
+    loop {
+        let mut fin = (inicio + ancho).min(linea.len());
+        if fin < linea.len() && linea[fin].caracter == CONTINUACION && fin > inicio + 1 {
+            fin -= 1;
+        }
+        trozos.push((inicio, fin));
+        inicio = fin;
+        if inicio >= linea.len() {
+            break;
+        }
+    }
+    trozos
+}
+
 fn ajustar_simple(
     celdas: &[Celda],
     (columnas, filas): (usize, usize),
@@ -235,6 +258,7 @@ impl Grilla {
             titulo: String::new(),
             directorio: String::new(),
             campana: false,
+            reflujo: true,
         }
     }
 
@@ -452,6 +476,127 @@ impl Grilla {
     }
 
     fn redimensionar_con_historial(&mut self, columnas: usize, filas: usize) {
+        if !self.reflujo || columnas == self.columnas || columnas == 0 || filas == 0 {
+            self.ajustar_filas(columnas, filas);
+        } else {
+            self.reflujo(columnas, filas);
+        }
+    }
+
+    /// Cambia el ancho recomponiendo las líneas: las que se partieron por falta de espacio
+    /// vuelven a unirse y se parten de nuevo al ancho nuevo. El cursor sigue sobre el mismo texto.
+    fn reflujo(&mut self, columnas: usize, filas: usize) {
+        let anteriores = self.columnas;
+        let en_historial = self.historial.len();
+        let en_blanco = |c: &Celda| {
+            c.caracter == ' '
+                && c.estilo.atributos & !atributo::ENVUELTA == 0
+                && c.estilo.primer_plano == Color::Predeterminado
+                && c.estilo.fondo == Color::Predeterminado
+        };
+        // Última fila de la pantalla con algo escrito (o el cursor): lo de abajo es vacío.
+        let ultima = (0..self.filas)
+            .rev()
+            .find(|&f| {
+                self.celdas[f * anteriores..(f + 1) * anteriores]
+                    .iter()
+                    .any(|c| !en_blanco(c))
+            })
+            .unwrap_or(0)
+            .max(self.cursor.1);
+
+        // 1. Líneas lógicas: las filas unidas por la marca de «continúa en la siguiente».
+        let mut logicas: Vec<Vec<Celda>> = Vec::new();
+        let mut actual: Vec<Celda> = Vec::new();
+        let mut cursor_logico: Option<(usize, usize)> = None;
+        for absoluta in 0..en_historial + ultima + 1 {
+            let fila: &[Celda] = if absoluta < en_historial {
+                &self.historial[absoluta]
+            } else {
+                let f = absoluta - en_historial;
+                &self.celdas[f * anteriores..(f + 1) * anteriores]
+            };
+            if absoluta == en_historial + self.cursor.1 {
+                cursor_logico = Some((logicas.len(), actual.len() + self.cursor.0));
+            }
+            let envuelta = fila
+                .last()
+                .is_some_and(|c| c.estilo.tiene(atributo::ENVUELTA));
+            let mut contenido: Vec<Celda> = fila
+                .iter()
+                .map(|c| {
+                    let mut c = *c;
+                    c.estilo.atributos &= !atributo::ENVUELTA;
+                    c
+                })
+                .collect();
+            if !envuelta {
+                while contenido.last().is_some_and(en_blanco) {
+                    contenido.pop();
+                }
+            }
+            actual.extend(contenido);
+            if !envuelta {
+                if let Some((l, desplazado)) = cursor_logico
+                    && l == logicas.len()
+                    && actual.len() < desplazado
+                {
+                    actual.resize(desplazado, Celda::VACIA);
+                }
+                logicas.push(std::mem::take(&mut actual));
+            }
+        }
+        if !actual.is_empty() {
+            logicas.push(actual);
+        }
+
+        // 2. Se parten al ancho nuevo, marcando las filas que continúan.
+        let mut nuevas: Vec<Vec<Celda>> = Vec::new();
+        let mut cursor_nuevo = (0, 0);
+        for (i, linea) in logicas.iter().enumerate() {
+            let trozos = partir(linea, columnas);
+            let ultimo = trozos.len() - 1;
+            for (k, &(inicio, fin)) in trozos.iter().enumerate() {
+                if let Some((l, desplazado)) = cursor_logico
+                    && l == i
+                    && desplazado >= inicio
+                    && (desplazado < fin || (k == ultimo && desplazado <= fin))
+                {
+                    cursor_nuevo = (desplazado - inicio, nuevas.len());
+                }
+                let mut fila = linea[inicio..fin].to_vec();
+                if k < ultimo {
+                    fila.resize(columnas, Celda::VACIA);
+                    fila[columnas - 1].estilo.atributos |= atributo::ENVUELTA;
+                }
+                nuevas.push(fila);
+            }
+        }
+
+        // 3. Lo que no cabe en la pantalla pasa al historial; el cursor debe quedar a la vista.
+        let inicio_pantalla = nuevas.len().saturating_sub(filas).min(cursor_nuevo.1);
+        let pantalla = nuevas.split_off(inicio_pantalla);
+        self.historial.clear();
+        for linea in nuevas {
+            self.guardar_en_historial(linea);
+        }
+        let mut celdas = Vec::with_capacity(columnas * filas);
+        for f in 0..filas {
+            if let Some(fila) = pantalla.get(f) {
+                celdas.extend_from_slice(fila);
+            }
+            celdas.resize((f + 1) * columnas, Celda::VACIA);
+        }
+        self.celdas = celdas;
+        self.cursor = (
+            cursor_nuevo.0.min(columnas),
+            cursor_nuevo.1 - inicio_pantalla,
+        );
+        self.desplazamiento = 0;
+    }
+
+    /// Cambia solo el alto (o el ancho sin recomponer): recorta o repone filas con el historial.
+    fn ajustar_filas(&mut self, columnas: usize, filas: usize) {
         let mut lineas: Vec<Vec<Celda>> = self
             .celdas
             .chunks(self.columnas)
@@ -539,6 +684,8 @@ impl Grilla {
         }
         if self.cursor.0 + ancho > self.columnas {
             if self.autoajuste {
+                let ultima = self.cursor.1 * self.columnas + self.columnas - 1;
+                self.celdas[ultima].estilo.atributos |= atributo::ENVUELTA;
                 self.cursor.0 = 0;
                 self.salto_linea();
             } else {
@@ -896,6 +1043,52 @@ mod pruebas {
     }
 
     #[test]
+    fn el_reflujo_une_y_parte_las_lineas_al_cambiar_el_ancho() {
+        let mut g = Grilla::nueva(10, 4);
+        escribir(&mut g, "abcdefghijklmnopqrstuvwxy");
+        assert_eq!(g.cursor, (5, 2));
+        g.redimensionar(5, 4);
+        assert_eq!(g.lineas_historial(), 1, "la primera fila pasa al historial");
+        assert_eq!(texto_fila(&g, 0), "fghij");
+        assert_eq!(texto_fila(&g, 3), "uvwxy");
+        assert_eq!(g.cursor, (5, 3), "el cursor sigue tras la «y»");
+        g.redimensionar(10, 4);
+        assert_eq!(g.lineas_historial(), 0);
+        assert_eq!(texto_fila(&g, 0), "abcdefghij");
+        assert_eq!(texto_fila(&g, 1), "klmnopqrst");
+        assert_eq!(texto_fila(&g, 2).trim_end(), "uvwxy");
+        assert_eq!(g.cursor, (5, 2));
+    }
+
+    #[test]
+    fn el_reflujo_no_une_lineas_que_terminaron_con_salto() {
+        let mut g = Grilla::nueva(10, 4);
+        escribir(&mut g, "hola\nmundo");
+        g.redimensionar(20, 4);
+        assert_eq!(texto_fila(&g, 0).trim_end(), "hola");
+        assert_eq!(texto_fila(&g, 1).trim_end(), "mundo");
+        assert_eq!(g.cursor, (5, 1));
+        g.redimensionar(3, 6);
+        assert_eq!(texto_fila(&g, 0), "hol");
+        assert_eq!(texto_fila(&g, 1).trim_end(), "a");
+        assert_eq!(texto_fila(&g, 2), "mun");
+    }
+
+    #[test]
+    fn el_reflujo_no_parte_un_caracter_ancho() {
+        let mut g = Grilla::nueva(6, 3);
+        escribir(&mut g, "ab介cd");
+        g.redimensionar(3, 4);
+        let fila = |f| {
+            (0..3)
+                .map(|c| g.celda_visible(c, f).caracter)
+                .collect::<String>()
+        };
+        assert_eq!(fila(0), "ab ");
+        assert_eq!(&fila(1)[..3], "介");
+    }
+
+    #[test]
     fn busca_en_el_historial_y_la_pantalla() {
         let mut g = Grilla::con_limite(10, 3, 100);
         escribir(&mut g, "uno\nDos y dos\ntres\ncuatro dos");
@@ -984,13 +1177,14 @@ mod pruebas {
     }
 
     #[test]
-    fn al_cambiar_el_ancho_se_recorta_o_se_rellena() {
+    fn al_cambiar_el_ancho_se_reparte_y_se_vuelve_a_unir() {
         let mut g = Grilla::nueva(6, 2);
         escribir(&mut g, "abcdef");
         g.redimensionar(3, 2);
         assert_eq!(texto_fila(&g, 0), "abc");
+        assert_eq!(texto_fila(&g, 1), "def");
         g.redimensionar(8, 2);
-        assert_eq!(texto_fila(&g, 0), "abc");
+        assert_eq!(texto_fila(&g, 0).trim_end(), "abcdef");
         assert_eq!(g.columnas, 8);
     }
 

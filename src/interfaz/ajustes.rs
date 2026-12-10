@@ -363,6 +363,13 @@ impl Ajustes {
                 );
                 ui.end_row();
 
+                ui.label("Cambio de ancho");
+                ui.checkbox(
+                    &mut self.borrador.reflujo_lineas,
+                    "Volver a repartir las líneas largas",
+                );
+                ui.end_row();
+
                 ui.label("Líneas de historial");
                 ui.add(
                     egui::DragValue::new(&mut self.borrador.lineas_historial)

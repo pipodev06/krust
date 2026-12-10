@@ -149,6 +149,8 @@ pub struct Configuracion {
     pub editor: String,
     /// Pide confirmación al cerrar si hay algo en uso (un programa corriendo, SSH, varios paneles).
     pub confirmar_cierre: bool,
+    /// Al cambiar el ancho de la ventana, vuelve a repartir las líneas largas.
+    pub reflujo_lineas: bool,
     /// Agrega al menú de perfiles los hosts de `~/.ssh/config`.
     pub ssh_desde_config: bool,
     /// Atajos de teclado cambiados por el usuario: `acción = "ctrl+shift+t"`; vacío la desactiva.
@@ -178,6 +180,7 @@ impl Default for Configuracion {
             perfil_predeterminado: String::new(),
             editor: String::new(),
             confirmar_cierre: true,
+            reflujo_lineas: true,
             ssh_desde_config: true,
             atajos: BTreeMap::new(),
             integracion_shell: true,
@@ -217,6 +220,9 @@ fuente = \"\"
 
 # Pedir confirmación al cerrar la ventana, una pestaña o un panel con algo en uso
 confirmar_cierre = true
+
+# Al cambiar el ancho de la ventana, las líneas largas se vuelven a repartir
+reflujo_lineas = true
 
 # Editor para las rutas que se abren con Ctrl+clic. Vacío: el programa asociado del sistema.
 # Ejemplo: editor = \"code.cmd -g {archivo}:{linea}:{columna}\"
