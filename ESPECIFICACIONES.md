@@ -100,9 +100,19 @@ Solo para lógica crítica: el parser y la grilla (secuencias de escape a estado
 | 8 | Pestañas y paneles divididos |
 | 9 | Publicación: v0.1.0, licencia, CI e instalador |
 
-## 9. Pendientes
+## 9. Diseño aprobado
+
+Maqueta HTML aprobada el 2026-12-10 (ventana principal oscura y clara, paneles divididos, configuración y logos). Sigue el sistema de diseño del usuario; los colores viven solo en `src/interfaz/tema.rs`. Logo elegido: opción 1, hexágono con `>_` (la más legible a 16 px).
+
+## 10. Estado
+
+- [x] Fase 0: repositorio, licencia MIT y esqueleto.
+- [x] Fase 1: ventana egui con tema claro y oscuro y grilla de ejemplo monoespaciada.
+- [ ] Fase 2: PTY.
+
+## 11. Pendientes
 
 - [x] Nombre del proyecto: colmena.
-- [ ] Licencia final (MIT o Apache-2.0).
+- [x] Licencia: MIT.
 - [ ] Fuente monoespaciada incluida por defecto.
 - [ ] Mecanismo de compartir la grilla entre hilos.
