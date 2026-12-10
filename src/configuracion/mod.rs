@@ -119,6 +119,9 @@ pub struct Configuracion {
     pub perfiles: Vec<Perfil>,
     /// Nombre del perfil que abre «nueva pestaña»; vacío o desconocido: el primero.
     pub perfil_predeterminado: String,
+    /// Programa para abrir rutas con Ctrl+clic, con `{archivo}`, `{linea}` y `{columna}`.
+    /// Vacío usa el programa asociado del sistema.
+    pub editor: String,
     /// Atajos de teclado cambiados por el usuario: `acción = "ctrl+shift+t"`; vacío la desactiva.
     pub atajos: BTreeMap<String, String>,
     /// Hace que PowerShell y cmd avisen de la carpeta actual (se ve en el nombre de la pestaña).
@@ -144,6 +147,7 @@ impl Default for Configuracion {
             shell: String::new(),
             perfiles: Vec::new(),
             perfil_predeterminado: String::new(),
+            editor: String::new(),
             atajos: BTreeMap::new(),
             integracion_shell: true,
             lineas_historial: crate::terminal::grilla::LIMITE_HISTORIAL,
@@ -179,6 +183,10 @@ ancho_pestana = 160
 # Ruta a una fuente monoespaciada (.ttf u .otf). Vacío usa la fuente incluida.
 # Ejemplo en Windows: \"C:/Windows/Fonts/CascadiaMono.ttf\"
 fuente = \"\"
+
+# Editor para las rutas que se abren con Ctrl+clic. Vacío: el programa asociado del sistema.
+# Ejemplo: editor = \"code.cmd -g {archivo}:{linea}:{columna}\"
+editor = \"\"
 
 # Atajos de teclado: solo hace falta escribir los que cambian, por ejemplo
 #   [atajos]

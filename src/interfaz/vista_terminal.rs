@@ -1,5 +1,6 @@
 //! Dibujo de la grilla de la terminal con fuente monoespaciada.
 
+use super::enlaces::{self, Destino, Enlace};
 use eframe::egui::{self, Align2, Color32, FontId, PointerButton, Pos2, Rect, Sense, Stroke, Vec2};
 
 use super::raton::{self, Accion, Boton, EventoRaton, Teclas};
@@ -116,6 +117,7 @@ pub fn dibujar(
     if respuesta.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
     }
+    let mut enlace_subrayado = None;
     if columnas > 0 && filas > 0 {
         let g = Geometria {
             area,
@@ -125,10 +127,27 @@ pub fn dibujar(
             columnas,
             filas,
         };
+        let enlace = enlace_bajo_el_puntero(ui, grilla, &g);
+        if let Some((_, destino)) = &enlace {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            if respuesta.clicked() {
+                estado.abrir = Some(destino.clone());
+            }
+        }
+        enlace_subrayado = enlace.as_ref().map(|(e, _)| {
+            (
+                e.clone(),
+                g.celda_en(ui.input(|i| i.pointer.hover_pos()).unwrap_or(area.min))
+                    .1,
+            )
+        });
         manejar_rueda(ui, grilla, &g, estado);
         // Mayús fuerza la selección aunque el programa pida los eventos de ratón.
         let mayus = ui.input(|i| i.modifiers.shift);
-        if grilla.modo_raton != ModoRaton::Ninguno && !mayus {
+        if enlace.is_some() {
+            // Con Ctrl sobre un enlace el clic lo abre: el programa y la selección no lo ven.
+            estado.boton = None;
+        } else if grilla.modo_raton != ModoRaton::Ninguno && !mayus {
             reportar_raton(ui, grilla, &g, estado);
         } else {
             estado.boton = None;
@@ -204,6 +223,16 @@ pub fn dibujar(
                 pintor.line_segment([Pos2::new(x, linea), Pos2::new(x + ancho, linea)], trazo);
             }
         }
+    }
+
+    if let Some((enlace, fila)) = &enlace_subrayado {
+        let y = origen.y + *fila as f32 * alto_celda + alto_celda - 2.0;
+        let x0 = origen.x + enlace.inicio as f32 * ancho_celda;
+        let x1 = origen.x + enlace.fin as f32 * ancho_celda;
+        pintor.line_segment(
+            [Pos2::new(x0, y), Pos2::new(x1, y)],
+            Stroke::new(1.0, paleta.primario),
+        );
     }
 
     if grilla.hay_seleccion() {
@@ -287,6 +316,29 @@ pub fn dibujar(
 
     dibujar_barra(&pintor, area, grilla, paleta);
     dimensiones
+}
+
+/// Enlace bajo el puntero cuando se mantiene Ctrl, ya comprobado, con su fila.
+fn enlace_bajo_el_puntero(
+    ui: &egui::Ui,
+    grilla: &Grilla,
+    g: &Geometria,
+) -> Option<(Enlace, Destino)> {
+    let (ctrl_solo, puntero) = ui.input(|i| {
+        let m = i.modifiers;
+        (m.ctrl && !m.shift && !m.alt, i.pointer.hover_pos())
+    });
+    let puntero = puntero.filter(|p| ctrl_solo && g.area.contains(*p))?;
+    let (columna, fila) = g.celda_en(puntero);
+    let celdas: Vec<char> = (0..g.columnas)
+        .map(|c| match grilla.celda_visible(c, fila).caracter {
+            CONTINUACION => '\0',
+            otro => otro,
+        })
+        .collect();
+    let enlace = enlaces::buscar(&celdas, columna)?;
+    let destino = enlaces::resolver(&enlace.objetivo, &grilla.directorio)?;
+    Some((enlace, destino))
 }
 
 /// Medidas del área dibujada, necesarias para traducir el ratón a celdas.
@@ -512,5 +564,7 @@ pub struct EstadoVista {
     pub zoom: i32,
     /// Instante (segundos de egui) de la última tecla enviada; fija el cursor al escribir.
     pub actividad: f64,
+    /// Enlace que el usuario abrió con Ctrl+clic; la aplicación lo recoge.
+    pub abrir: Option<Destino>,
     resto_zoom: f32,
 }

@@ -139,6 +139,14 @@ impl Ajustes {
                         });
                         ui.end_row();
 
+                        ui.label("Editor de rutas");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.borrador.editor)
+                                .hint_text("code.cmd -g {archivo}:{linea}")
+                                .desired_width(240.0),
+                        );
+                        ui.end_row();
+
                         ui.label("Archivo de fuente");
                         ui.add(
                             egui::TextEdit::singleline(&mut self.borrador.fuente)

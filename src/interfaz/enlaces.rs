@@ -1,0 +1,352 @@
+//! Enlaces en la salida de la terminal: URLs y rutas de archivo (`src/main.rs:12:5`) que se
+//! abren con Ctrl+clic.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// Lo que parece ser el texto bajo el puntero, antes de comprobar que exista.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Objetivo {
+    Url(String),
+    Ruta {
+        texto: String,
+        linea: Option<u32>,
+        columna: Option<u32>,
+    },
+}
+
+/// Un enlace comprobado y listo para abrir.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Destino {
+    Url(String),
+    Archivo {
+        ruta: PathBuf,
+        linea: Option<u32>,
+        columna: Option<u32>,
+    },
+}
+
+/// Texto enlazable encontrado en una fila: columnas `inicio..fin` (fin excluido).
+#[derive(Clone, PartialEq, Debug)]
+pub struct Enlace {
+    pub inicio: usize,
+    pub fin: usize,
+    pub objetivo: Objetivo,
+}
+
+/// Caracteres que cortan un enlace: espacios y los que suelen envolver rutas y URLs.
+fn es_borde(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '"' | '\'' | '`' | '<' | '>' | '|' | '(' | ')' | '[' | ']' | '{' | '}'
+        )
+}
+
+/// Busca el enlace que contiene la columna dada. `celdas` es la fila completa, con `'\0'`
+/// en la segunda celda de los caracteres anchos.
+pub fn buscar(celdas: &[char], columna: usize) -> Option<Enlace> {
+    if columna >= celdas.len() || es_borde(celdas[columna]) {
+        return None;
+    }
+    let mut inicio = columna;
+    while inicio > 0 && !es_borde(celdas[inicio - 1]) {
+        inicio -= 1;
+    }
+    let mut fin = columna + 1;
+    while fin < celdas.len() && !es_borde(celdas[fin]) {
+        fin += 1;
+    }
+    // La puntuación del final suele ser de la frase, no del enlace.
+    while fin > inicio && matches!(celdas[fin - 1], '.' | ',' | ';' | ':' | '!' | '?') {
+        fin -= 1;
+    }
+    if columna >= fin {
+        return None;
+    }
+    let texto: String = celdas[inicio..fin].iter().filter(|c| **c != '\0').collect();
+    clasificar(&texto).map(|objetivo| Enlace {
+        inicio,
+        fin,
+        objetivo,
+    })
+}
+
+fn clasificar(texto: &str) -> Option<Objetivo> {
+    for esquema in ["http://", "https://"] {
+        if texto.len() > esquema.len() && texto[..esquema.len()].eq_ignore_ascii_case(esquema) {
+            return Some(Objetivo::Url(texto.to_owned()));
+        }
+    }
+    let (ruta, linea, columna) = separar_posicion(texto);
+    let con_separador = ruta.contains(['/', '\\']);
+    let con_extension = ruta.rsplit_once('.').is_some_and(|(nombre, extension)| {
+        !nombre.is_empty()
+            && !extension.is_empty()
+            && extension.chars().all(|c| c.is_ascii_alphanumeric())
+    });
+    if ruta.is_empty() || ruta.contains("://") || !(con_separador || con_extension) {
+        return None;
+    }
+    Some(Objetivo::Ruta {
+        texto: ruta.to_owned(),
+        linea,
+        columna,
+    })
+}
+
+/// Separa `ruta:linea:columna`. Una letra sola antes de los dos puntos es una unidad de
+/// Windows (`C:\x`), no una posición.
+fn separar_posicion(texto: &str) -> (&str, Option<u32>, Option<u32>) {
+    let mut resto = texto;
+    let mut numeros = Vec::new();
+    while numeros.len() < 2 {
+        let Some((antes, despues)) = resto.rsplit_once(':') else {
+            break;
+        };
+        let es_numero = !despues.is_empty() && despues.chars().all(|c| c.is_ascii_digit());
+        let es_unidad = antes.len() == 1 && antes.chars().all(|c| c.is_ascii_alphabetic());
+        if !es_numero || antes.is_empty() || es_unidad {
+            break;
+        }
+        numeros.push(despues.parse().ok());
+        resto = antes;
+    }
+    match numeros.len() {
+        1 => (resto, numeros[0], None),
+        2 => (resto, numeros[1], numeros[0]),
+        _ => (resto, None, None),
+    }
+}
+
+/// Convierte lo detectado en algo abrible: las rutas deben existir (relativas a `directorio`,
+/// o a la carpeta personal si no se conoce), así no se subraya cualquier palabra con punto.
+pub fn resolver(objetivo: &Objetivo, directorio: &str) -> Option<Destino> {
+    match objetivo {
+        Objetivo::Url(url) => Some(Destino::Url(url.clone())),
+        Objetivo::Ruta {
+            texto,
+            linea,
+            columna,
+        } => {
+            let inicio = std::env::home_dir();
+            let mut ruta = PathBuf::from(texto);
+            if let Some(resto) = texto
+                .strip_prefix("~/")
+                .or_else(|| texto.strip_prefix("~\\"))
+            {
+                ruta = inicio.clone()?.join(resto);
+            }
+            if !ruta.is_absolute() {
+                let base = if directorio.trim().is_empty() {
+                    inicio?
+                } else {
+                    PathBuf::from(directorio)
+                };
+                ruta = base.join(ruta);
+            }
+            ruta.exists().then_some(Destino::Archivo {
+                ruta,
+                linea: *linea,
+                columna: *columna,
+            })
+        }
+    }
+}
+
+/// Extensiones que no se abren con el programa asociado: ejecutarían código.
+const EJECUTABLES: [&str; 14] = [
+    "exe", "bat", "cmd", "com", "msi", "scr", "ps1", "vbs", "vbe", "js", "jse", "wsf", "lnk", "jar",
+];
+
+/// Argumentos del editor del usuario: cada palabra de la plantilla, con `{archivo}`,
+/// `{linea}` y `{columna}` ya sustituidos. No pasa por ningún shell.
+pub fn argumentos_de_editor(
+    plantilla: &str,
+    ruta: &Path,
+    linea: Option<u32>,
+    columna: Option<u32>,
+) -> Vec<String> {
+    plantilla
+        .split_whitespace()
+        .map(|palabra| {
+            palabra
+                .replace("{archivo}", &ruta.to_string_lossy())
+                .replace("{linea}", &linea.unwrap_or(1).to_string())
+                .replace("{columna}", &columna.unwrap_or(1).to_string())
+        })
+        .collect()
+}
+
+/// Abre el enlace: las URLs en el navegador, los archivos en el editor configurado o, si no
+/// hay, con el programa que el sistema asocie.
+pub fn abrir(destino: &Destino, editor: &str) -> Result<(), String> {
+    match destino {
+        Destino::Url(url) => {
+            if url.chars().any(char::is_control) {
+                return Err("La dirección tiene caracteres no válidos.".to_owned());
+            }
+            abrir_con_el_sistema(url)
+        }
+        Destino::Archivo {
+            ruta,
+            linea,
+            columna,
+        } => {
+            if !editor.trim().is_empty() {
+                let mut partes = argumentos_de_editor(editor, ruta, *linea, *columna).into_iter();
+                let programa = partes.next().ok_or("El editor configurado está vacío.")?;
+                return Command::new(&programa)
+                    .args(partes)
+                    .spawn()
+                    .map(|_| ())
+                    .map_err(|e| format!("No se pudo abrir el editor «{programa}»: {e}"));
+            }
+            let extension = ruta
+                .extension()
+                .map(|e| e.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            if ruta.is_file() && EJECUTABLES.contains(&extension.as_str()) {
+                return Err(format!(
+                    "No se abre un archivo .{extension} para no ejecutarlo; configura `editor` en config.toml."
+                ));
+            }
+            abrir_con_el_sistema(&ruta.to_string_lossy())
+        }
+    }
+}
+
+fn abrir_con_el_sistema(objetivo: &str) -> Result<(), String> {
+    let mut orden = if cfg!(windows) {
+        let mut o = Command::new("rundll32");
+        o.arg("url.dll,FileProtocolHandler");
+        o
+    } else if cfg!(target_os = "macos") {
+        Command::new("open")
+    } else {
+        Command::new("xdg-open")
+    };
+    orden
+        .arg(objetivo)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("No se pudo abrir «{objetivo}»: {e}"))
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+
+    fn fila(texto: &str) -> Vec<char> {
+        texto.chars().collect()
+    }
+
+    fn en(texto: &str, marca: &str) -> Option<Enlace> {
+        let celdas = fila(texto);
+        let columna = texto.find(marca).unwrap() + marca.chars().count() / 2;
+        buscar(&celdas, columna)
+    }
+
+    #[test]
+    fn detecta_urls_y_recorta_la_puntuacion() {
+        let e = en("ver https://ejemplo.com/a?b=1&c=2. fin", "ejemplo").unwrap();
+        assert_eq!(
+            e.objetivo,
+            Objetivo::Url("https://ejemplo.com/a?b=1&c=2".to_owned())
+        );
+        assert_eq!((e.inicio, e.fin), (4, 33));
+        assert!(en("ver http://", "http").is_none());
+    }
+
+    #[test]
+    fn detecta_rutas_con_linea_y_columna() {
+        let e = en("  --> src/main.rs:12:5", "main").unwrap();
+        assert_eq!(
+            e.objetivo,
+            Objetivo::Ruta {
+                texto: "src/main.rs".to_owned(),
+                linea: Some(12),
+                columna: Some(5)
+            }
+        );
+        let e = en("error en app.py:7: algo", "app").unwrap();
+        assert_eq!(
+            e.objetivo,
+            Objetivo::Ruta {
+                texto: "app.py".to_owned(),
+                linea: Some(7),
+                columna: None
+            }
+        );
+    }
+
+    #[test]
+    fn la_unidad_de_windows_no_es_una_linea() {
+        let e = en(r"abre C:\proyectos\a.txt ya", "proyectos").unwrap();
+        assert_eq!(
+            e.objetivo,
+            Objetivo::Ruta {
+                texto: r"C:\proyectos\a.txt".to_owned(),
+                linea: None,
+                columna: None
+            }
+        );
+    }
+
+    #[test]
+    fn ignora_palabras_sueltas_y_respeta_los_delimitadores() {
+        assert!(en("hola mundo", "hola").is_none());
+        let e = en("File \"lib/util.py\", line 3", "util").unwrap();
+        assert_eq!((e.inicio, e.fin), (6, 17));
+        assert!(
+            buscar(&fila("a  b"), 1).is_none(),
+            "un espacio no es enlace"
+        );
+    }
+
+    #[test]
+    fn los_caracteres_anchos_no_rompen_las_columnas() {
+        let celdas = ['介', '\0', ' ', 'a', '/', 'b', '.', 'r', 's'];
+        let e = buscar(&celdas, 5).unwrap();
+        assert_eq!((e.inicio, e.fin), (3, 9));
+    }
+
+    #[test]
+    fn las_rutas_se_resuelven_solo_si_existen() {
+        let carpeta = std::env::temp_dir();
+        let archivo = carpeta.join("colmena_enlace_prueba.txt");
+        std::fs::write(&archivo, "x").unwrap();
+        let existe = Objetivo::Ruta {
+            texto: "colmena_enlace_prueba.txt".to_owned(),
+            linea: Some(2),
+            columna: None,
+        };
+        let destino = resolver(&existe, &carpeta.to_string_lossy()).unwrap();
+        assert_eq!(
+            destino,
+            Destino::Archivo {
+                ruta: archivo.clone(),
+                linea: Some(2),
+                columna: None
+            }
+        );
+        let no_existe = Objetivo::Ruta {
+            texto: "no_existe_jamas.txt".to_owned(),
+            linea: None,
+            columna: None,
+        };
+        assert!(resolver(&no_existe, &carpeta.to_string_lossy()).is_none());
+        std::fs::remove_file(archivo).ok();
+    }
+
+    #[test]
+    fn la_plantilla_del_editor_se_sustituye_palabra_por_palabra() {
+        let args = argumentos_de_editor(
+            "code.cmd -g {archivo}:{linea}:{columna}",
+            Path::new("a b.rs"),
+            Some(9),
+            None,
+        );
+        assert_eq!(args, ["code.cmd", "-g", "a b.rs:9:1"]);
+    }
+}

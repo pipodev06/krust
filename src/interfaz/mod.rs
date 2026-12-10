@@ -3,6 +3,7 @@
 mod ajustes;
 mod atajos;
 mod disposicion;
+mod enlaces;
 mod entrada;
 mod panel;
 mod raton;
@@ -806,6 +807,14 @@ impl eframe::App for AplicacionColmena {
         for panel in self.paneles.values_mut() {
             panel.enviar_salida_de_vista();
             pasos_zoom += std::mem::take(&mut panel.vista.zoom);
+        }
+        let editor = self.configuracion.editor.clone();
+        for panel in self.paneles.values_mut() {
+            if let Some(destino) = panel.vista.abrir.take()
+                && let Err(error) = enlaces::abrir(&destino, &editor)
+            {
+                self.aviso = Some(error);
+            }
         }
         for _ in 0..pasos_zoom.abs() {
             self.aplicar(&ctx, Orden::Zoom(pasos_zoom.signum() as i8));
