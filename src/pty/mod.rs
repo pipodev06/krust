@@ -29,16 +29,18 @@ pub struct SesionPty {
 impl SesionPty {
     /// Lanza el shell por defecto. `al_recibir` se llama desde el hilo lector
     /// cada vez que hay algo nuevo (sirve para pedir que se redibuje la ventana).
-    /// `shell` vacío usa el shell por defecto del sistema.
+    /// `programa` vacío usa el shell por defecto del sistema; `directorio` vacío, la carpeta personal.
     pub fn iniciar(
-        shell: &str,
+        programa: &str,
+        argumentos: &[String],
+        directorio: &str,
         integracion: bool,
         columnas: u16,
         filas: u16,
         al_recibir: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self, String> {
         Self::iniciar_con(
-            comando_shell(shell, integracion),
+            comando_shell(programa, argumentos, directorio, integracion),
             columnas,
             filas,
             al_recibir,
@@ -147,7 +149,7 @@ impl Drop for SesionPty {
 }
 
 /// Busca un ejecutable en las carpetas de la variable PATH.
-fn buscar_en_path(nombre: &str) -> Option<PathBuf> {
+pub fn buscar_en_path(nombre: &str) -> Option<PathBuf> {
     let rutas = std::env::var_os("PATH")?;
     std::env::split_paths(&rutas)
         .map(|carpeta| carpeta.join(nombre))
@@ -156,7 +158,12 @@ fn buscar_en_path(nombre: &str) -> Option<PathBuf> {
 
 /// Shell por defecto: en Windows PowerShell 7 si existe, si no PowerShell clásico o `cmd`;
 /// en el resto de sistemas, el que indique `SHELL`.
-fn comando_shell(elegido: &str, integracion: bool) -> CommandBuilder {
+fn comando_shell(
+    elegido: &str,
+    argumentos: &[String],
+    directorio: &str,
+    integracion: bool,
+) -> CommandBuilder {
     let programa: PathBuf = if !elegido.trim().is_empty() {
         PathBuf::from(elegido.trim())
     } else if cfg!(windows) {
@@ -174,12 +181,20 @@ fn comando_shell(elegido: &str, integracion: bool) -> CommandBuilder {
         .map(|n| n.to_string_lossy().to_lowercase())
         .unwrap_or_default();
     let mut comando = CommandBuilder::new(&programa);
-    if integracion {
-        integrar_shell(&mut comando, &nombre);
+    if argumentos.is_empty() {
+        if integracion {
+            integrar_shell(&mut comando, &nombre);
+        }
+    } else {
+        // Con argumentos propios no se inyecta nada: el usuario manda.
+        comando.args(argumentos);
     }
     comando.env("TERM", "xterm-256color");
     comando.env("COLORTERM", "truecolor");
-    if let Some(inicio) = std::env::home_dir() {
+    let propio = std::path::Path::new(directorio.trim());
+    if !directorio.trim().is_empty() && propio.is_dir() {
+        comando.cwd(propio);
+    } else if let Some(inicio) = std::env::home_dir() {
         comando.cwd(inicio);
     }
     comando
@@ -262,7 +277,8 @@ mod pruebas {
         if buscar_en_path(nombre).is_none() {
             return;
         }
-        let mut sesion = SesionPty::iniciar(shell, true, 100, 30, || {}).expect("debe iniciar");
+        let mut sesion =
+            SesionPty::iniciar(shell, &[], "", true, 100, 30, || {}).expect("debe iniciar");
         let limite = Instant::now() + Duration::from_secs(20);
         let mut salida = Vec::new();
         let mut respondido = false;

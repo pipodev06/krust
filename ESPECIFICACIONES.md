@@ -116,6 +116,7 @@ Maqueta HTML aprobada el 2026-12-10 (ventana principal oscura y clara, paneles d
 - [x] Fase 7: configuración TOML (`config.toml` en la carpeta de configuración del sistema): tema, tamaño y archivo de fuente, shell e historial.
 - [x] Fase 8: pestañas y paneles divididos (árbol de divisiones, barras arrastrables, foco por clic y por dirección). Atajos: Ctrl+Mayús+T nueva pestaña, +D dividir a la derecha, +E dividir abajo, +W cerrar panel, Ctrl+Tab y Ctrl+Mayús+Tab cambiar de pestaña, Alt+Mayús+flechas mover el foco.
 - [x] Revisión posterior: renderizador glow, ajustes en la app, barra de título propia, zoom con Ctrl+rueda, carpeta actual por OSC 7 / 9;9. La fase 9 (versión, CI, instalador, logo) queda en pausa hasta nueva revisión.
+- [x] Personalización: esquemas de colores (dracula, nord, gruvbox, tokyo-night, solarized) y colores propios, cursor (forma y parpadeo), márgenes, interlineado y perfiles de shell con menú junto al «+» (Ctrl+Mayús+1..9).
 
 Requisito descubierto: ConPTY consulta la posición del cursor (`ESC[6n`) y no continúa hasta recibir `ESC[fila;colR`. El parser de la fase 3 debe seguir respondiendo esa consulta. Además, en Windows la lectura del PTY no termina al salir el shell: el fin se detecta esperando al proceso hijo.
 

@@ -13,7 +13,7 @@ use std::collections::HashMap;
 
 use eframe::egui::{self, Key, Modifiers};
 
-use crate::configuracion::Configuracion;
+use crate::configuracion::{Configuracion, Perfil};
 use disposicion::{Direccion, Eje, Nodo};
 use panel::Panel;
 
@@ -36,6 +36,8 @@ pub struct AplicacionColmena {
     ajustes: ajustes::Ajustes,
     /// Panel al que se avisó por última vez que tenía el foco (modo 1004).
     foco_reportado: Option<usize>,
+    /// Botón «▾» sobre el que está abierto el menú de perfiles, si lo está.
+    menu_perfiles: Option<egui::Rect>,
 }
 
 /// Botones de la ventana, que dibujamos nosotros porque no usa el marco del sistema.
@@ -104,6 +106,8 @@ enum Orden {
     Ajustes,
     /// Cambia el tamaño de la fuente: +1, -1 o 0 para volver al tamaño por defecto.
     Zoom(i8),
+    /// Nueva pestaña con el perfil número `n` (empezando en 0).
+    PestanaConPerfil(usize),
 }
 
 fn atajos(ctx: &egui::Context) -> Vec<Orden> {
@@ -124,6 +128,15 @@ fn atajos(ctx: &egui::Context) -> Vec<Orden> {
         (ctrl_mayus, Key::W, Orden::CerrarPanel),
         (ctrl_mayus, Key::Tab, Orden::PestanaAnterior),
         (Modifiers::CTRL, Key::Tab, Orden::PestanaSiguiente),
+        (ctrl_mayus, Key::Num1, Orden::PestanaConPerfil(0)),
+        (ctrl_mayus, Key::Num2, Orden::PestanaConPerfil(1)),
+        (ctrl_mayus, Key::Num3, Orden::PestanaConPerfil(2)),
+        (ctrl_mayus, Key::Num4, Orden::PestanaConPerfil(3)),
+        (ctrl_mayus, Key::Num5, Orden::PestanaConPerfil(4)),
+        (ctrl_mayus, Key::Num6, Orden::PestanaConPerfil(5)),
+        (ctrl_mayus, Key::Num7, Orden::PestanaConPerfil(6)),
+        (ctrl_mayus, Key::Num8, Orden::PestanaConPerfil(7)),
+        (ctrl_mayus, Key::Num9, Orden::PestanaConPerfil(8)),
         (Modifiers::CTRL, Key::Comma, Orden::Ajustes),
         (Modifiers::CTRL, Key::Plus, Orden::Zoom(1)),
         (Modifiers::CTRL, Key::Equals, Orden::Zoom(1)),
@@ -164,21 +177,27 @@ impl AplicacionColmena {
             titulo_aplicado: String::new(),
             ajustes: Default::default(),
             foco_reportado: None,
+            menu_perfiles: None,
         };
         aplicacion.nueva_pestana(contexto);
         aplicacion
     }
 
-    fn crear_panel(&mut self, ctx: &egui::Context) -> usize {
+    fn crear_panel(&mut self, ctx: &egui::Context, perfil: Perfil) -> usize {
         let id = self.siguiente_id;
         self.siguiente_id += 1;
         self.paneles
-            .insert(id, Panel::nuevo(ctx, &self.configuracion));
+            .insert(id, Panel::nuevo(ctx, &self.configuracion, perfil));
         id
     }
 
     fn nueva_pestana(&mut self, ctx: &egui::Context) {
-        let id = self.crear_panel(ctx);
+        let perfil = self.configuracion.perfil_por_defecto();
+        self.nueva_pestana_con(ctx, perfil);
+    }
+
+    fn nueva_pestana_con(&mut self, ctx: &egui::Context, perfil: Perfil) {
+        let id = self.crear_panel(ctx, perfil);
         self.pestanas.push(Pestana {
             nodo: Nodo::Hoja(id),
             enfocado: id,
@@ -188,7 +207,12 @@ impl AplicacionColmena {
 
     fn dividir(&mut self, ctx: &egui::Context, eje: Eje) {
         let enfocado = self.pestanas[self.activa].enfocado;
-        let nuevo = self.crear_panel(ctx);
+        let perfil = self
+            .paneles
+            .get(&enfocado)
+            .map(|p| p.perfil.clone())
+            .unwrap_or_else(|| self.configuracion.perfil_por_defecto());
+        let nuevo = self.crear_panel(ctx, perfil);
         let pestana = &mut self.pestanas[self.activa];
         if pestana.nodo.dividir(enfocado, eje, nuevo) {
             pestana.enfocado = nuevo;
@@ -239,6 +263,11 @@ impl AplicacionColmena {
     fn aplicar(&mut self, ctx: &egui::Context, orden: Orden) {
         match orden {
             Orden::NuevaPestana => self.nueva_pestana(ctx),
+            Orden::PestanaConPerfil(n) => {
+                if let Some(perfil) = self.configuracion.perfiles_disponibles().get(n).cloned() {
+                    self.nueva_pestana_con(ctx, perfil);
+                }
+            }
             Orden::Ajustes => self.ajustes.abrir(&self.configuracion),
             Orden::Zoom(paso) => {
                 let actual = self.configuracion.tamano_fuente;
@@ -266,6 +295,49 @@ impl AplicacionColmena {
                     self.pestanas[self.activa].enfocado = vecino;
                 }
             }
+        }
+    }
+
+    /// Menú de perfiles bajo el botón «▾»: elegir uno abre una pestaña con él.
+    #[allow(deprecated)]
+    fn mostrar_menu_perfiles(&mut self, ctx: &egui::Context) {
+        let Some(boton) = self.menu_perfiles else {
+            return;
+        };
+        let perfiles = self.configuracion.perfiles_disponibles();
+        let mut elegido = None;
+        let area = egui::Area::new(egui::Id::new("menu_perfiles"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(boton.left_bottom())
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_min_width(200.0);
+                    for (i, perfil) in perfiles.iter().enumerate() {
+                        let atajo = if i < 9 {
+                            format!("   Ctrl+Mayús+{}", i + 1)
+                        } else {
+                            String::new()
+                        };
+                        if ui
+                            .selectable_label(false, format!("{}{atajo}", perfil.nombre))
+                            .clicked()
+                        {
+                            elegido = Some(i);
+                        }
+                    }
+                });
+            });
+        let fuera = ctx.input(|i| {
+            i.pointer.any_pressed()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| !area.response.rect.contains(p) && !boton.contains(p))
+        });
+        if let Some(i) = elegido {
+            self.menu_perfiles = None;
+            self.nueva_pestana_con(ctx, perfiles[i].clone());
+        } else if fuera || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.menu_perfiles = None;
         }
     }
 
@@ -331,6 +403,7 @@ impl AplicacionColmena {
             Cerrar(usize),
             Nueva,
             Ajustes,
+            Menu(egui::Rect),
             Ventana(Control),
         }
         let mut accion = None;
@@ -416,6 +489,24 @@ impl AplicacionColmena {
                 if resp.clicked() {
                     accion = Some(Accion::Nueva);
                 }
+                let (rect, resp) =
+                    ui.allocate_exact_size(egui::vec2(20.0, 28.0), egui::Sense::CLICK);
+                if resp.hovered() {
+                    ui.painter().rect_filled(rect, 4.0, paleta.superficie_2);
+                }
+                let c = rect.center();
+                ui.painter().add(egui::Shape::convex_polygon(
+                    vec![
+                        c + egui::vec2(-4.0, -2.0),
+                        c + egui::vec2(4.0, -2.0),
+                        c + egui::vec2(0.0, 3.0),
+                    ],
+                    paleta.texto_tenue,
+                    egui::Stroke::NONE,
+                ));
+                if resp.clicked() {
+                    accion = Some(Accion::Menu(rect));
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     // De derecha a izquierda: cerrar, maximizar, minimizar, Ajustes y,
                     // con el espacio que sobra, la zona para arrastrar la ventana.
@@ -477,6 +568,13 @@ impl AplicacionColmena {
             Some(Accion::Elegir(i)) => self.activa = i,
             Some(Accion::Cerrar(i)) => self.cerrar_pestana(&ctx, i),
             Some(Accion::Nueva) => self.nueva_pestana(&ctx),
+            Some(Accion::Menu(rect)) => {
+                self.menu_perfiles = if self.menu_perfiles.is_some() {
+                    None
+                } else {
+                    Some(rect)
+                };
+            }
             Some(Accion::Ajustes) => self.ajustes.abrir(&self.configuracion),
             Some(Accion::Ventana(control)) => {
                 let maximizada = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
@@ -555,7 +653,7 @@ impl AplicacionColmena {
             {
                 panel.redimensionar(columnas, filas);
             }
-            if con_foco && !self.ajustes.abierta {
+            if con_foco && !self.ajustes.abierta && self.menu_perfiles.is_none() {
                 // Tab y las flechas son del shell, no de la navegación de egui.
                 let respuesta = &medidas.respuesta;
                 respuesta.request_focus();
@@ -625,7 +723,7 @@ impl eframe::App for AplicacionColmena {
         let ctx = ui.ctx().clone();
         let paleta = tema::paleta_actual(&ctx);
 
-        let ajustes_abiertos = self.ajustes.abierta;
+        let ajustes_abiertos = self.ajustes.abierta || self.menu_perfiles.is_some();
         for orden in atajos(&ctx) {
             if ajustes_abiertos {
                 break;
@@ -677,6 +775,7 @@ impl eframe::App for AplicacionColmena {
         for _ in 0..pasos_zoom.abs() {
             self.aplicar(&ctx, Orden::Zoom(pasos_zoom.signum() as i8));
         }
+        self.mostrar_menu_perfiles(&ctx);
         if let Some(nueva) = self.ajustes.mostrar(&ctx) {
             self.aplicar_configuracion(&ctx, nueva);
         }

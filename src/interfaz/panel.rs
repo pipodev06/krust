@@ -4,7 +4,7 @@ use eframe::egui;
 
 use super::entrada;
 use super::vista_terminal::EstadoVista;
-use crate::configuracion::Configuracion;
+use crate::configuracion::{Configuracion, Perfil};
 use crate::pty::{EventoPty, SesionPty};
 use crate::terminal::grilla::Grilla;
 use crate::terminal::parser::{Emulador, Rgb};
@@ -23,13 +23,17 @@ pub struct Panel {
     /// Error al lanzar el shell, para mostrarlo en la barra de estado.
     pub aviso: Option<String>,
     pub vista: EstadoVista,
+    /// Perfil con el que se abrió; los paneles nuevos de la misma pestaña lo heredan.
+    pub perfil: Perfil,
 }
 
 impl Panel {
-    pub fn nuevo(contexto: &egui::Context, configuracion: &Configuracion) -> Self {
+    pub fn nuevo(contexto: &egui::Context, configuracion: &Configuracion, perfil: Perfil) -> Self {
         let para_redibujar = contexto.clone();
         let resultado = SesionPty::iniciar(
-            &configuracion.shell,
+            &perfil.programa,
+            &perfil.argumentos,
+            &perfil.directorio,
             configuracion.integracion_shell,
             COLUMNAS_INICIALES as u16,
             FILAS_INICIALES as u16,
@@ -49,6 +53,7 @@ impl Panel {
             sesion,
             aviso,
             vista: EstadoVista::default(),
+            perfil,
         }
     }
 

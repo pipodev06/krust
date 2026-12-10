@@ -6,6 +6,59 @@ use serde::{Deserialize, Serialize};
 
 use crate::terminal::grilla::FormaCursor;
 
+/// Una forma de abrir una terminal: qué programa lanzar y con qué opciones.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct Perfil {
+    pub nombre: String,
+    /// Programa a lanzar; vacío usa el shell del sistema.
+    pub programa: String,
+    pub argumentos: Vec<String>,
+    /// Carpeta inicial; vacío usa la carpeta personal.
+    pub directorio: String,
+}
+
+impl Perfil {
+    fn detectado(nombre: &str, programa: &str, argumentos: &[&str]) -> Self {
+        Self {
+            nombre: nombre.to_owned(),
+            programa: programa.to_owned(),
+            argumentos: argumentos.iter().map(|a| (*a).to_owned()).collect(),
+            directorio: String::new(),
+        }
+    }
+}
+
+/// Perfiles que existen en este equipo, buscados en el PATH y en sitios conocidos.
+fn perfiles_detectados() -> Vec<Perfil> {
+    use crate::pty::buscar_en_path;
+    if !cfg!(windows) {
+        return vec![Perfil::detectado("Shell", "", &[])];
+    }
+    let mut lista = Vec::new();
+    if buscar_en_path("pwsh.exe").is_some() {
+        lista.push(Perfil::detectado("PowerShell 7", "pwsh.exe", &[]));
+    }
+    if buscar_en_path("powershell.exe").is_some() {
+        lista.push(Perfil::detectado(
+            "Windows PowerShell",
+            "powershell.exe",
+            &[],
+        ));
+    }
+    lista.push(Perfil::detectado("Símbolo del sistema", "cmd.exe", &[]));
+    let git = std::env::var_os("ProgramFiles")
+        .map(|p| PathBuf::from(p).join("Git").join("bin").join("bash.exe"));
+    if let Some(ruta) = git.filter(|r| r.is_file()) {
+        let programa = ruta.to_string_lossy().into_owned();
+        lista.push(Perfil::detectado("Git Bash", &programa, &["--login", "-i"]));
+    }
+    if buscar_en_path("wsl.exe").is_some() {
+        lista.push(Perfil::detectado("WSL", "wsl.exe", &[]));
+    }
+    lista
+}
+
 /// Colores sueltos (`#rrggbb`) que se aplican encima del esquema elegido. Vacío = sin cambio.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
 #[serde(default)]
@@ -48,6 +101,10 @@ pub struct Configuracion {
     pub fuente: String,
     /// Programa que se lanza en vez del shell por defecto; vacío usa el de siempre.
     pub shell: String,
+    /// Perfiles de terminal. Vacío: se detectan los instalados en el equipo.
+    pub perfiles: Vec<Perfil>,
+    /// Nombre del perfil que abre «nueva pestaña»; vacío o desconocido: el primero.
+    pub perfil_predeterminado: String,
     /// Hace que PowerShell y cmd avisen de la carpeta actual (se ve en el nombre de la pestaña).
     pub integracion_shell: bool,
     /// Líneas que se conservan en el historial.
@@ -67,6 +124,8 @@ impl Default for Configuracion {
             interlineado: 1.4,
             fuente: String::new(),
             shell: String::new(),
+            perfiles: Vec::new(),
+            perfil_predeterminado: String::new(),
             integracion_shell: true,
             lineas_historial: crate::terminal::grilla::LIMITE_HISTORIAL,
         }
@@ -98,6 +157,15 @@ interlineado = 1.4
 # Ejemplo en Windows: \"C:/Windows/Fonts/CascadiaMono.ttf\"
 fuente = \"\"
 
+# Perfiles de terminal (se ofrecen en el menú ▾ junto al «+»). Sin ellos se usan los
+# instalados en el equipo. Ejemplo:
+#   [[perfiles]]
+#   nombre = \"Mi shell\"
+#   programa = \"pwsh.exe\"
+#   argumentos = [\"-NoLogo\"]
+#   directorio = \"D:/projects\"
+perfil_predeterminado = \"\"
+
 # Programa a lanzar en lugar del shell por defecto. Vacío usa el de siempre.
 shell = \"\"
 
@@ -109,6 +177,31 @@ lineas_historial = 10000
 ";
 
 impl Configuracion {
+    /// Perfiles que se ofrecen al abrir pestañas: los configurados o, si no hay, los detectados.
+    /// Con un `shell` suelto y sin perfiles, ese shell va primero como «Personalizado».
+    pub fn perfiles_disponibles(&self) -> Vec<Perfil> {
+        if !self.perfiles.is_empty() {
+            return self.perfiles.clone();
+        }
+        let mut lista = Vec::new();
+        if !self.shell.trim().is_empty() {
+            lista.push(Perfil::detectado("Personalizado", self.shell.trim(), &[]));
+        }
+        lista.extend(perfiles_detectados());
+        lista
+    }
+
+    /// El perfil de «nueva pestaña».
+    pub fn perfil_por_defecto(&self) -> Perfil {
+        let lista = self.perfiles_disponibles();
+        lista
+            .iter()
+            .find(|p| p.nombre == self.perfil_predeterminado)
+            .or(lista.first())
+            .cloned()
+            .unwrap_or_default()
+    }
+
     /// Interpreta un texto TOML y deja los valores dentro de límites razonables.
     pub fn desde_texto(texto: &str) -> Result<Self, String> {
         let mut configuracion: Self =
@@ -223,6 +316,30 @@ mod pruebas {
         };
         let texto = toml::to_string_pretty(&c).unwrap();
         assert_eq!(Configuracion::desde_texto(&texto).unwrap(), c);
+    }
+
+    #[test]
+    fn los_perfiles_propios_mandan_y_el_predeterminado_se_elige_por_nombre() {
+        let texto = "perfil_predeterminado = \"B\"\n\
+            [[perfiles]]\nnombre = \"A\"\nprograma = \"a.exe\"\n\
+            [[perfiles]]\nnombre = \"B\"\nprograma = \"b.exe\"\nargumentos = [\"-x\"]\n";
+        let c = Configuracion::desde_texto(texto).unwrap();
+        assert_eq!(c.perfiles_disponibles().len(), 2);
+        let defecto = c.perfil_por_defecto();
+        assert_eq!(defecto.programa, "b.exe");
+        assert_eq!(defecto.argumentos, ["-x"]);
+        // Un nombre desconocido cae en el primero.
+        let c = Configuracion::desde_texto(&texto.replace("\"B\"\n[[", "\"Z\"\n[[")).unwrap();
+        assert_eq!(c.perfil_por_defecto().nombre, "A");
+    }
+
+    #[test]
+    fn el_shell_suelto_va_primero_como_personalizado() {
+        let c = Configuracion::desde_texto("shell = \"mi.exe\"").unwrap();
+        let lista = c.perfiles_disponibles();
+        assert_eq!(lista[0].nombre, "Personalizado");
+        assert_eq!(lista[0].programa, "mi.exe");
+        assert!(lista.len() > 1);
     }
 
     #[test]

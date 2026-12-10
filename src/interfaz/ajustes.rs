@@ -113,6 +113,20 @@ impl Ajustes {
                         );
                         ui.end_row();
 
+                        ui.label("Perfil predeterminado");
+                        egui::ComboBox::from_id_salt("perfil")
+                            .selected_text(self.borrador.perfil_por_defecto().nombre)
+                            .show_ui(ui, |ui| {
+                                for perfil in self.borrador.perfiles_disponibles() {
+                                    ui.selectable_value(
+                                        &mut self.borrador.perfil_predeterminado,
+                                        perfil.nombre.clone(),
+                                        perfil.nombre,
+                                    );
+                                }
+                            });
+                        ui.end_row();
+
                         ui.label("Shell");
                         ui.add(
                             egui::TextEdit::singleline(&mut self.borrador.shell)
@@ -138,7 +152,7 @@ impl Ajustes {
                     });
 
                 ui.add_space(8.0);
-                ui.weak("El shell, la integración y el historial se aplican a los paneles nuevos.");
+                ui.weak("Los perfiles propios se definen en config.toml. El perfil, la integración y el historial se aplican a los paneles nuevos.");
                 if let Some(mensaje) = &self.mensaje {
                     ui.colored_label(ui.visuals().error_fg_color, mensaje);
                 }
