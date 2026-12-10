@@ -495,3 +495,29 @@ mod pruebas {
         assert_eq!(g.celda(3, 0).caracter, 'b');
     }
 }
+
+#[cfg(test)]
+mod rendimiento {
+    use super::*;
+
+    /// Medición manual: `cargo test --release rendimiento -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn procesa_30_mb_de_texto() {
+        let linea = "linea de prueba con texto repetido para llenar la terminal 0123456789 abcdefghijklmnopqrstuvwxyz\r\n";
+        let datos: Vec<u8> = linea.as_bytes().repeat(300_000);
+        let mut grilla = Grilla::nueva(120, 32);
+        let mut emulador = Emulador::nuevo();
+        let inicio = std::time::Instant::now();
+        for trozo in datos.chunks(8192) {
+            emulador.procesar(&mut grilla, trozo);
+        }
+        let t = inicio.elapsed();
+        println!(
+            "{} MB en {:?} ({:.0} MB/s)",
+            datos.len() / 1_000_000,
+            t,
+            datos.len() as f64 / 1e6 / t.as_secs_f64()
+        );
+    }
+}

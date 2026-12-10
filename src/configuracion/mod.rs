@@ -84,6 +84,10 @@ impl Configuracion {
     }
     /// Ruta del archivo: `<carpeta de configuración>/colmena/config.toml`.
     pub fn ruta() -> Option<PathBuf> {
+        // Permite probar con otro archivo sin tocar el del usuario.
+        if let Some(ruta) = std::env::var_os("COLMENA_CONFIG") {
+            return Some(PathBuf::from(ruta));
+        }
         Some(dirs::config_dir()?.join("colmena").join("config.toml"))
     }
 
