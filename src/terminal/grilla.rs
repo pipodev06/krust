@@ -71,6 +71,15 @@ pub enum ModoRaton {
     Movimiento,
 }
 
+/// Forma del cursor (DECSCUSR).
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum FormaCursor {
+    #[default]
+    Bloque,
+    Subrayado,
+    Barra,
+}
+
 /// Pantalla principal guardada mientras se usa la pantalla alterna.
 struct PrincipalGuardada {
     celdas: Vec<Celda>,
@@ -109,6 +118,9 @@ pub struct Grilla {
     pub modo_raton: ModoRaton,
     /// Modo 1006: los eventos de ratón se envían en formato SGR (sin límite de columnas).
     pub raton_sgr: bool,
+    /// Modo 1004: avisar al programa cuando la ventana gana o pierde el foco.
+    pub reportar_foco: bool,
+    pub forma_cursor: FormaCursor,
     /// Título pedido por el programa (OSC 0 y 2).
     pub titulo: String,
 }
@@ -190,6 +202,8 @@ impl Grilla {
             juego_graficos: false,
             modo_raton: ModoRaton::Ninguno,
             raton_sgr: false,
+            reportar_foco: false,
+            forma_cursor: FormaCursor::Bloque,
             titulo: String::new(),
         }
     }
@@ -631,6 +645,8 @@ impl Grilla {
         self.juego_graficos = false;
         self.modo_raton = ModoRaton::Ninguno;
         self.raton_sgr = false;
+        self.reportar_foco = false;
+        self.forma_cursor = FormaCursor::Bloque;
     }
 
     // --- Selección ---

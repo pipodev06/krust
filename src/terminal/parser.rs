@@ -3,12 +3,17 @@
 
 use vte::{Params, Perform};
 
-use super::grilla::{Color, Estilo, Grilla, ModoRaton, atributo};
+use super::grilla::{Color, Estilo, FormaCursor, Grilla, ModoRaton, atributo};
+
+/// Color como (rojo, verde, azul).
+pub type Rgb = (u8, u8, u8);
 
 pub struct Emulador {
     analizador: vte::Parser,
     /// Respuestas que el shell espera recibir (posición del cursor, atributos del dispositivo).
     respuestas: Vec<u8>,
+    /// Colores de texto y de fondo del tema, para contestar a las consultas OSC 10 y 11.
+    pub colores_tema: (Rgb, Rgb),
 }
 
 impl Emulador {
@@ -16,6 +21,7 @@ impl Emulador {
         Self {
             analizador: vte::Parser::new(),
             respuestas: Vec::new(),
+            colores_tema: ((229, 231, 235), (17, 24, 39)),
         }
     }
 
@@ -23,6 +29,7 @@ impl Emulador {
         let mut manejador = Manejador {
             grilla,
             respuestas: &mut self.respuestas,
+            colores_tema: self.colores_tema,
         };
         self.analizador.advance(&mut manejador, bytes);
     }
@@ -36,6 +43,7 @@ impl Emulador {
 struct Manejador<'a> {
     grilla: &'a mut Grilla,
     respuestas: &'a mut Vec<u8>,
+    colores_tema: (Rgb, Rgb),
 }
 
 /// Primer valor del parámetro `indice`, o `defecto` si falta o es 0.
@@ -65,7 +73,23 @@ impl Perform for Manejador<'_> {
         }
     }
 
-    fn osc_dispatch(&mut self, params: &[&[u8]], _terminado_con_campana: bool) {
+    fn osc_dispatch(&mut self, params: &[&[u8]], terminado_con_campana: bool) {
+        // OSC 10 y 11 con «?» preguntan el color de texto y de fondo.
+        if let [numero @ (b"10" | b"11"), b"?", ..] = params {
+            let (texto, fondo) = self.colores_tema;
+            let (r, g, b) = if *numero == b"10" { texto } else { fondo };
+            let fin = if terminado_con_campana {
+                "\x07"
+            } else {
+                "\x1b\\"
+            };
+            let respuesta = format!(
+                "\x1b]{};rgb:{r:02x}{r:02x}/{g:02x}{g:02x}/{b:02x}{b:02x}{fin}",
+                String::from_utf8_lossy(numero)
+            );
+            self.respuestas.extend_from_slice(respuesta.as_bytes());
+            return;
+        }
         // OSC 0 y 2 fijan el título de la ventana.
         if let [b"0" | b"2", titulo, ..] = params {
             self.grilla.titulo = String::from_utf8_lossy(titulo)
@@ -102,6 +126,20 @@ impl Perform for Manejador<'_> {
     fn csi_dispatch(&mut self, params: &Params, intermedios: &[u8], _ignorar: bool, accion: char) {
         if intermedios == b"?" {
             self.modo_privado(params, accion);
+            return;
+        }
+        if intermedios == b">" && accion == 'c' {
+            // Atributos secundarios: terminal tipo xterm, sin versión.
+            self.respuestas.extend_from_slice(b"\x1b[>0;0;0c");
+            return;
+        }
+        if intermedios == b" " && accion == 'q' {
+            let forma = params.iter().next().map_or(0, |sub| sub[0]);
+            self.grilla.forma_cursor = match forma {
+                3 | 4 => FormaCursor::Subrayado,
+                5 | 6 => FormaCursor::Barra,
+                _ => FormaCursor::Bloque,
+            };
             return;
         }
         if !intermedios.is_empty() {
@@ -147,6 +185,10 @@ impl Perform for Manejador<'_> {
                 self.grilla
                     .establecer_region(parametro(&valores, 0, 1), abajo);
             }
+            // Tamaño del área de texto en caracteres.
+            't' if valores.first() == Some(&18) => self.respuestas.extend_from_slice(
+                format!("\x1b[8;{};{}t", self.grilla.filas, self.grilla.columnas).as_bytes(),
+            ),
             's' => self.grilla.guardar_cursor(),
             'u' => self.grilla.restaurar_cursor(),
             // Estado del dispositivo: «todo en orden».
@@ -191,6 +233,7 @@ impl Manejador<'_> {
                 1000 => self.fijar_modo_raton(ModoRaton::Pulsacion, activar),
                 1002 => self.fijar_modo_raton(ModoRaton::Arrastre, activar),
                 1003 => self.fijar_modo_raton(ModoRaton::Movimiento, activar),
+                1004 => self.grilla.reportar_foco = activar,
                 1006 => self.grilla.raton_sgr = activar,
                 2004 => self.grilla.pegado_con_corchetes = activar,
                 _ => {}
@@ -500,6 +543,36 @@ mod pruebas {
         let mut g = Grilla::nueva(10, 2);
         escribir(&mut g, "\x1b[1;9H\t");
         assert_eq!(g.cursor, (9, 0));
+    }
+
+    #[test]
+    fn responde_a_las_consultas_de_terminal() {
+        let mut g = Grilla::nueva(80, 24);
+        let mut e = escribir(&mut g, "\x1b[>c");
+        assert_eq!(e.tomar_respuestas(), b"\x1b[>0;0;0c");
+        e.colores_tema = ((1, 2, 3), (255, 0, 16));
+        e.procesar(&mut g, b"\x1b]11;?\x07");
+        assert_eq!(e.tomar_respuestas(), b"\x1b]11;rgb:ffff/0000/1010\x07");
+        e.procesar(&mut g, b"\x1b]10;?\x1b\\");
+        assert_eq!(e.tomar_respuestas(), b"\x1b]10;rgb:0101/0202/0303\x1b\\");
+        e.procesar(&mut g, b"\x1b[18t");
+        assert_eq!(e.tomar_respuestas(), b"\x1b[8;24;80t");
+    }
+
+    #[test]
+    fn la_forma_del_cursor_y_el_aviso_de_foco_se_configuran() {
+        use super::super::grilla::FormaCursor;
+        let mut g = Grilla::nueva(10, 2);
+        escribir(&mut g, "\x1b[6 q");
+        assert_eq!(g.forma_cursor, FormaCursor::Barra);
+        escribir(&mut g, "\x1b[4 q");
+        assert_eq!(g.forma_cursor, FormaCursor::Subrayado);
+        escribir(&mut g, "\x1b[0 q");
+        assert_eq!(g.forma_cursor, FormaCursor::Bloque);
+        escribir(&mut g, "\x1b[?1004h");
+        assert!(g.reportar_foco);
+        escribir(&mut g, "\x1b[?1004l");
+        assert!(!g.reportar_foco);
     }
 
     #[test]

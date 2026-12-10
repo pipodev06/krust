@@ -7,7 +7,7 @@ use super::vista_terminal::EstadoVista;
 use crate::configuracion::Configuracion;
 use crate::pty::{EventoPty, SesionPty};
 use crate::terminal::grilla::Grilla;
-use crate::terminal::parser::Emulador;
+use crate::terminal::parser::{Emulador, Rgb};
 
 const COLUMNAS_INICIALES: usize = 120;
 const FILAS_INICIALES: usize = 32;
@@ -73,6 +73,21 @@ impl Panel {
             }
         }
         false
+    }
+
+    /// Colores del tema para contestar a las consultas del programa (OSC 10 y 11).
+    pub fn fijar_colores(&mut self, texto: Rgb, fondo: Rgb) {
+        self.emulador.colores_tema = (texto, fondo);
+    }
+
+    /// Avisa al programa de que la ventana (o este panel) ganó o perdió el foco, si lo pidió.
+    pub fn avisar_foco(&mut self, con_foco: bool) {
+        if !self.grilla.reportar_foco {
+            return;
+        }
+        if let Some(sesion) = &mut self.sesion {
+            sesion.escribir(if con_foco { b"\x1b[I" } else { b"\x1b[O" });
+        }
     }
 
     pub fn redimensionar(&mut self, columnas: usize, filas: usize) {

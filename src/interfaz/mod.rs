@@ -33,6 +33,8 @@ pub struct AplicacionColmena {
     aviso: Option<String>,
     titulo_aplicado: String,
     ajustes: ajustes::Ajustes,
+    /// Panel al que se avisó por última vez que tenía el foco (modo 1004).
+    foco_reportado: Option<usize>,
 }
 
 /// Lo que piden los atajos de teclado en un cuadro.
@@ -45,6 +47,8 @@ enum Orden {
     PestanaAnterior,
     Foco(Direccion),
     Ajustes,
+    /// Cambia el tamaño de la fuente: +1, -1 o 0 para volver al tamaño por defecto.
+    Zoom(i8),
 }
 
 fn atajos(ctx: &egui::Context) -> Vec<Orden> {
@@ -66,6 +70,10 @@ fn atajos(ctx: &egui::Context) -> Vec<Orden> {
         (ctrl_mayus, Key::Tab, Orden::PestanaAnterior),
         (Modifiers::CTRL, Key::Tab, Orden::PestanaSiguiente),
         (Modifiers::CTRL, Key::Comma, Orden::Ajustes),
+        (Modifiers::CTRL, Key::Plus, Orden::Zoom(1)),
+        (Modifiers::CTRL, Key::Equals, Orden::Zoom(1)),
+        (Modifiers::CTRL, Key::Minus, Orden::Zoom(-1)),
+        (Modifiers::CTRL, Key::Num0, Orden::Zoom(0)),
         (alt_mayus, Key::ArrowLeft, Orden::Foco(Direccion::Izquierda)),
         (alt_mayus, Key::ArrowRight, Orden::Foco(Direccion::Derecha)),
         (alt_mayus, Key::ArrowUp, Orden::Foco(Direccion::Arriba)),
@@ -98,6 +106,7 @@ impl AplicacionColmena {
             aviso,
             titulo_aplicado: String::new(),
             ajustes: Default::default(),
+            foco_reportado: None,
         };
         aplicacion.nueva_pestana(contexto);
         aplicacion
@@ -174,6 +183,14 @@ impl AplicacionColmena {
         match orden {
             Orden::NuevaPestana => self.nueva_pestana(ctx),
             Orden::Ajustes => self.ajustes.abrir(&self.configuracion),
+            Orden::Zoom(paso) => {
+                let actual = self.configuracion.tamano_fuente;
+                self.configuracion.tamano_fuente = if paso == 0 {
+                    Configuracion::default().tamano_fuente
+                } else {
+                    (actual + f32::from(paso)).clamp(8.0, 48.0)
+                };
+            }
             Orden::Dividir(eje) => self.dividir(ctx, eje),
             Orden::CerrarPanel => {
                 let id = self.pestanas[self.activa].enfocado;
@@ -206,10 +223,30 @@ impl AplicacionColmena {
         self.configuracion = nueva;
     }
 
+    /// Avisa a los programas que lo piden (modo 1004) de qué panel tiene el foco, si la ventana lo tiene.
+    fn avisar_foco(&mut self, ctx: &egui::Context, enfocado: usize) {
+        let ventana_activa = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        let deseado = ventana_activa.then_some(enfocado);
+        if deseado == self.foco_reportado {
+            return;
+        }
+        if let Some(anterior) = self.foco_reportado
+            && let Some(panel) = self.paneles.get_mut(&anterior)
+        {
+            panel.avisar_foco(false);
+        }
+        if let Some(nuevo) = deseado
+            && let Some(panel) = self.paneles.get_mut(&nuevo)
+        {
+            panel.avisar_foco(true);
+        }
+        self.foco_reportado = deseado;
+    }
+
     fn titulo_de(&self, pestana: &Pestana) -> String {
         match self.paneles.get(&pestana.enfocado) {
-            Some(panel) if !panel.grilla.titulo.is_empty() => panel.grilla.titulo.clone(),
-            _ => "colmena".to_owned(),
+            Some(panel) if !panel.grilla.titulo.is_empty() => nombre_corto(&panel.grilla.titulo),
+            _ => "Terminal".to_owned(),
         }
     }
 
@@ -217,8 +254,8 @@ impl AplicacionColmena {
     fn actualizar_titulo(&mut self, ctx: &egui::Context) {
         let titulo = self.titulo_de(&self.pestanas[self.activa]);
         if titulo != self.titulo_aplicado {
-            let completo = if titulo == "colmena" {
-                titulo.clone()
+            let completo = if titulo == "Terminal" {
+                "colmena".to_owned()
             } else {
                 format!("{titulo} — colmena")
             };
@@ -488,6 +525,14 @@ impl eframe::App for AplicacionColmena {
             self.aplicar(&ctx, orden);
         }
 
+        let (texto, fondo) = (paleta.texto, paleta.fondo);
+        for panel in self.paneles.values_mut() {
+            panel.fijar_colores(
+                (texto.r(), texto.g(), texto.b()),
+                (fondo.r(), fondo.g(), fondo.b()),
+            );
+        }
+
         // Todos los shells se leen aunque su pestaña no se vea; los que terminan se cierran.
         let terminados: Vec<usize> = self
             .paneles
@@ -502,6 +547,7 @@ impl eframe::App for AplicacionColmena {
         }
 
         let enfocado = self.pestanas[self.activa].enfocado;
+        self.avisar_foco(&ctx, enfocado);
         if !ajustes_abiertos && let Some(panel) = self.paneles.get_mut(&enfocado) {
             panel.enviar_entrada(&ctx);
         }
@@ -548,4 +594,67 @@ fn cargar_fuente(ctx: &egui::Context, ruta: &str) -> Option<String> {
         .insert(0, "usuario".to_owned());
     ctx.set_fonts(fuentes);
     None
+}
+
+/// Nombre corto para mostrar en la pestaña: si el título es la ruta de un programa
+/// (`C:\...\pwsh.exe`) o de una carpeta, deja solo el último componente.
+fn nombre_corto(titulo: &str) -> String {
+    let titulo = titulo.trim();
+    let es_ruta_windows = {
+        let mut c = titulo.chars();
+        matches!(
+            (c.next(), c.next(), c.next()),
+            (Some(letra), Some(':'), Some('\\' | '/')) if letra.is_ascii_alphabetic()
+        )
+    };
+    let es_ruta_unix = titulo.starts_with('/') && !titulo.contains(' ');
+    let termina_en_exe = titulo.to_lowercase().ends_with(".exe");
+    if !(es_ruta_windows || es_ruta_unix || termina_en_exe) {
+        return titulo.to_owned();
+    }
+    let ultimo = titulo
+        .rsplit(['\\', '/'])
+        .find(|parte| !parte.is_empty())
+        .unwrap_or(titulo);
+    let sin_extension = ultimo
+        .strip_suffix(".exe")
+        .or_else(|| ultimo.strip_suffix(".EXE"))
+        .unwrap_or(ultimo);
+    // Una unidad sola («C:») se deja con su barra.
+    if sin_extension.ends_with(':') {
+        return format!("{sin_extension}\\");
+    }
+    sin_extension.to_owned()
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::nombre_corto;
+
+    #[test]
+    fn deja_solo_el_programa_de_una_ruta_de_ejecutable() {
+        assert_eq!(
+            nombre_corto(
+                r"C:\Program Files\WindowsApps\Microsoft.PowerShell_7.7.1.0_x64__8wekyb3d8bbwe\pwsh.exe"
+            ),
+            "pwsh"
+        );
+        assert_eq!(
+            nombre_corto(r"Administrador: C:\Windows\System32\cmd.exe"),
+            "cmd"
+        );
+    }
+
+    #[test]
+    fn deja_el_nombre_de_la_carpeta_de_una_ruta() {
+        assert_eq!(nombre_corto(r"C:\Users\ana\projects\colmena"), "colmena");
+        assert_eq!(nombre_corto("/home/piter/proyectos"), "proyectos");
+        assert_eq!(nombre_corto(r"C:\"), r"C:\");
+    }
+
+    #[test]
+    fn no_toca_los_titulos_normales() {
+        assert_eq!(nombre_corto("vim notas.txt"), "vim notas.txt");
+        assert_eq!(nombre_corto("piter@equipo: ~/src"), "piter@equipo: ~/src");
+    }
 }

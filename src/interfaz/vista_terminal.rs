@@ -4,7 +4,9 @@ use eframe::egui::{self, Align2, Color32, FontId, PointerButton, Pos2, Rect, Sen
 
 use super::raton::{self, Accion, Boton, EventoRaton, Teclas};
 use super::tema::Paleta;
-use crate::terminal::grilla::{CONTINUACION, Color, Estilo, Grilla, ModoRaton, atributo};
+use crate::terminal::grilla::{
+    CONTINUACION, Color, Estilo, FormaCursor, Grilla, ModoRaton, atributo,
+};
 
 /// Margen interior alrededor del texto (escala de 4 px).
 const MARGEN: f32 = 16.0;
@@ -226,7 +228,17 @@ pub fn dibujar(
         );
         let rect_cursor = Rect::from_min_size(esquina, Vec2::new(ancho_celda, alto_celda));
         if enfocado {
-            pintor.rect_filled(rect_cursor, 0.0, paleta.primario);
+            let relleno = match grilla.forma_cursor {
+                FormaCursor::Bloque => rect_cursor,
+                FormaCursor::Subrayado => Rect::from_min_max(
+                    Pos2::new(rect_cursor.min.x, rect_cursor.max.y - 2.0),
+                    rect_cursor.max,
+                ),
+                FormaCursor::Barra => {
+                    Rect::from_min_size(rect_cursor.min, Vec2::new(2.0, alto_celda))
+                }
+            };
+            pintor.rect_filled(relleno, 0.0, paleta.primario);
         } else {
             // Sin foco, el cursor es solo un contorno.
             pintor.rect_stroke(
@@ -237,7 +249,7 @@ pub fn dibujar(
             );
         }
         let caracter = grilla.celda(col_cursor, fila_cursor).caracter;
-        if enfocado && caracter != ' ' {
+        if enfocado && grilla.forma_cursor == FormaCursor::Bloque && caracter != ' ' {
             pintor.text(
                 esquina,
                 Align2::LEFT_TOP,
