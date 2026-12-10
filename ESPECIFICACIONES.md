@@ -1,0 +1,108 @@
+# Emulador de terminal en Rust: especificaciones
+
+Estado: borrador v0.1 (2026-12-10). Nombre del proyecto: **colmena**.
+
+## 1. Decisiones fijadas
+
+| Tema | Decisión |
+|---|---|
+| Tipo | Emulador de terminal con ventana propia (ejecuta un shell existente vía PTY) |
+| Interfaz | egui/eframe (Rust puro, dibuja con GPU) |
+| Plataformas | Windows primero; macOS y Linux después |
+| Meta | Uso personal primero; publicación abierta al terminar |
+| Parser | Crate `vte` con grilla propia |
+| PTY | Crate `portable-pty` (ConPTY en Windows, PTY Unix en el resto) |
+| Shell por defecto (Windows) | PowerShell 7 si está instalado; si no, `cmd` |
+| Licencia | MIT o Apache-2.0 (por confirmar) |
+| Versionado | SemVer, tags `vX.Y.Z`; mientras sea `0.x`, los cambios incompatibles suben MENOR |
+
+## 2. Alcance
+
+**Entra en la v0.1 (fases 0 a 6)**
+- Ventana con grilla de texto monoespaciado.
+- Shell real conectado por PTY: entrada y salida.
+- Colores ANSI de 16, 256 y truecolor; negrita, subrayado e inverso.
+- Movimiento de cursor, borrado, scroll y scrollback.
+- Redimensionado de ventana que avisa al PTY.
+- Teclado completo, selección con ratón, copiar y pegar.
+- Pantalla alterna (`vim`, `less`, `htop`), pegado entre corchetes, reporte de ratón.
+- Unicode con caracteres anchos (CJK, emoji).
+
+**Después de la v0.1 (fases 7 a 9)**
+- Configuración TOML, temas y fuentes.
+- Pestañas y paneles divididos.
+- Instalador, CI y publicación.
+
+**No-objetivos**
+- Shell propio ni lenguaje de scripting.
+- Ligaduras tipográficas en la v0.1.
+- Protocolos de imágenes (sixel, kitty) en la v0.1.
+- Multiplexor tipo tmux.
+
+## 3. Arquitectura
+
+Capas independientes, cada una un módulo:
+
+```
+PTY (hilo lector) --bytes--> Parser (vte) --eventos--> Grilla --> Render (egui)
+                                                          ^
+Entrada (teclado/ratón) --bytes--> PTY (escritura) -------+ (redimensionado)
+```
+
+- **pty**: lanza el shell, lee en un hilo aparte y envía los bytes por canal; escribe la entrada y redimensiona.
+- **terminal**: parser `vte` que traduce secuencias de escape a operaciones sobre la grilla; la grilla guarda celdas (carácter, colores, atributos), cursor, scrollback y modos.
+- **interfaz**: dibuja la grilla con egui, traduce teclas y ratón a bytes, gestiona selección y portapapeles.
+- **configuracion**: lectura del TOML (fase 7).
+
+La grilla es el único estado compartido; se protege con un bloqueo breve o se pasa por mensajes, a decidir en la fase 2.
+
+## 4. Estructura de carpetas
+
+```
+src/
+  main.rs
+  pty/
+  terminal/      (parser y grilla)
+  interfaz/
+  configuracion/
+docs/
+ESPECIFICACIONES.md
+```
+
+## 5. Compatibilidad objetivo
+
+- `TERM=xterm-256color`.
+- Secuencias CSI (cursor, borrado, SGR, scroll), OSC (título de ventana), modos DEC (pantalla alterna, cursor visible, pegado entre corchetes, ratón).
+- Verificación manual con `vim`, `less`, `htop`, `git log`, y la suite `vttest`.
+
+## 6. Rendimiento (metas medibles)
+
+- Latencia tecla a pantalla: menos de 20 ms en uso normal.
+- Volcado de un archivo grande con `cat`: sin congelar la ventana; el render se limita a la tasa de refresco y no a cada lectura.
+- Memoria del scrollback acotada (por defecto 10 000 líneas).
+
+## 7. Pruebas
+
+Solo para lógica crítica: el parser y la grilla (secuencias de escape a estado esperado), con `cargo test`. La interfaz se verifica a mano.
+
+## 8. Fases
+
+| Fase | Resultado verificable |
+|---|---|
+| 0 | Repo, este documento, nombre y licencia |
+| 1 | Ventana egui que dibuja una grilla monoespaciada |
+| 2 | PTY: lanza PowerShell, lee y escribe |
+| 3 | Parser: texto, cursor, borrado y colores SGR |
+| 4 | Grilla con scrollback y redimensionado que avisa al PTY |
+| 5 | Teclado completo, selección con ratón, copiar y pegar |
+| 6 | Compatibilidad: `vim`, `less`, `htop` y `vttest` funcionan |
+| 7 | Configuración TOML, temas y fuentes |
+| 8 | Pestañas y paneles divididos |
+| 9 | Publicación: v0.1.0, licencia, CI e instalador |
+
+## 9. Pendientes
+
+- [x] Nombre del proyecto: colmena.
+- [ ] Licencia final (MIT o Apache-2.0).
+- [ ] Fuente monoespaciada incluida por defecto.
+- [ ] Mecanismo de compartir la grilla entre hilos.

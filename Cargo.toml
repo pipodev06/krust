@@ -1,0 +1,9 @@
+[package]
+name = "colmena"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Emulador de terminal en Rust"
+
+[dependencies]
+eframe = "0.38.0"
