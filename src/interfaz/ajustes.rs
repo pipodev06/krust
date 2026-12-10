@@ -508,10 +508,9 @@ impl Ajustes {
                         .cloned()
                         .unwrap_or_else(|| defecto.to_owned());
                     let cambio = ui
-                        .add(
-                            egui::TextEdit::singleline(&mut texto)
-                                .hint_text("sin asignar")
-                                .desired_width(220.0),
+                        .add_sized(
+                            [220.0, 22.0],
+                            egui::TextEdit::singleline(&mut texto).hint_text("sin asignar"),
                         )
                         .changed();
                     if cambio {

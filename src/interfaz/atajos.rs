@@ -101,7 +101,6 @@ const DEFINICIONES: &[Definicion] = &[
     d("perfil_7", "ctrl+shift+7", Orden::PestanaConPerfil(6)),
     d("perfil_8", "ctrl+shift+8", Orden::PestanaConPerfil(7)),
     d("perfil_9", "ctrl+shift+9", Orden::PestanaConPerfil(8)),
-    d("dividir_abajo_alterno", "", Orden::Dividir(Eje::Vertical)),
 ];
 
 /// Nombre y atajo de fábrica de cada acción, para mostrarlos y editarlos en Ajustes.
