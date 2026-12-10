@@ -216,7 +216,7 @@ fn paleta_de(esquema: &Esquema) -> Paleta {
     }
 }
 
-fn color_de_texto(texto: &str) -> Option<Color32> {
+pub fn color_de_texto(texto: &str) -> Option<Color32> {
     let limpio = texto.trim().trim_start_matches('#');
     (limpio.len() == 6)
         .then(|| u32::from_str_radix(limpio, 16).ok())

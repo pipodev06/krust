@@ -1,5 +1,7 @@
 //! Configuración del usuario: un archivo TOML en la carpeta de configuración del sistema.
 
+mod ssh;
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -17,17 +19,40 @@ pub struct Perfil {
     pub argumentos: Vec<String>,
     /// Carpeta inicial; vacío usa la carpeta personal.
     pub directorio: String,
+    /// Color de la pestaña (`#rrggbb`); vacío no la marca. Útil para distinguir producción.
+    pub color: String,
 }
 
 impl Perfil {
+    /// Los perfiles que lanzan `ssh` ofrecen reconectar cuando la conexión se cae.
+    pub fn es_ssh(&self) -> bool {
+        std::path::Path::new(self.programa.trim())
+            .file_stem()
+            .is_some_and(|n| n.eq_ignore_ascii_case("ssh"))
+    }
+
     fn detectado(nombre: &str, programa: &str, argumentos: &[&str]) -> Self {
         Self {
             nombre: nombre.to_owned(),
             programa: programa.to_owned(),
             argumentos: argumentos.iter().map(|a| (*a).to_owned()).collect(),
             directorio: String::new(),
+            color: String::new(),
         }
     }
+}
+
+/// Un perfil por cada host de `~/.ssh/config`, si `ssh` está instalado y el nombre no choca.
+fn perfiles_ssh(existentes: &[Perfil]) -> Vec<Perfil> {
+    let programa = if cfg!(windows) { "ssh.exe" } else { "ssh" };
+    if crate::pty::buscar_en_path(programa).is_none() {
+        return Vec::new();
+    }
+    ssh::hosts_del_equipo()
+        .into_iter()
+        .map(|host| Perfil::detectado(&format!("SSH · {host}"), "ssh", &[&host]))
+        .filter(|p| !existentes.iter().any(|e| e.nombre == p.nombre))
+        .collect()
 }
 
 /// Perfiles que existen en este equipo, buscados en el PATH y en sitios conocidos.
@@ -122,6 +147,8 @@ pub struct Configuracion {
     /// Programa para abrir rutas con Ctrl+clic, con `{archivo}`, `{linea}` y `{columna}`.
     /// Vacío usa el programa asociado del sistema.
     pub editor: String,
+    /// Agrega al menú de perfiles los hosts de `~/.ssh/config`.
+    pub ssh_desde_config: bool,
     /// Atajos de teclado cambiados por el usuario: `acción = "ctrl+shift+t"`; vacío la desactiva.
     pub atajos: BTreeMap<String, String>,
     /// Hace que PowerShell y cmd avisen de la carpeta actual (se ve en el nombre de la pestaña).
@@ -148,6 +175,7 @@ impl Default for Configuracion {
             perfiles: Vec::new(),
             perfil_predeterminado: String::new(),
             editor: String::new(),
+            ssh_desde_config: true,
             atajos: BTreeMap::new(),
             integracion_shell: true,
             lineas_historial: crate::terminal::grilla::LIMITE_HISTORIAL,
@@ -202,6 +230,10 @@ editor = \"\"
 #   programa = \"pwsh.exe\"
 #   argumentos = [\"-NoLogo\"]
 #   directorio = \"D:/projects\"
+#   color = \"#ef4444\"      # franja de color en la pestaña
+# Un servidor por SSH: programa = \"ssh\", argumentos = [\"usuario@servidor\"].
+# Los hosts de ~/.ssh/config se agregan solos; desactívalo con ssh_desde_config = false.
+ssh_desde_config = true
 perfil_predeterminado = \"\"
 
 # Programa a lanzar en lugar del shell por defecto. Vacío usa el de siempre.
@@ -218,14 +250,19 @@ impl Configuracion {
     /// Perfiles que se ofrecen al abrir pestañas: los configurados o, si no hay, los detectados.
     /// Con un `shell` suelto y sin perfiles, ese shell va primero como «Personalizado».
     pub fn perfiles_disponibles(&self) -> Vec<Perfil> {
-        if !self.perfiles.is_empty() {
-            return self.perfiles.clone();
+        let mut lista = if !self.perfiles.is_empty() {
+            self.perfiles.clone()
+        } else {
+            let mut lista = Vec::new();
+            if !self.shell.trim().is_empty() {
+                lista.push(Perfil::detectado("Personalizado", self.shell.trim(), &[]));
+            }
+            lista.extend(perfiles_detectados());
+            lista
+        };
+        if self.ssh_desde_config {
+            lista.extend(perfiles_ssh(&lista));
         }
-        let mut lista = Vec::new();
-        if !self.shell.trim().is_empty() {
-            lista.push(Perfil::detectado("Personalizado", self.shell.trim(), &[]));
-        }
-        lista.extend(perfiles_detectados());
         lista
     }
 
@@ -257,6 +294,14 @@ impl Configuracion {
             }
         }
         crate::interfaz::validar_atajos(&configuracion.atajos)?;
+        for perfil in &configuracion.perfiles {
+            if !perfil.color.is_empty() && !crate::interfaz::es_color_valido(&perfil.color) {
+                return Err(format!(
+                    "Configuración inválida: el color «{}» del perfil «{}» no es #rrggbb.",
+                    perfil.color, perfil.nombre
+                ));
+            }
+        }
         if !c.ansi.is_empty() && c.ansi.len() != 16 {
             return Err("Configuración inválida: «ansi» debe tener 16 colores.".to_owned());
         }
@@ -393,6 +438,18 @@ mod pruebas {
         // Un nombre desconocido cae en el primero.
         let c = Configuracion::desde_texto(&texto.replace("\"B\"\n[[", "\"Z\"\n[[")).unwrap();
         assert_eq!(c.perfil_por_defecto().nombre, "A");
+    }
+
+    #[test]
+    fn perfil_ssh_y_color_se_reconocen() {
+        let texto = "ssh_desde_config = false\n[[perfiles]]\nnombre = \"Prod\"\nprograma = \"C:/Windows/System32/OpenSSH/ssh.exe\"\nargumentos = [\"ana@srv\"]\ncolor = \"#ef4444\"\n[[perfiles]]\nnombre = \"Local\"\nprograma = \"pwsh.exe\"\n";
+        let c = Configuracion::desde_texto(texto).unwrap();
+        let lista = c.perfiles_disponibles();
+        assert!(lista[0].es_ssh());
+        assert!(!lista[1].es_ssh());
+        assert_eq!(lista.len(), 2, "sin ssh_desde_config no se agregan hosts");
+        let malo = texto.replace("#ef4444", "rojo");
+        assert!(Configuracion::desde_texto(&malo).is_err());
     }
 
     #[test]

@@ -363,6 +363,7 @@ impl AplicacionColmena {
                 carpeta_corta(&panel.grilla.directorio)
             }
             Some(panel) if !panel.grilla.titulo.is_empty() => nombre_corto(&panel.grilla.titulo),
+            Some(panel) if panel.perfil.es_ssh() => panel.perfil.nombre.clone(),
             _ => "Terminal".to_owned(),
         }
     }
@@ -465,6 +466,16 @@ impl AplicacionColmena {
                             3.0,
                             color_punto,
                         );
+                    }
+                    // Franja de color del perfil (por ejemplo rojo en producción).
+                    let color_perfil = self
+                        .paneles
+                        .get(&self.pestanas[i].enfocado)
+                        .and_then(|p| tema::color_de_texto(&p.perfil.color));
+                    if let Some(c) = color_perfil {
+                        let franja =
+                            egui::Rect::from_min_size(rect.min, egui::vec2(3.0, rect.height()));
+                        ui.painter().rect_filled(franja, 1.5, c);
                     }
                     // El título no pasa del botón de cerrar, aunque la pestaña sea fija y estrecha.
                     let zona_titulo = egui::Rect::from_min_max(

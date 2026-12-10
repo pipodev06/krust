@@ -15,7 +15,8 @@ use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_s
 /// Lo que el hilo lector le informa a la interfaz.
 pub enum EventoPty {
     Datos(Vec<u8>),
-    Terminado,
+    /// El proceso terminó; trae su código de salida si se pudo leer.
+    Terminado(Option<u32>),
 }
 
 pub struct SesionPty {
@@ -111,10 +112,10 @@ impl SesionPty {
         let mut proceso = hijo;
         let matador = proceso.clone_killer();
         thread::spawn(move || {
-            let _ = proceso.wait();
+            let codigo = proceso.wait().ok().map(|estado| estado.exit_code());
             // Margen para que el lector entregue la última salida antes del aviso.
             thread::sleep(Duration::from_millis(150));
-            let _ = emisor.send(EventoPty::Terminado);
+            let _ = emisor.send(EventoPty::Terminado(codigo));
             al_recibir();
         });
 
@@ -260,7 +261,7 @@ mod pruebas {
                         respondido = true;
                     }
                 }
-                Ok(EventoPty::Terminado) => terminado = true,
+                Ok(EventoPty::Terminado(_)) => terminado = true,
                 Err(_) => {}
             }
         }

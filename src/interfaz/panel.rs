@@ -30,6 +30,10 @@ pub struct Panel {
     pub aviso_actividad: Actividad,
     ultima_salida: Instant,
     campana_avisada: bool,
+    contexto: egui::Context,
+    integracion: bool,
+    /// La conexión SSH se cayó: Intro vuelve a conectar.
+    esperando_reconexion: bool,
 }
 
 /// Lo que pasó en un panel mientras no se miraba.
@@ -78,6 +82,9 @@ impl Panel {
             aviso_actividad: Actividad::Ninguna,
             ultima_salida: Instant::now(),
             campana_avisada: false,
+            contexto: contexto.clone(),
+            integracion: configuracion.integracion_shell,
+            esperando_reconexion: false,
         }
     }
 
@@ -104,8 +111,20 @@ impl Panel {
                         self.campana_avisada = false;
                     }
                 }
-                EventoPty::Terminado => {
+                EventoPty::Terminado(codigo) => {
                     self.sesion = None;
+                    if self.perfil.es_ssh() && codigo != Some(0) {
+                        let texto = match codigo {
+                            Some(c) => format!("(código {c})"),
+                            None => String::new(),
+                        };
+                        let mensaje = format!(
+                            "\r\n\x1b[33mConexión cerrada {texto}. Intro para reconectar, Ctrl+Mayús+W para cerrar.\x1b[0m\r\n"
+                        );
+                        self.emulador.procesar(&mut self.grilla, mensaje.as_bytes());
+                        self.esperando_reconexion = true;
+                        return false;
+                    }
                     return true;
                 }
             }
@@ -135,6 +154,29 @@ impl Panel {
                 }
             }
             _ => false,
+        }
+    }
+
+    /// Lanza de nuevo el programa del perfil en este mismo panel.
+    fn reconectar(&mut self) {
+        let contexto = self.contexto.clone();
+        let resultado = SesionPty::iniciar(
+            &self.perfil.programa,
+            &self.perfil.argumentos,
+            &self.perfil.directorio,
+            self.integracion,
+            self.grilla.columnas as u16,
+            self.grilla.filas as u16,
+            move || contexto.request_repaint(),
+        );
+        self.esperando_reconexion = false;
+        match resultado {
+            Ok(sesion) => {
+                self.grilla.limpiar_seleccion();
+                self.sesion = Some(sesion);
+                self.aviso = None;
+            }
+            Err(error) => self.aviso = Some(error),
         }
     }
 
@@ -190,6 +232,12 @@ impl Panel {
             self.grilla.limpiar_seleccion();
         }
 
+        if self.esperando_reconexion {
+            if entrada.bytes.contains(&b'\r') {
+                self.reconectar();
+            }
+            return;
+        }
         let mut bytes = entrada.bytes;
         let con_corchetes = self.grilla.pegado_con_corchetes;
         let mut textos = entrada.pegar;
