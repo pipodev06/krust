@@ -8,3 +8,4 @@ description = "Emulador de terminal en Rust"
 [dependencies]
 eframe = "0.38.0"
 portable-pty = "0.9.0"
+vte = "0.15.0"

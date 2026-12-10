@@ -1,9 +1,9 @@
 //! Dibujo de la grilla de la terminal con fuente monoespaciada.
 
-use eframe::egui::{self, Align2, FontId, Pos2, Rect, Sense, Vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 
 use super::tema::Paleta;
-use crate::terminal::grilla::{ColorCelda, Grilla};
+use crate::terminal::grilla::{Color, Estilo, Grilla, atributo};
 
 /// Margen interior alrededor del texto (escala de 4 px).
 const MARGEN: f32 = 16.0;
@@ -16,12 +16,52 @@ pub struct Dimensiones {
     pub filas: usize,
 }
 
-fn color_de(celda: ColorCelda, paleta: &Paleta) -> egui::Color32 {
-    match celda {
-        ColorCelda::Texto => paleta.texto,
-        ColorCelda::Tenue => paleta.texto_tenue,
-        ColorCelda::Ansi(indice) => paleta.ansi(indice),
+/// Colores del cubo de 6 × 6 × 6 de la paleta de 256 colores.
+const NIVELES_CUBO: [u8; 6] = [0, 95, 135, 175, 215, 255];
+
+fn indexado(indice: u8, paleta: &Paleta) -> Color32 {
+    match indice {
+        0..=7 => paleta.ansi(indice),
+        8..=15 => paleta.ansi(indice - 8).lerp_to_gamma(paleta.texto, 0.3),
+        16..=231 => {
+            let n = (indice - 16) as usize;
+            Color32::from_rgb(
+                NIVELES_CUBO[n / 36],
+                NIVELES_CUBO[(n / 6) % 6],
+                NIVELES_CUBO[n % 6],
+            )
+        }
+        232..=255 => {
+            let nivel = 8 + 10 * (indice - 232);
+            Color32::from_rgb(nivel, nivel, nivel)
+        }
     }
+}
+
+fn resolver(color: Color, predeterminado: Color32, paleta: &Paleta) -> Color32 {
+    match color {
+        Color::Predeterminado => predeterminado,
+        Color::Indexado(n) => indexado(n, paleta),
+        Color::Rgb(r, g, b) => Color32::from_rgb(r, g, b),
+    }
+}
+
+/// Colores finales de un estilo: (texto, fondo). El fondo es `None` si es el del tema.
+fn colores_de(estilo: Estilo, paleta: &Paleta) -> (Color32, Option<Color32>) {
+    let texto = resolver(estilo.primer_plano, paleta.texto, paleta);
+    let fondo = match estilo.fondo {
+        Color::Predeterminado => None,
+        otro => Some(resolver(otro, paleta.fondo, paleta)),
+    };
+    let (mut texto, fondo) = if estilo.tiene(atributo::INVERSO) {
+        (fondo.unwrap_or(paleta.fondo), Some(texto))
+    } else {
+        (texto, fondo)
+    };
+    if estilo.tiene(atributo::TENUE) {
+        texto = texto.lerp_to_gamma(fondo.unwrap_or(paleta.fondo), 0.5);
+    }
+    (texto, fondo)
 }
 
 /// Dibuja la grilla ocupando todo el espacio disponible y devuelve cuántas
@@ -56,32 +96,60 @@ pub fn dibujar(
 
     for fila in 0..filas {
         let y = origen.y + fila as f32 * alto_celda;
-        // Se agrupan celdas contiguas del mismo color para dibujar menos textos.
+        // Se agrupan celdas contiguas con el mismo estilo para dibujar menos textos.
         let mut columna = 0;
         while columna < columnas {
-            let color = grilla.celda(columna, fila).color;
+            let estilo = grilla.celda(columna, fila).estilo;
             let inicio = columna;
             let mut tramo = String::new();
-            while columna < columnas && grilla.celda(columna, fila).color == color {
+            while columna < columnas && grilla.celda(columna, fila).estilo == estilo {
                 tramo.push(grilla.celda(columna, fila).caracter);
                 columna += 1;
             }
-            if tramo.trim().is_empty() {
-                continue;
-            }
+
             let x = origen.x + inicio as f32 * ancho_celda;
-            pintor.text(
-                Pos2::new(x, y),
-                Align2::LEFT_TOP,
-                tramo,
-                fuente.clone(),
-                color_de(color, paleta),
-            );
+            let ancho = (columna - inicio) as f32 * ancho_celda;
+            let (color_texto, color_fondo) = colores_de(estilo, paleta);
+
+            if let Some(fondo) = color_fondo {
+                let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(ancho, alto_celda));
+                pintor.rect_filled(rect, 0.0, fondo);
+            }
+            if !tramo.trim().is_empty() {
+                let posicion = Pos2::new(x, y);
+                pintor.text(
+                    posicion,
+                    Align2::LEFT_TOP,
+                    &tramo,
+                    fuente.clone(),
+                    color_texto,
+                );
+                if estilo.tiene(atributo::NEGRITA) {
+                    // La fuente no tiene variante en negrita: se simula repitiendo el trazo.
+                    let desplazada = posicion + Vec2::new(0.6, 0.0);
+                    pintor.text(
+                        desplazada,
+                        Align2::LEFT_TOP,
+                        &tramo,
+                        fuente.clone(),
+                        color_texto,
+                    );
+                }
+            }
+            let trazo = Stroke::new(1.0, color_texto);
+            if estilo.tiene(atributo::SUBRAYADO) {
+                let linea = y + alto_celda - 2.0;
+                pintor.line_segment([Pos2::new(x, linea), Pos2::new(x + ancho, linea)], trazo);
+            }
+            if estilo.tiene(atributo::TACHADO) {
+                let linea = y + alto_celda / 2.0;
+                pintor.line_segment([Pos2::new(x, linea), Pos2::new(x + ancho, linea)], trazo);
+            }
         }
     }
 
     let (col_cursor, fila_cursor) = grilla.cursor;
-    if col_cursor < columnas && fila_cursor < filas {
+    if grilla.cursor_visible && col_cursor < columnas && fila_cursor < filas {
         let esquina = Pos2::new(
             origen.x + col_cursor as f32 * ancho_celda,
             origen.y + fila_cursor as f32 * alto_celda,
@@ -91,6 +159,16 @@ pub fn dibujar(
             0.0,
             paleta.primario,
         );
+        let caracter = grilla.celda(col_cursor, fila_cursor).caracter;
+        if caracter != ' ' {
+            pintor.text(
+                esquina,
+                Align2::LEFT_TOP,
+                caracter,
+                fuente,
+                paleta.primario_contraste,
+            );
+        }
     }
 
     dimensiones

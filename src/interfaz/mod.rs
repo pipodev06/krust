@@ -8,7 +8,7 @@ use eframe::egui;
 
 use crate::pty::{EventoPty, SesionPty};
 use crate::terminal::grilla::Grilla;
-use crate::terminal::provisional::InterpreteProvisional;
+use crate::terminal::parser::Emulador;
 
 const TAMANO_FUENTE: f32 = 14.0;
 const COLUMNAS_INICIALES: usize = 120;
@@ -17,7 +17,7 @@ const FILAS_INICIALES: usize = 32;
 /// Aplicación principal: conecta el shell con la grilla y la ventana.
 pub struct AplicacionColmena {
     grilla: Grilla,
-    interprete: InterpreteProvisional,
+    emulador: Emulador,
     sesion: Option<SesionPty>,
     /// Mensaje que se muestra en la barra de estado (error o fin del shell).
     aviso: Option<String>,
@@ -40,7 +40,7 @@ impl AplicacionColmena {
 
         Self {
             grilla: Grilla::nueva(COLUMNAS_INICIALES, FILAS_INICIALES),
-            interprete: InterpreteProvisional::nuevo(),
+            emulador: Emulador::nuevo(),
             sesion,
             aviso,
         }
@@ -54,8 +54,8 @@ impl AplicacionColmena {
         while let Ok(evento) = sesion.receptor.try_recv() {
             match evento {
                 EventoPty::Datos(bytes) => {
-                    self.interprete.procesar(&mut self.grilla, &bytes);
-                    let respuestas = self.interprete.tomar_respuestas();
+                    self.emulador.procesar(&mut self.grilla, &bytes);
+                    let respuestas = self.emulador.tomar_respuestas();
                     if !respuestas.is_empty() {
                         sesion.escribir(&respuestas);
                     }

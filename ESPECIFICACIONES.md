@@ -109,7 +109,8 @@ Maqueta HTML aprobada el 2026-12-10 (ventana principal oscura y clara, paneles d
 - [x] Fase 0: repositorio, licencia MIT y esqueleto.
 - [x] Fase 1: ventana egui con tema claro y oscuro y grilla de ejemplo monoespaciada.
 - [x] Fase 2: PTY. El shell corre en un hilo lector y entrega bytes por un canal; la grilla la modifica solo el hilo de la interfaz (sin bloqueos compartidos). El intérprete `provisional.rs` se reemplaza en la fase 3.
-- [ ] Fase 3: parser `vte` (texto, cursor, borrado y colores SGR).
+- [x] Fase 3: parser `vte` en `src/terminal/parser.rs` (texto, cursor, borrado, inserción, SGR de 16, 256 y truecolor, atributos). Reemplaza al intérprete provisional.
+- [ ] Fase 4: scrollback y redimensionado completo de la grilla.
 
 Requisito descubierto: ConPTY consulta la posición del cursor (`ESC[6n`) y no continúa hasta recibir `ESC[fila;colR`. El parser de la fase 3 debe seguir respondiendo esa consulta. Además, en Windows la lectura del PTY no termina al salir el shell: el fin se detecta esperando al proceso hijo.
 
