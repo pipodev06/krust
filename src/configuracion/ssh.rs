@@ -29,13 +29,106 @@ pub fn hosts_de_texto(texto: &str) -> Vec<String> {
     hosts
 }
 
-/// Hosts del archivo `~/.ssh/config` de este equipo; vacío si no existe.
-pub fn hosts_del_equipo() -> Vec<String> {
+/// Profundidad máxima de `Include` anidados, para no caer en ciclos.
+const PROFUNDIDAD_MAXIMA: u8 = 5;
+
+/// ¿Coincide el nombre con un patrón que admite `*` y `?`?
+fn coincide(patron: &[char], nombre: &[char]) -> bool {
+    match (patron.first(), nombre.first()) {
+        (None, None) => true,
+        (Some('*'), _) => {
+            coincide(&patron[1..], nombre) || (!nombre.is_empty() && coincide(patron, &nombre[1..]))
+        }
+        (Some('?'), Some(_)) => coincide(&patron[1..], &nombre[1..]),
+        (Some(p), Some(n)) if p == n => coincide(&patron[1..], &nombre[1..]),
+        _ => false,
+    }
+}
+
+/// Archivos a los que apunta un patrón de `Include`: relativo a `base` (la carpeta `.ssh`),
+/// absoluto o con `~`. Solo admite comodines en el nombre del archivo, no en las carpetas.
+fn archivos_de_include(patron: &str, base: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let patron = patron.trim_matches('"');
+    let ruta = if let Some(resto) = patron.strip_prefix("~/") {
+        match std::env::home_dir() {
+            Some(inicio) => inicio.join(resto),
+            None => return Vec::new(),
+        }
+    } else if std::path::Path::new(patron).is_absolute() {
+        std::path::PathBuf::from(patron)
+    } else {
+        base.join(patron)
+    };
+    let Some(nombre) = ruta.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+        return Vec::new();
+    };
+    if !nombre.contains(['*', '?']) {
+        return vec![ruta];
+    }
+    let (Some(carpeta), patron_nombre) = (ruta.parent(), nombre.chars().collect::<Vec<_>>()) else {
+        return Vec::new();
+    };
+    let mut encontrados: Vec<_> = std::fs::read_dir(carpeta)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| {
+            let n: Vec<char> = e.file_name().to_string_lossy().chars().collect();
+            coincide(&patron_nombre, &n)
+        })
+        .map(|e| e.path())
+        .collect();
+    encontrados.sort();
+    encontrados
+}
+
+/// Texto de un archivo de configuración con las líneas `Include` reemplazadas por el contenido
+/// de los archivos que nombran, como lo lee `ssh`.
+pub fn texto_con_includes(
+    ruta: &std::path::Path,
+    base: &std::path::Path,
+    profundidad: u8,
+) -> String {
+    let Ok(texto) = std::fs::read_to_string(ruta) else {
+        return String::new();
+    };
+    let mut resultado = String::new();
+    for linea in texto.lines() {
+        let limpia = linea.split('#').next().unwrap_or("").trim();
+        let mut partes = limpia.splitn(2, |c: char| c.is_whitespace() || c == '=');
+        let es_include = partes
+            .next()
+            .is_some_and(|c| c.eq_ignore_ascii_case("include"));
+        if es_include && profundidad < PROFUNDIDAD_MAXIMA {
+            let valores = partes
+                .next()
+                .unwrap_or("")
+                .trim_start_matches(['=', ' ', '\t']);
+            for patron in valores.split_whitespace() {
+                for archivo in archivos_de_include(patron, base) {
+                    resultado.push_str(&texto_con_includes(&archivo, base, profundidad + 1));
+                    resultado.push('\n');
+                }
+            }
+        } else if !es_include {
+            resultado.push_str(linea);
+            resultado.push('\n');
+        }
+    }
+    resultado
+}
+
+/// Contenido de `~/.ssh/config` con sus `Include` resueltos; vacío si no existe.
+pub fn config_del_equipo() -> String {
     std::env::home_dir()
-        .map(|inicio| inicio.join(".ssh").join("config"))
-        .and_then(|ruta| std::fs::read_to_string(ruta).ok())
-        .map(|texto| hosts_de_texto(&texto))
+        .map(|inicio| inicio.join(".ssh"))
+        .map(|base| texto_con_includes(&base.join("config"), &base, 0))
         .unwrap_or_default()
+}
+
+/// Hosts del archivo `~/.ssh/config` de este equipo, incluidos los de sus `Include`.
+pub fn hosts_del_equipo() -> Vec<String> {
+    hosts_de_texto(&config_del_equipo())
 }
 
 /// Máquina y puerto a los que se conectaría `ssh` con estos argumentos, resolviendo el alias con
@@ -92,11 +185,7 @@ pub fn destino_de_argumentos(argumentos: &[String], config: &str) -> Option<(Str
 
 /// Destino de un perfil SSH usando el `~/.ssh/config` del equipo.
 pub fn destino_de_perfil(argumentos: &[String]) -> Option<(String, u16)> {
-    let config = std::env::home_dir()
-        .map(|inicio| inicio.join(".ssh").join("config"))
-        .and_then(|ruta| std::fs::read_to_string(ruta).ok())
-        .unwrap_or_default();
-    destino_de_argumentos(argumentos, &config)
+    destino_de_argumentos(argumentos, &config_del_equipo())
 }
 
 #[cfg(test)]
@@ -137,6 +226,28 @@ Match host x
             Some(("otro.com".into(), 2200))
         );
         assert_eq!(destino_de_argumentos(&a(&["-v"]), config), None);
+    }
+
+    #[test]
+    fn sigue_los_include_con_comodines_y_evita_ciclos() {
+        let base = std::env::temp_dir().join("krust_prueba_include");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("config.d")).unwrap();
+        std::fs::write(
+            base.join("config"),
+            "Include config.d/*.conf\nInclude config\nHost propio\n",
+        )
+        .unwrap();
+        std::fs::write(
+            base.join("config.d").join("a.conf"),
+            "Host uno\n  HostName 1.2.3.4\n",
+        )
+        .unwrap();
+        std::fs::write(base.join("config.d").join("b.conf"), "Host dos\n").unwrap();
+        std::fs::write(base.join("config.d").join("c.txt"), "Host ignorado\n").unwrap();
+        let texto = texto_con_includes(&base.join("config"), &base, 0);
+        assert_eq!(hosts_de_texto(&texto), ["uno", "dos", "propio"]);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
