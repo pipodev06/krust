@@ -2,13 +2,16 @@
 //! rutas de archivo que han aparecido en la salida del panel con foco.
 
 use std::collections::HashMap;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
 
 use super::enlaces::{self, Destino, Objetivo};
 use super::tema::Paleta;
+use crate::configuracion::{Perfil, ssh};
 use crate::terminal::grilla::Grilla;
 
 /// Cuántas líneas hacia atrás se examinan en busca de rutas.
@@ -22,7 +25,20 @@ const REFRESCO: Duration = Duration::from_millis(1500);
 enum Vista {
     Sesiones,
     Archivos,
+    Perfiles,
 }
+
+/// Si un servidor SSH responde.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Alcance {
+    Probando,
+    Responde,
+    NoResponde,
+}
+
+/// Cada cuánto se vuelve a probar si los servidores responden.
+const REPRUEBA: Duration = Duration::from_secs(30);
+const ESPERA_CONEXION: Duration = Duration::from_secs(2);
 
 /// Qué está pasando en una sesión, resumido para la lista.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -52,6 +68,7 @@ pub struct FilaSesion {
 pub enum Salida {
     Ir { pestana: usize, panel: usize },
     Abrir(Destino),
+    NuevaPestana(Perfil),
 }
 
 /// Un archivo mencionado en la salida.
@@ -70,6 +87,8 @@ pub struct Lateral {
     calculado: Option<(usize, Instant)>,
     /// Resultado de resolver cada texto de ruta, para no consultar el disco una y otra vez.
     cache: HashMap<String, Option<Destino>>,
+    alcance: Arc<Mutex<HashMap<String, Alcance>>>,
+    sondeado: HashMap<String, Instant>,
 }
 
 impl Lateral {
@@ -80,6 +99,8 @@ impl Lateral {
             archivos: Vec::new(),
             calculado: None,
             cache: HashMap::new(),
+            alcance: Arc::new(Mutex::new(HashMap::new())),
+            sondeado: HashMap::new(),
         }
     }
 
@@ -168,6 +189,7 @@ impl Lateral {
         ui: &mut egui::Ui,
         paleta: &Paleta,
         filas: &[FilaSesion],
+        perfiles: &[Perfil],
     ) -> Option<Salida> {
         let mut salida = None;
         ui.add_space(6.0);
@@ -180,6 +202,10 @@ impl Lateral {
                 (
                     Vista::Archivos,
                     format!("{}  Archivos", egui_phosphor::regular::FILE_CODE),
+                ),
+                (
+                    Vista::Perfiles,
+                    format!("{}  Perfiles", egui_phosphor::regular::GLOBE),
                 ),
             ] {
                 if ui.selectable_label(self.vista == vista, texto).clicked() {
@@ -202,7 +228,104 @@ impl Lateral {
                         salida = Some(s);
                     }
                 }
+                Vista::Perfiles => {
+                    if let Some(s) = self.perfiles(ui, paleta, perfiles) {
+                        salida = Some(s);
+                    }
+                }
             });
+        salida
+    }
+
+    /// Prueba en segundo plano si el servidor del perfil acepta conexiones en su puerto.
+    fn sondear(&mut self, ctx: &egui::Context, perfil: &Perfil) {
+        if let Some(cuando) = self.sondeado.get(&perfil.nombre)
+            && cuando.elapsed() < REPRUEBA
+        {
+            return;
+        }
+        let Some((maquina, puerto)) = ssh::destino_de_perfil(&perfil.argumentos) else {
+            return;
+        };
+        self.sondeado.insert(perfil.nombre.clone(), Instant::now());
+        let nombre = perfil.nombre.clone();
+        let estados = Arc::clone(&self.alcance);
+        let ctx = ctx.clone();
+        if let Ok(mut e) = estados.lock() {
+            e.entry(nombre.clone()).or_insert(Alcance::Probando);
+        }
+        std::thread::spawn(move || {
+            let responde = (maquina.as_str(), puerto)
+                .to_socket_addrs()
+                .ok()
+                .and_then(|mut dirs| dirs.next())
+                .is_some_and(|dir| TcpStream::connect_timeout(&dir, ESPERA_CONEXION).is_ok());
+            if let Ok(mut e) = estados.lock() {
+                let nuevo = if responde {
+                    Alcance::Responde
+                } else {
+                    Alcance::NoResponde
+                };
+                e.insert(nombre, nuevo);
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    fn perfiles(
+        &mut self,
+        ui: &mut egui::Ui,
+        paleta: &Paleta,
+        perfiles: &[Perfil],
+    ) -> Option<Salida> {
+        let mut salida = None;
+        let ctx = ui.ctx().clone();
+        ui.weak("Clic para abrir una pestaña nueva con ese perfil.");
+        for ssh_grupo in [false, true] {
+            let grupo: Vec<&Perfil> = perfiles
+                .iter()
+                .filter(|p| p.es_ssh() == ssh_grupo)
+                .collect();
+            if grupo.is_empty() {
+                continue;
+            }
+            ui.add_space(8.0);
+            ui.weak(if ssh_grupo {
+                "Servidores SSH"
+            } else {
+                "Terminales"
+            });
+            for perfil in grupo {
+                if ssh_grupo {
+                    self.sondear(&ctx, perfil);
+                }
+                ui.horizontal(|ui| {
+                    if ssh_grupo {
+                        let estado = self
+                            .alcance
+                            .lock()
+                            .ok()
+                            .and_then(|e| e.get(&perfil.nombre).copied());
+                        let (color, ayuda) = match estado {
+                            Some(Alcance::Responde) => (paleta.exito, "Responde"),
+                            Some(Alcance::NoResponde) => (paleta.peligro, "No responde"),
+                            _ => (paleta.texto_tenue, "Comprobando…"),
+                        };
+                        let (rect, resp) =
+                            ui.allocate_exact_size(egui::vec2(10.0, 18.0), egui::Sense::hover());
+                        ui.painter().circle_filled(rect.center(), 4.0, color);
+                        resp.on_hover_text(ayuda);
+                    }
+                    let texto = format!("{}  {}", super::icono_de(perfil), perfil.nombre);
+                    if ui.selectable_label(false, texto).clicked() {
+                        salida = Some(Salida::NuevaPestana(perfil.clone()));
+                    }
+                });
+            }
+        }
+        if perfiles.iter().any(Perfil::es_ssh) {
+            ctx.request_repaint_after(REPRUEBA);
+        }
         salida
     }
 

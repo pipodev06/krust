@@ -128,6 +128,7 @@ Maqueta HTML aprobada el 2026-12-10 (ventana principal oscura y clara, paneles d
 - [x] Reajuste de líneas al cambiar el ancho (reflujo): las filas partidas por ancho se marcan y se recomponen; opción `reflujo_lineas`.
 - [x] Optimización: el redibujo se limita a ~30 cuadros/s durante ráfagas de salida (CPU bajo carga de 34 % a 12 % de un núcleo; reposo 0 %).
 - [x] Panel lateral (Ctrl+Mayús+B): sesiones de todas las pestañas con estado (trabajando, listo, aviso), detección de Claude Code y de preguntas de permiso, y archivos mencionados en la salida del panel con foco.
+- [x] Vista «Perfiles» del panel lateral: abre pestañas con un clic y muestra si cada servidor SSH responde (conexión TCP cada 30 s).
 
 Requisito descubierto: ConPTY consulta la posición del cursor (`ESC[6n`) y no continúa hasta recibir `ESC[fila;colR`. El parser de la fase 3 debe seguir respondiendo esa consulta. Además, en Windows la lectura del PTY no termina al salir el shell: el fin se detecta esperando al proceso hijo.
 

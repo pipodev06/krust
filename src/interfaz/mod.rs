@@ -555,13 +555,14 @@ impl AplicacionColmena {
         if let Some(panel) = self.paneles.get(&enfocado) {
             self.lateral.refrescar(enfocado, &panel.grilla);
         }
+        let perfiles = self.configuracion.perfiles_disponibles();
         let mut salida = None;
         egui::Panel::left("panel_lateral")
             .default_size(260.0)
             .size_range(230.0..=520.0)
             .resizable(true)
             .show(ui, |ui| {
-                salida = self.lateral.mostrar(ui, paleta, &filas);
+                salida = self.lateral.mostrar(ui, paleta, &filas, &perfiles);
             });
         // Los estados cambian con el tiempo (silencio, permisos): se vuelve a mirar cada segundo.
         ctx.request_repaint_after(std::time::Duration::from_secs(1));
@@ -570,6 +571,7 @@ impl AplicacionColmena {
                 self.activa = pestana;
                 self.pestanas[pestana].enfocado = panel;
             }
+            Some(lateral::Salida::NuevaPestana(perfil)) => self.nueva_pestana_con(&ctx, perfil),
             Some(lateral::Salida::Abrir(destino)) => {
                 if let Err(error) = enlaces::abrir(&destino, &self.configuracion.editor) {
                     self.aviso = Some(error);

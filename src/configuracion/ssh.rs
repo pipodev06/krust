@@ -38,6 +38,67 @@ pub fn hosts_del_equipo() -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Máquina y puerto a los que se conectaría `ssh` con estos argumentos, resolviendo el alias con
+/// `HostName` y `Port` del archivo de configuración. `None` si no se encuentra un destino.
+pub fn destino_de_argumentos(argumentos: &[String], config: &str) -> Option<(String, u16)> {
+    let mut puerto: Option<u16> = None;
+    let mut destino: Option<&str> = None;
+    let mut i = 0;
+    while i < argumentos.len() {
+        let a = argumentos[i].as_str();
+        if a == "-p" {
+            puerto = argumentos.get(i + 1).and_then(|p| p.parse().ok());
+            i += 2;
+        } else if let Some(p) = a.strip_prefix("-p") {
+            puerto = p.parse().ok();
+            i += 1;
+        } else if matches!(
+            a,
+            "-i" | "-o" | "-l" | "-J" | "-F" | "-L" | "-R" | "-D" | "-b"
+        ) {
+            i += 2;
+        } else if a.starts_with('-') {
+            i += 1;
+        } else {
+            destino = Some(a);
+            i += 1;
+        }
+    }
+    let destino = destino?;
+    let alias = destino.rsplit('@').next().unwrap_or(destino);
+    let (mut maquina, mut puerto_config) = (alias.to_owned(), None);
+    let mut en_bloque = false;
+    for linea in config.lines() {
+        let linea = linea.split('#').next().unwrap_or("").trim();
+        let mut partes = linea.splitn(2, |c: char| c.is_whitespace() || c == '=');
+        let clave = partes.next().unwrap_or("").to_ascii_lowercase();
+        let valor = partes
+            .next()
+            .unwrap_or("")
+            .trim_start_matches(['=', ' ', '\t'])
+            .trim();
+        match clave.as_str() {
+            "host" => en_bloque = valor.split_whitespace().any(|h| h == alias),
+            "hostname" if en_bloque => maquina = valor.to_owned(),
+            "port" if en_bloque && puerto_config.is_none() => puerto_config = valor.parse().ok(),
+            _ => {}
+        }
+    }
+    if maquina.is_empty() {
+        return None;
+    }
+    Some((maquina, puerto.or(puerto_config).unwrap_or(22)))
+}
+
+/// Destino de un perfil SSH usando el `~/.ssh/config` del equipo.
+pub fn destino_de_perfil(argumentos: &[String]) -> Option<(String, u16)> {
+    let config = std::env::home_dir()
+        .map(|inicio| inicio.join(".ssh").join("config"))
+        .and_then(|ruta| std::fs::read_to_string(ruta).ok())
+        .unwrap_or_default();
+    destino_de_argumentos(argumentos, &config)
+}
+
 #[cfg(test)]
 mod pruebas {
     use super::*;
@@ -56,6 +117,26 @@ Host *.interno !malo
 Match host x
 ";
         assert_eq!(hosts_de_texto(texto), ["web", "produccion", "db"]);
+    }
+
+    #[test]
+    fn resuelve_maquina_y_puerto_del_alias_o_de_los_argumentos() {
+        let config =
+            "Host web\n    HostName 10.0.0.5\n    Port 2222\nHost db\n    HostName db.interno\n";
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            destino_de_argumentos(&a(&["web"]), config),
+            Some(("10.0.0.5".into(), 2222))
+        );
+        assert_eq!(
+            destino_de_argumentos(&a(&["yo@db"]), config),
+            Some(("db.interno".into(), 22))
+        );
+        assert_eq!(
+            destino_de_argumentos(&a(&["-p", "2200", "yo@otro.com"]), config),
+            Some(("otro.com".into(), 2200))
+        );
+        assert_eq!(destino_de_argumentos(&a(&["-v"]), config), None);
     }
 
     #[test]

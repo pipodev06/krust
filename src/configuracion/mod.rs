@@ -1,6 +1,6 @@
 //! Configuración del usuario: un archivo TOML en la carpeta de configuración del sistema.
 
-mod ssh;
+pub mod ssh;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
