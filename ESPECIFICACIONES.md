@@ -132,6 +132,7 @@ Maqueta HTML aprobada el 2026-12-10 (ventana principal oscura y clara, paneles d
 - [x] Copiar, enlaces y archivos del panel lateral unen las filas partidas por el ancho; la confirmación al cerrar detecta programas en marcha dentro del shell (claude, node, etc.) y los nombra.
 - [x] Colores propios en Ajustes (fondo, texto, acento y 16 ANSI) y clic derecho que copia la selección o pega.
 - [x] Los perfiles SSH automáticos siguen las líneas `Include` de `~/.ssh/config` (comodines `*` y `?` en el nombre del archivo, hasta 5 niveles).
+- [x] Paleta de comandos (Ctrl+Mayús+P) con filtro sin tildes y renombrar pestañas (doble clic o Ctrl+Mayús+R; vacío vuelve al título automático).
 
 Requisito descubierto: ConPTY consulta la posición del cursor (`ESC[6n`) y no continúa hasta recibir `ESC[fila;colR`. El parser de la fase 3 debe seguir respondiendo esa consulta. Además, en Windows la lectura del PTY no termina al salir el shell: el fin se detecta esperando al proceso hijo.
 

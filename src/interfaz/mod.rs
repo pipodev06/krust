@@ -3,6 +3,7 @@
 mod ajustes;
 mod atajos;
 mod busqueda;
+mod comandos;
 mod disposicion;
 mod enlaces;
 mod entrada;
@@ -30,6 +31,8 @@ struct Pestana {
     enfocado: usize,
     /// Es la pestaña de ajustes: no tiene shell, su única hoja es `SIN_PANEL`.
     ajustes: bool,
+    /// Nombre puesto por el usuario; sin él, el título sale de la carpeta o del programa.
+    nombre: Option<String>,
 }
 
 /// Identificador de hoja que no corresponde a ningún panel (la pestaña de ajustes).
@@ -54,6 +57,10 @@ pub struct AplicacionKrust {
     lateral: lateral::Lateral,
     /// Cierre pendiente de que el usuario lo confirme.
     confirmacion: Option<Confirmacion>,
+    /// Paleta de comandos abierta.
+    paleta_comandos: Option<comandos::Paleta>,
+    /// Pestaña que se está renombrando y el texto escrito hasta ahora.
+    renombrando: Option<(usize, String)>,
     /// Programas que cuelgan de los shells al pedir cerrar, para mostrarlos en el aviso.
     programas_en_uso: Vec<String>,
     /// Ya se confirmó (o no hacía falta): el siguiente cierre de ventana no se intercepta.
@@ -147,6 +154,8 @@ impl AplicacionKrust {
             atajos,
             lateral: lateral::Lateral::nuevo(lateral_visible),
             confirmacion: None,
+            paleta_comandos: None,
+            renombrando: None,
             programas_en_uso: Vec::new(),
             cierre_confirmado: false,
         };
@@ -173,6 +182,7 @@ impl AplicacionKrust {
             nodo: Nodo::Hoja(id),
             enfocado: id,
             ajustes: false,
+            nombre: None,
         });
         self.activa = self.pestanas.len() - 1;
     }
@@ -188,6 +198,7 @@ impl AplicacionKrust {
             nodo: Nodo::Hoja(SIN_PANEL),
             enfocado: SIN_PANEL,
             ajustes: true,
+            nombre: None,
         });
         self.activa = self.pestanas.len() - 1;
     }
@@ -384,6 +395,8 @@ impl AplicacionKrust {
             }
             Orden::Ajustes => self.abrir_ajustes(),
             Orden::Lateral => self.lateral.visible = !self.lateral.visible,
+            Orden::Paleta => self.paleta_comandos = Some(comandos::Paleta::nueva()),
+            Orden::Renombrar => self.pedir_renombrar(self.activa),
             Orden::Zoom(paso) => {
                 let actual = self.configuracion.tamano_fuente;
                 self.configuracion.tamano_fuente = if paso == 0 {
@@ -409,6 +422,110 @@ impl AplicacionKrust {
                 let (rects, _) = pestana.nodo.repartir(area);
                 if let Some(vecino) = disposicion::vecino(&rects, pestana.enfocado, direccion) {
                     self.pestanas[self.activa].enfocado = vecino;
+                }
+            }
+        }
+    }
+
+    /// Abre el diálogo para renombrar la pestaña `indice`.
+    fn pedir_renombrar(&mut self, indice: usize) {
+        let Some(pestana) = self.pestanas.get(indice) else {
+            return;
+        };
+        if pestana.ajustes {
+            return;
+        }
+        self.renombrando = Some((indice, self.titulo_de(pestana)));
+    }
+
+    fn mostrar_renombrar(&mut self, ctx: &egui::Context) {
+        let Some((indice, texto)) = &mut self.renombrando else {
+            return;
+        };
+        let indice = *indice;
+        let mut decision = None;
+        egui::Window::new("Renombrar pestaña")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                let campo = ui.add(egui::TextEdit::singleline(texto).desired_width(280.0));
+                campo.request_focus();
+                ui.weak("Déjalo vacío para volver al título automático.");
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Guardar").clicked() {
+                        decision = Some(true);
+                    }
+                    if ui.button("Cancelar").clicked() {
+                        decision = Some(false);
+                    }
+                });
+            });
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
+            decision = Some(true);
+        } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            decision = Some(false);
+        }
+        let Some(guardar) = decision else {
+            return;
+        };
+        let escrito = texto.trim().chars().take(60).collect::<String>();
+        self.renombrando = None;
+        if guardar && let Some(pestana) = self.pestanas.get_mut(indice) {
+            pestana.nombre = (!escrito.is_empty()).then_some(escrito);
+        }
+    }
+
+    /// Entradas de la paleta de comandos: las órdenes con su atajo, un perfil por entrada y el
+    /// archivo de configuración.
+    fn entradas_de_paleta(&self) -> Vec<comandos::Entrada> {
+        let mut entradas: Vec<comandos::Entrada> = atajos::comandos(&self.configuracion.atajos)
+            .into_iter()
+            .map(|(orden, etiqueta, atajo)| comandos::Entrada {
+                etiqueta: etiqueta.to_owned(),
+                atajo,
+                accion: comandos::Accion::Orden(orden),
+            })
+            .collect();
+        for (n, perfil) in self.configuracion.perfiles_disponibles().iter().enumerate() {
+            entradas.push(comandos::Entrada {
+                etiqueta: format!("Nueva pestaña con {}", perfil.nombre),
+                atajo: String::new(),
+                accion: comandos::Accion::NuevaPestanaCon(n),
+            });
+        }
+        entradas.push(comandos::Entrada {
+            etiqueta: "Abrir el archivo de configuración (config.toml)".to_owned(),
+            atajo: String::new(),
+            accion: comandos::Accion::AbrirConfiguracion,
+        });
+        entradas
+    }
+
+    fn mostrar_paleta(&mut self, ctx: &egui::Context) {
+        if self.paleta_comandos.is_none() {
+            return;
+        }
+        let entradas = self.entradas_de_paleta();
+        let Some(paleta) = &mut self.paleta_comandos else {
+            return;
+        };
+        match paleta.mostrar(ctx, &entradas) {
+            comandos::Resultado::Abierta => {}
+            comandos::Resultado::Cerrar => self.paleta_comandos = None,
+            comandos::Resultado::Ejecutar(accion) => {
+                self.paleta_comandos = None;
+                match accion {
+                    comandos::Accion::Orden(orden) => self.aplicar(ctx, orden),
+                    comandos::Accion::NuevaPestanaCon(n) => {
+                        self.aplicar(ctx, Orden::PestanaConPerfil(n));
+                    }
+                    comandos::Accion::AbrirConfiguracion => {
+                        if let Err(error) = Configuracion::abrir_en_editor() {
+                            self.aviso = Some(error);
+                        }
+                    }
                 }
             }
         }
@@ -535,6 +652,9 @@ impl AplicacionKrust {
         if pestana.ajustes {
             return "Ajustes".to_owned();
         }
+        if let Some(nombre) = &pestana.nombre {
+            return nombre.clone();
+        }
         self.paneles
             .get(&pestana.enfocado)
             .map_or_else(|| "Terminal".to_owned(), titulo_panel)
@@ -630,6 +750,7 @@ impl AplicacionKrust {
             Lateral,
             Menu(egui::Rect),
             Ventana(Control),
+            Renombrar(usize),
         }
         let mut accion = None;
         let titulos: Vec<String> = self.pestanas.iter().map(|p| self.titulo_de(p)).collect();
@@ -742,6 +863,8 @@ impl AplicacionKrust {
 
                     if resp_cerrar.clicked() || resp.middle_clicked() {
                         accion = Some(Accion::Cerrar(i));
+                    } else if resp.double_clicked() {
+                        accion = Some(Accion::Renombrar(i));
                     } else if resp.clicked() || resp.drag_started() {
                         accion = Some(Accion::Elegir(i));
                     }
@@ -865,6 +988,7 @@ impl AplicacionKrust {
         match accion {
             Some(Accion::Mover(i, paso)) => self.mover_pestana(i, paso),
             Some(Accion::Elegir(i)) => self.activa = i,
+            Some(Accion::Renombrar(i)) => self.pedir_renombrar(i),
             Some(Accion::Cerrar(i)) => self.solicitar_cerrar_pestana(&ctx, i),
             Some(Accion::Nueva) => self.nueva_pestana(&ctx),
             Some(Accion::Menu(rect)) => {
@@ -983,7 +1107,12 @@ impl AplicacionKrust {
             {
                 panel.redimensionar(columnas, filas);
             }
-            if con_foco && self.menu_perfiles.is_none() && panel.busqueda.is_none() {
+            if con_foco
+                && self.menu_perfiles.is_none()
+                && self.paleta_comandos.is_none()
+                && self.renombrando.is_none()
+                && panel.busqueda.is_none()
+            {
                 // Tab y las flechas son del shell, no de la navegación de egui.
                 let respuesta = &medidas.respuesta;
                 respuesta.request_focus();
@@ -1060,7 +1189,10 @@ impl eframe::App for AplicacionKrust {
         let paleta = tema::paleta_actual(&ctx);
 
         self.vigilar_cierre_de_ventana(&ctx);
-        let ajustes_abiertos = self.menu_perfiles.is_some() || self.confirmacion.is_some();
+        let ajustes_abiertos = self.menu_perfiles.is_some()
+            || self.confirmacion.is_some()
+            || self.paleta_comandos.is_some()
+            || self.renombrando.is_some();
         for orden in self.atajos.consumir(&ctx) {
             if ajustes_abiertos {
                 break;
@@ -1132,6 +1264,8 @@ impl eframe::App for AplicacionKrust {
         }
         self.mostrar_menu_perfiles(&ctx);
         self.mostrar_confirmacion(&ctx);
+        self.mostrar_paleta(&ctx);
+        self.mostrar_renombrar(&ctx);
         bordes_de_ventana(ui, paleta);
         if !self.pestanas.is_empty() {
             self.actualizar_titulo(&ctx);

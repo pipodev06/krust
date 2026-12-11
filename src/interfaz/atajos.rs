@@ -23,6 +23,10 @@ pub enum Orden {
     Buscar,
     /// Muestra u oculta el panel lateral.
     Lateral,
+    /// Abre la paleta de comandos.
+    Paleta,
+    /// Pide un nombre nuevo para la pestaña activa.
+    Renombrar,
     /// Cambia el tamaño de la fuente: +1, -1 o 0 para volver al tamaño por defecto.
     Zoom(i8),
     /// Nueva pestaña con el perfil número `n` (empezando en 0).
@@ -91,6 +95,8 @@ const DEFINICIONES: &[Definicion] = &[
     d("ajustes", "ctrl+coma", Orden::Ajustes),
     d("buscar", "ctrl+shift+f", Orden::Buscar),
     d("panel_lateral", "ctrl+shift+b", Orden::Lateral),
+    d("paleta_comandos", "ctrl+shift+p", Orden::Paleta),
+    d("renombrar_pestana", "ctrl+shift+r", Orden::Renombrar),
     d("zoom_mas", "ctrl+mas", Orden::Zoom(1)),
     d("zoom_mas_alterno", "ctrl+igual", Orden::Zoom(1)),
     d("zoom_menos", "ctrl+menos", Orden::Zoom(-1)),
@@ -109,6 +115,71 @@ const DEFINICIONES: &[Definicion] = &[
 /// Nombre y atajo de fábrica de cada acción, para mostrarlos y editarlos en Ajustes.
 pub fn de_fabrica() -> Vec<(&'static str, &'static str)> {
     DEFINICIONES.iter().map(|d| (d.nombre, d.atajo)).collect()
+}
+
+/// Nombre legible de una orden para la paleta de comandos. `None` si no se ofrece allí.
+fn etiqueta(orden: Orden) -> Option<&'static str> {
+    Some(match orden {
+        Orden::NuevaPestana => "Nueva pestaña",
+        Orden::Dividir(Eje::Horizontal) => "Dividir el panel a la derecha",
+        Orden::Dividir(Eje::Vertical) => "Dividir el panel hacia abajo",
+        Orden::CerrarPanel => "Cerrar el panel",
+        Orden::PestanaSiguiente => "Ir a la pestaña siguiente",
+        Orden::PestanaAnterior => "Ir a la pestaña anterior",
+        Orden::MoverPestana(-1) => "Mover la pestaña a la izquierda",
+        Orden::MoverPestana(_) => "Mover la pestaña a la derecha",
+        Orden::Foco(Direccion::Izquierda) => "Foco al panel de la izquierda",
+        Orden::Foco(Direccion::Derecha) => "Foco al panel de la derecha",
+        Orden::Foco(Direccion::Arriba) => "Foco al panel de arriba",
+        Orden::Foco(Direccion::Abajo) => "Foco al panel de abajo",
+        Orden::Ajustes => "Abrir los ajustes",
+        Orden::Buscar => "Buscar en el historial",
+        Orden::Lateral => "Mostrar u ocultar el panel lateral",
+        Orden::Renombrar => "Renombrar la pestaña",
+        Orden::Zoom(1) => "Aumentar la fuente",
+        Orden::Zoom(-1) => "Reducir la fuente",
+        Orden::Zoom(_) => "Restablecer el tamaño de la fuente",
+        Orden::Paleta | Orden::PestanaConPerfil(_) => return None,
+    })
+}
+
+/// Atajo escrito como en la configuración, mostrado a la manera de Windows: `Ctrl+Mayús+T`.
+fn mostrar_atajo(texto: &str) -> String {
+    texto
+        .split('+')
+        .map(|parte| match parte.trim().to_lowercase().as_str() {
+            "ctrl" | "control" => "Ctrl".to_owned(),
+            "shift" | "mayus" | "mayús" => "Mayús".to_owned(),
+            "alt" => "Alt".to_owned(),
+            otra => {
+                let mut letras = otra.chars();
+                letras
+                    .next()
+                    .map(|c| c.to_uppercase().chain(letras).collect())
+                    .unwrap_or_default()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+/// Órdenes que ofrece la paleta de comandos, con su nombre y el atajo vigente.
+pub fn comandos(personalizados: &BTreeMap<String, String>) -> Vec<(Orden, &'static str, String)> {
+    let mut lista = Vec::new();
+    for definicion in DEFINICIONES {
+        if definicion.nombre.ends_with("_alterno") {
+            continue;
+        }
+        let Some(nombre) = etiqueta(definicion.orden) else {
+            continue;
+        };
+        let atajo = personalizados
+            .get(definicion.nombre)
+            .map_or(definicion.atajo, String::as_str)
+            .trim();
+        lista.push((definicion.orden, nombre, mostrar_atajo(atajo)));
+    }
+    lista
 }
 
 /// Interpreta un atajo escrito como `ctrl+shift+t`. Las teclas pueden llevar su nombre
