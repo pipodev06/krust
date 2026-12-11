@@ -1,6 +1,6 @@
 # Emulador de terminal en Rust: especificaciones
 
-Estado: borrador v0.1 (2026-12-10). Nombre del proyecto: **colmena**.
+Estado: borrador v0.1 (2026-12-10). Nombre del proyecto: **krust**.
 
 ## 1. Decisiones fijadas
 
@@ -134,7 +134,7 @@ Requisito descubierto: ConPTY consulta la posición del cursor (`ESC[6n`) y no c
 
 ## 11. Pendientes
 
-- [x] Nombre del proyecto: colmena.
+- [x] Nombre del proyecto: krust.
 - [x] Licencia: MIT.
 - [ ] Fuente monoespaciada incluida por defecto.
 - [x] Compartir la grilla entre hilos: no se comparte; el PTY envía bytes por un canal.

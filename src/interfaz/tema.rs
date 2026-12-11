@@ -214,9 +214,9 @@ const ESQUEMAS: [Esquema; 6] = [
     },
 ];
 
-/// Nombres de los esquemas disponibles; «colmena» es el propio, con tema claro y oscuro.
+/// Nombres de los esquemas disponibles; «krust» es el propio, con tema claro y oscuro.
 pub fn nombres_de_esquemas() -> Vec<&'static str> {
-    std::iter::once("colmena")
+    std::iter::once("krust")
         .chain(ESQUEMAS.iter().map(|e| e.nombre))
         .collect()
 }
@@ -364,7 +364,7 @@ pub fn aplicar(ctx: &egui::Context, configuracion: &Configuracion) {
             estilo.spacing.window_margin = Margin::same(16);
         });
     }
-    // Un esquema con nombre fija si la interfaz es clara u oscura; «colmena» sigue la preferencia.
+    // Un esquema con nombre fija si la interfaz es clara u oscura; «krust» sigue la preferencia.
     ctx.set_theme(match (esquema, configuracion.tema) {
         (Some(e), _) if e.oscuro => egui::ThemePreference::Dark,
         (Some(_), _) => egui::ThemePreference::Light,

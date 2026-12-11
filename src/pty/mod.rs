@@ -213,9 +213,9 @@ fn comando_shell(
 /// Script de PowerShell que envuelve el `prompt` del usuario para anunciar la carpeta
 /// actual (OSC 9;9) antes de cada línea de comandos. No modifica ningún archivo.
 const SCRIPT_POWERSHELL: &str = "\
-$global:__colmena_prompt = $function:prompt; \
+$global:__krust_prompt = $function:prompt; \
 function global:prompt { \
-$r = & $global:__colmena_prompt; \
+$r = & $global:__krust_prompt; \
 $l = $executionContext.SessionState.Path.CurrentLocation; \
 if ($l.Provider.Name -eq 'FileSystem') { \
 $e = [char]27; $q = [char]34; \
@@ -246,11 +246,11 @@ mod pruebas {
     fn lee_la_salida_de_un_comando_y_avisa_del_final() {
         let comando = if cfg!(windows) {
             let mut c = CommandBuilder::new("cmd.exe");
-            c.args(["/c", "echo colmena_prueba"]);
+            c.args(["/c", "echo krust_prueba"]);
             c
         } else {
             let mut c = CommandBuilder::new("sh");
-            c.args(["-c", "echo colmena_prueba"]);
+            c.args(["-c", "echo krust_prueba"]);
             c
         };
         let mut sesion = SesionPty::iniciar_con(comando, 80, 24, |_| {}).expect("debe iniciar");
@@ -276,7 +276,7 @@ mod pruebas {
         }
 
         assert!(
-            String::from_utf8_lossy(&salida).contains("colmena_prueba"),
+            String::from_utf8_lossy(&salida).contains("krust_prueba"),
             "salida recibida: {:?}",
             String::from_utf8_lossy(&salida)
         );

@@ -404,14 +404,14 @@ mod pruebas {
     #[test]
     fn lista_los_archivos_existentes_mencionados_en_la_salida() {
         let carpeta = std::env::temp_dir();
-        let existente = carpeta.join("colmena_lateral_prueba.rs");
+        let existente = carpeta.join("krust_lateral_prueba.rs");
         std::fs::write(&existente, "fn main() {}").unwrap();
 
         let mut grilla = Grilla::nueva(80, 6);
         for linea in [
-            "editando colmena_lateral_prueba.rs:12:3",
+            "editando krust_lateral_prueba.rs:12:3",
             "y tambien no_existe_jamas.rs y https://ejemplo.com",
-            "otra vez colmena_lateral_prueba.rs",
+            "otra vez krust_lateral_prueba.rs",
         ] {
             for c in linea.chars() {
                 grilla.poner_caracter(c);
@@ -429,7 +429,7 @@ mod pruebas {
             1,
             "sin repetidos, sin inexistentes ni URLs"
         );
-        assert_eq!(lateral.archivos[0].nombre, "colmena_lateral_prueba.rs");
+        assert_eq!(lateral.archivos[0].nombre, "krust_lateral_prueba.rs");
         // La mención más reciente es la de abajo, que no trae línea.
         assert_eq!(lateral.archivos[0].linea, None);
         std::fs::remove_file(existente).ok();

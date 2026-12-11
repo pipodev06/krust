@@ -314,10 +314,10 @@ mod pruebas {
     #[test]
     fn las_rutas_se_resuelven_solo_si_existen() {
         let carpeta = std::env::temp_dir();
-        let archivo = carpeta.join("colmena_enlace_prueba.txt");
+        let archivo = carpeta.join("krust_enlace_prueba.txt");
         std::fs::write(&archivo, "x").unwrap();
         let existe = Objetivo::Ruta {
-            texto: "colmena_enlace_prueba.txt".to_owned(),
+            texto: "krust_enlace_prueba.txt".to_owned(),
             linea: Some(2),
             columna: None,
         };

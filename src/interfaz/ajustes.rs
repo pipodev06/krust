@@ -201,7 +201,7 @@ impl Ajustes {
                 ui.end_row();
 
                 ui.label("Tema");
-                ui.add_enabled_ui(self.borrador.esquema == "colmena", |ui| {
+                ui.add_enabled_ui(self.borrador.esquema == "krust", |ui| {
                     ui.horizontal(|ui| {
                         for (valor, nombre) in [
                             (Tema::Sistema, "Sistema"),
@@ -584,7 +584,7 @@ impl Ajustes {
             ui.monospace(linea);
         }
         ui.add_space(4.0);
-        ui.weak("colmena no toca tu $PROFILE: esas líneas las ejecutas tú.");
+        ui.weak("Krust no toca tu $PROFILE: esas líneas las ejecutas tú.");
         resultado
     }
 }

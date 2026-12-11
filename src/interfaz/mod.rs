@@ -36,7 +36,7 @@ struct Pestana {
 const SIN_PANEL: usize = usize::MAX;
 
 /// Aplicación principal: pestañas con paneles, cada uno con su shell.
-pub struct AplicacionColmena {
+pub struct AplicacionKrust {
     configuracion: Configuracion,
     paneles: HashMap<usize, Panel>,
     pestanas: Vec<Pestana>,
@@ -120,7 +120,7 @@ fn dibujar_control(
     }
 }
 
-impl AplicacionColmena {
+impl AplicacionKrust {
     pub fn nueva(contexto: &egui::Context) -> Self {
         let (configuracion, mut aviso) = Configuracion::cargar();
         tema::aplicar(contexto, &configuracion);
@@ -291,7 +291,7 @@ impl AplicacionColmena {
             Confirmacion::Panel(_) => "Este panel tiene algo en uso. Se cerrará.".to_owned(),
         };
         let etiqueta = if matches!(que, Confirmacion::Ventana) {
-            "Cerrar colmena"
+            "Cerrar Krust"
         } else {
             "Cerrar"
         };
@@ -586,9 +586,9 @@ impl AplicacionColmena {
         let titulo = self.titulo_de(&self.pestanas[self.activa]);
         if titulo != self.titulo_aplicado {
             let completo = if titulo == "Terminal" {
-                "colmena".to_owned()
+                "Krust".to_owned()
             } else {
-                format!("{titulo} — colmena")
+                format!("{titulo} — Krust")
             };
             self.titulo_aplicado = titulo;
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(completo));
@@ -874,7 +874,7 @@ impl AplicacionColmena {
             ui.horizontal(|ui| {
                 let (texto, color) = match aviso {
                     Some(aviso) => (aviso, paleta.peligro),
-                    None => ("colmena", paleta.texto_tenue),
+                    None => ("Krust", paleta.texto_tenue),
                 };
                 ui.label(egui::RichText::new(texto).color(color));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1030,7 +1030,7 @@ impl AplicacionColmena {
     }
 }
 
-impl eframe::App for AplicacionColmena {
+impl eframe::App for AplicacionKrust {
     fn ui(&mut self, ui: &mut egui::Ui, _marco: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let paleta = tema::paleta_actual(&ctx);
@@ -1343,7 +1343,7 @@ mod pruebas {
 
     #[test]
     fn deja_el_nombre_de_la_carpeta_de_una_ruta() {
-        assert_eq!(nombre_corto(r"C:\Users\ana\projects\colmena"), "colmena");
+        assert_eq!(nombre_corto(r"C:\Users\ana\projects\krust"), "krust");
         assert_eq!(nombre_corto("/home/piter/proyectos"), "proyectos");
         assert_eq!(nombre_corto(r"C:\"), r"C:\");
     }

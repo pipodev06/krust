@@ -43,6 +43,30 @@ impl Perfil {
 }
 
 /// Un perfil por cada host de `~/.ssh/config`, si `ssh` está instalado y el nombre no choca.
+/// Si existe la carpeta de configuración del nombre anterior (`colmena`) y aún no la de `krust`,
+/// copia su contenido (configuración y fuentes) a la nueva. No borra nada de la original.
+fn migrar_desde_colmena(base: &std::path::Path) {
+    fn copiar(origen: &std::path::Path, destino: &std::path::Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(destino)?;
+        for entrada in std::fs::read_dir(origen)? {
+            let entrada = entrada?;
+            let hacia = destino.join(entrada.file_name());
+            if entrada.file_type()?.is_dir() {
+                copiar(&entrada.path(), &hacia)?;
+            } else {
+                std::fs::copy(entrada.path(), hacia)?;
+            }
+        }
+        Ok(())
+    }
+    let anterior = base.join("colmena");
+    let nueva = base.join("krust");
+    if anterior.is_dir() && !nueva.exists() {
+        // Si falla, Krust arranca con la configuración por defecto; la original queda intacta.
+        let _ = copiar(&anterior, &nueva);
+    }
+}
+
 fn perfiles_ssh(existentes: &[Perfil]) -> Vec<Perfil> {
     let programa = if cfg!(windows) { "ssh.exe" } else { "ssh" };
     if crate::pty::buscar_en_path(programa).is_none() {
@@ -120,7 +144,7 @@ pub enum Tema {
 #[serde(default)]
 pub struct Configuracion {
     pub tema: Tema,
-    /// Esquema de colores: «colmena» u otro con nombre (dracula, nord, gruvbox, ...).
+    /// Esquema de colores: «krust» u otro con nombre (dracula, nord, gruvbox, ...).
     pub esquema: String,
     pub colores: Colores,
     /// Tamaño de la fuente en puntos.
@@ -167,7 +191,7 @@ impl Default for Configuracion {
     fn default() -> Self {
         Self {
             tema: Tema::Sistema,
-            esquema: "colmena".to_owned(),
+            esquema: "krust".to_owned(),
             colores: Colores::default(),
             tamano_fuente: 14.0,
             cursor_forma: FormaCursor::Bloque,
@@ -193,14 +217,14 @@ impl Default for Configuracion {
 }
 
 const PLANTILLA: &str = "\
-# Configuración de colmena. Los cambios se aplican al volver a abrir la aplicación.
+# Configuración de Krust. Los cambios se aplican al volver a abrir la aplicación.
 
 # \"sistema\", \"oscuro\" o \"claro\"
 tema = \"sistema\"
 
-# Esquema de colores: \"colmena\", \"dracula\", \"nord\", \"gruvbox\", \"tokyo-night\",
-# \"solarized-oscuro\" o \"solarized-claro\". Los que no son «colmena» fijan el tema.
-esquema = \"colmena\"
+# Esquema de colores: \"krust\", \"dracula\", \"nord\", \"gruvbox\", \"tokyo-night\",
+# \"solarized-oscuro\" o \"solarized-claro\". Los que no son «krust» fijan el tema.
+esquema = \"krust\"
 
 # Tamaño de la fuente (entre 8 y 48)
 tamano_fuente = 14
@@ -299,6 +323,10 @@ impl Configuracion {
     pub fn desde_texto(texto: &str) -> Result<Self, String> {
         let mut configuracion: Self =
             toml::from_str(texto).map_err(|e| format!("Configuración inválida: {e}"))?;
+        // El proyecto se llamaba «colmena»: sus configuraciones guardadas siguen funcionando.
+        if configuracion.esquema == "colmena" {
+            configuracion.esquema = "krust".to_owned();
+        }
         configuracion.tamano_fuente = configuracion.tamano_fuente.clamp(8.0, 48.0);
         configuracion.margen = configuracion.margen.clamp(0.0, 64.0);
         configuracion.interlineado = configuracion.interlineado.clamp(1.0, 2.5);
@@ -335,17 +363,19 @@ impl Configuracion {
         }
         let cuerpo = toml::to_string_pretty(self)
             .map_err(|e| format!("No se pudo preparar la configuración: {e}"))?;
-        let texto = format!("# Configuración de colmena.\n\n{cuerpo}");
+        let texto = format!("# Configuración de Krust.\n\n{cuerpo}");
         std::fs::write(&ruta, texto)
             .map_err(|e| format!("No se pudo guardar la configuración: {e}"))
     }
-    /// Ruta del archivo: `<carpeta de configuración>/colmena/config.toml`.
+    /// Ruta del archivo: `<carpeta de configuración>/krust/config.toml`.
     pub fn ruta() -> Option<PathBuf> {
         // Permite probar con otro archivo sin tocar el del usuario.
-        if let Some(ruta) = std::env::var_os("COLMENA_CONFIG") {
+        if let Some(ruta) = std::env::var_os("KRUST_CONFIG") {
             return Some(PathBuf::from(ruta));
         }
-        Some(dirs::config_dir()?.join("colmena").join("config.toml"))
+        let base = dirs::config_dir()?;
+        migrar_desde_colmena(&base);
+        Some(base.join("krust").join("config.toml"))
     }
 
     /// Abre `config.toml` con el programa que el sistema tenga asociado.
@@ -399,6 +429,39 @@ impl Configuracion {
 #[cfg(test)]
 mod pruebas {
     use super::*;
+
+    #[test]
+    fn migra_la_carpeta_colmena_sin_borrarla_y_acepta_el_esquema_anterior() {
+        let base = std::env::temp_dir().join("krust_prueba_migracion");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("colmena").join("fuentes")).unwrap();
+        std::fs::write(
+            base.join("colmena").join("config.toml"),
+            "esquema = \"colmena\"",
+        )
+        .unwrap();
+        std::fs::write(base.join("colmena").join("fuentes").join("a.ttf"), "x").unwrap();
+
+        migrar_desde_colmena(&base);
+        assert!(base.join("krust").join("fuentes").join("a.ttf").is_file());
+        assert!(
+            base.join("colmena").join("config.toml").is_file(),
+            "la original queda intacta"
+        );
+        let texto = std::fs::read_to_string(base.join("krust").join("config.toml")).unwrap();
+        assert_eq!(Configuracion::desde_texto(&texto).unwrap().esquema, "krust");
+
+        // Si ya existe la carpeta nueva no se toca.
+        std::fs::write(
+            base.join("krust").join("config.toml"),
+            "tamano_fuente = 20.0",
+        )
+        .unwrap();
+        migrar_desde_colmena(&base);
+        let texto = std::fs::read_to_string(base.join("krust").join("config.toml")).unwrap();
+        assert!(texto.contains("20.0"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn la_plantilla_es_valida_y_equivale_a_los_valores_por_defecto() {
