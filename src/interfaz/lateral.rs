@@ -122,10 +122,21 @@ impl Lateral {
         let directorio = grilla.directorio.clone();
         let mut encontrados: Vec<Archivo> = Vec::new();
         let total = grilla.total_lineas();
-        'filas: for absoluta in (total.saturating_sub(LINEAS_EXAMINADAS)..total).rev() {
-            let Some(celdas) = grilla.linea_en_caracteres(absoluta) else {
+        // Las filas partidas por el ancho se juntan en una sola línea lógica.
+        let desde = total.saturating_sub(LINEAS_EXAMINADAS);
+        let mut logicas: Vec<Vec<char>> = Vec::new();
+        let mut continua = false;
+        for absoluta in desde..total {
+            let Some(fila) = grilla.linea_en_caracteres(absoluta) else {
                 continue;
             };
+            match logicas.last_mut() {
+                Some(anterior) if continua => anterior.extend(fila),
+                _ => logicas.push(fila),
+            }
+            continua = grilla.fila_envuelta(absoluta);
+        }
+        'filas: for celdas in logicas.into_iter().rev() {
             let mut c = 0;
             while c < celdas.len() {
                 if enlaces::es_borde(celdas[c]) {

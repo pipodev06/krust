@@ -137,19 +137,15 @@ pub fn dibujar(
             filas,
         };
         let enlace = enlace_bajo_el_puntero(ui, grilla, &g);
-        if let Some((_, destino)) = &enlace {
+        if let Some((_, destino, _)) = &enlace {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             if respuesta.clicked() {
                 estado.abrir = Some(destino.clone());
             }
         }
-        enlace_subrayado = enlace.as_ref().map(|(e, _)| {
-            (
-                e.clone(),
-                g.celda_en(ui.input(|i| i.pointer.hover_pos()).unwrap_or(area.min))
-                    .1,
-            )
-        });
+        enlace_subrayado = enlace
+            .as_ref()
+            .map(|(e, _, superior)| (e.clone(), *superior));
         manejar_rueda(ui, grilla, &g, estado);
         // Mayús fuerza la selección aunque el programa pida los eventos de ratón.
         let mayus = ui.input(|i| i.modifiers.shift);
@@ -253,14 +249,31 @@ pub fn dibujar(
         }
     }
 
-    if let Some((enlace, fila)) = &enlace_subrayado {
-        let y = origen.y + *fila as f32 * alto_celda + alto_celda - 2.0;
-        let x0 = origen.x + enlace.inicio as f32 * ancho_celda;
-        let x1 = origen.x + enlace.fin as f32 * ancho_celda;
-        pintor.line_segment(
-            [Pos2::new(x0, y), Pos2::new(x1, y)],
-            Stroke::new(1.0, paleta.primario),
-        );
+    if let Some((enlace, superior)) = &enlace_subrayado
+        && columnas > 0
+    {
+        // Un enlace partido por el ancho se subraya fila por fila.
+        let primera = enlace.inicio / columnas;
+        let ultima = (enlace.fin - 1) / columnas;
+        for f in primera..=ultima {
+            let c0 = if f == primera {
+                enlace.inicio % columnas
+            } else {
+                0
+            };
+            let c1 = if f == ultima {
+                (enlace.fin - 1) % columnas + 1
+            } else {
+                columnas
+            };
+            let y = origen.y + (superior + f) as f32 * alto_celda + alto_celda - 2.0;
+            let x0 = origen.x + c0 as f32 * ancho_celda;
+            let x1 = origen.x + c1 as f32 * ancho_celda;
+            pintor.line_segment(
+                [Pos2::new(x0, y), Pos2::new(x1, y)],
+                Stroke::new(1.0, paleta.primario),
+            );
+        }
     }
 
     if grilla.hay_seleccion() {
@@ -351,22 +364,40 @@ fn enlace_bajo_el_puntero(
     ui: &egui::Ui,
     grilla: &Grilla,
     g: &Geometria,
-) -> Option<(Enlace, Destino)> {
+) -> Option<(Enlace, Destino, usize)> {
     let (ctrl_solo, puntero) = ui.input(|i| {
         let m = i.modifiers;
         (m.ctrl && !m.shift && !m.alt, i.pointer.hover_pos())
     });
     let puntero = puntero.filter(|p| ctrl_solo && g.area.contains(*p))?;
     let (columna, fila) = g.celda_en(puntero);
-    let celdas: Vec<char> = (0..g.columnas)
-        .map(|c| match grilla.celda_visible(c, fila).caracter {
-            CONTINUACION => '\0',
-            otro => otro,
-        })
-        .collect();
-    let enlace = enlaces::buscar(&celdas, columna)?;
+    let envuelta = |f: usize| {
+        grilla
+            .celda_visible(g.columnas - 1, f)
+            .estilo
+            .tiene(atributo::ENVUELTA)
+    };
+    // Un enlace partido por el ancho ocupa varias filas seguidas: se buscan como una sola.
+    let mut superior = fila;
+    while superior > 0 && envuelta(superior - 1) {
+        superior -= 1;
+    }
+    let mut inferior = fila;
+    while inferior + 1 < g.filas && envuelta(inferior) {
+        inferior += 1;
+    }
+    let mut celdas: Vec<char> = Vec::with_capacity((inferior - superior + 1) * g.columnas);
+    for f in superior..=inferior {
+        celdas.extend(
+            (0..g.columnas).map(|c| match grilla.celda_visible(c, f).caracter {
+                CONTINUACION => '\0',
+                otro => otro,
+            }),
+        );
+    }
+    let enlace = enlaces::buscar(&celdas, (fila - superior) * g.columnas + columna)?;
     let destino = enlaces::resolver(&enlace.objetivo, &grilla.directorio)?;
-    Some((enlace, destino))
+    Some((enlace, destino, superior))
 }
 
 /// Medidas del área dibujada, necesarias para traducir el ratón a celdas.

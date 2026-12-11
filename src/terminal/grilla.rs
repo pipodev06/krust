@@ -930,6 +930,13 @@ impl Grilla {
         (fila < self.filas).then(|| &self.celdas[fila * self.columnas..(fila + 1) * self.columnas])
     }
 
+    /// La fila absoluta continúa en la siguiente porque el texto se partió por el ancho.
+    pub fn fila_envuelta(&self, absoluta: usize) -> bool {
+        self.linea(absoluta)
+            .and_then(|l| l.last())
+            .is_some_and(|c| c.estilo.tiene(atributo::ENVUELTA))
+    }
+
     pub fn hay_seleccion(&self) -> bool {
         self.seleccion.is_some()
     }
@@ -1013,22 +1020,29 @@ impl Grilla {
     /// Texto de la selección, sin espacios sobrantes al final de cada línea.
     pub fn texto_seleccionado(&self) -> Option<String> {
         let ((c0, l0), (c1, l1)) = self.rango_seleccion()?;
-        let mut lineas = Vec::new();
+        let mut texto = String::new();
         for absoluta in l0..=l1 {
             let celdas = self.linea(absoluta).unwrap_or(&[]);
             let desde = if absoluta == l0 { c0 } else { 0 };
             let hasta = if absoluta == l1 { c1 + 1 } else { celdas.len() };
             let hasta = hasta.min(celdas.len());
-            let texto: String = celdas
+            let parte: String = celdas
                 .get(desde..hasta)
                 .unwrap_or(&[])
                 .iter()
                 .map(|celda| celda.caracter)
                 .filter(|&c| c != CONTINUACION)
                 .collect();
-            lineas.push(texto.trim_end().to_owned());
+            // Una fila partida por el ancho se une con la siguiente, sin salto ni recorte.
+            if absoluta < l1 && self.fila_envuelta(absoluta) {
+                texto.push_str(&parte);
+            } else {
+                texto.push_str(parte.trim_end());
+                if absoluta < l1 {
+                    texto.push('\n');
+                }
+            }
         }
-        let texto = lineas.join("\n");
         (!texto.is_empty()).then_some(texto)
     }
 }
@@ -1054,6 +1068,20 @@ mod pruebas {
             .collect::<String>()
             .trim_end()
             .to_owned()
+    }
+
+    #[test]
+    fn al_copiar_una_linea_partida_por_el_ancho_no_se_inserta_un_salto() {
+        let mut g = Grilla::nueva(10, 5);
+        escribir(&mut g, "abcdefghijklmnopqrstuvwxy\nsegunda");
+        g.seleccion = Some(Seleccion {
+            ancla: (0, g.lineas_historial()),
+            extremo: (9, g.lineas_historial() + 3),
+        });
+        assert_eq!(
+            g.texto_seleccionado().unwrap(),
+            "abcdefghijklmnopqrstuvwxy\nsegunda"
+        );
     }
 
     #[test]
