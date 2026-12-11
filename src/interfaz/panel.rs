@@ -276,9 +276,17 @@ impl Panel {
         let hay_seleccion = self.grilla.hay_seleccion();
         let cursor_aplicacion = self.grilla.teclas_cursor_aplicacion;
         let ctrl_retroceso = entrada::bytes_ctrl_retroceso(&self.perfil.programa);
-        let entrada = ctx.input(|i| {
+        let mut entrada = ctx.input(|i| {
             entrada::interpretar(&i.events, hay_seleccion, cursor_aplicacion, ctrl_retroceso)
         });
+        // Clic derecho, como en Windows Terminal: con selección la copia; sin ella, pega.
+        if std::mem::take(&mut self.vista.clic_derecho) {
+            if hay_seleccion {
+                entrada.copiar = true;
+            } else {
+                entrada.pegar_del_portapapeles = true;
+            }
+        }
 
         let pagina = self.grilla.filas.saturating_sub(1).max(1) as isize;
         self.grilla.desplazar_vista(entrada.paginas * pagina);

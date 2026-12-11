@@ -130,6 +130,7 @@ Maqueta HTML aprobada el 2026-12-10 (ventana principal oscura y clara, paneles d
 - [x] Panel lateral (Ctrl+Mayús+B): sesiones de todas las pestañas con estado (trabajando, listo, aviso), detección de Claude Code y de preguntas de permiso, y archivos mencionados en la salida del panel con foco.
 - [x] Vista «Perfiles» del panel lateral: abre pestañas con un clic y muestra si cada servidor SSH responde (conexión TCP cada 30 s).
 - [x] Copiar, enlaces y archivos del panel lateral unen las filas partidas por el ancho; la confirmación al cerrar detecta programas en marcha dentro del shell (claude, node, etc.) y los nombra.
+- [x] Colores propios en Ajustes (fondo, texto, acento y 16 ANSI) y clic derecho que copia la selección o pega.
 
 Requisito descubierto: ConPTY consulta la posición del cursor (`ESC[6n`) y no continúa hasta recibir `ESC[fila;colR`. El parser de la fase 3 debe seguir respondiendo esa consulta. Además, en Windows la lectura del PTY no termina al salir el shell: el fin se detecta esperando al proceso hijo.
 

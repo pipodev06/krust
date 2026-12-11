@@ -221,6 +221,18 @@ pub fn nombres_de_esquemas() -> Vec<&'static str> {
         .collect()
 }
 
+/// Colores de partida de un esquema, que Ajustes ofrece al empezar a personalizarlo:
+/// (fondo, texto, acento y los 16 ANSI). `claro` solo importa para «krust».
+pub fn colores_base(esquema: &str, claro: bool) -> (Color32, Color32, Color32, [Color32; 16]) {
+    let paleta = match ESQUEMAS.iter().find(|e| e.nombre == esquema) {
+        Some(e) => paleta_de(e),
+        None if claro => clonar(&PALETA_CLARA),
+        None => clonar(&PALETA_OSCURA),
+    };
+    let ansi = paleta.ansi16.unwrap_or([paleta.texto; 16]);
+    (paleta.fondo, paleta.texto, paleta.primario, ansi)
+}
+
 fn mezclar(a: Color32, b: Color32, t: f32) -> Color32 {
     a.lerp_to_gamma(b, t)
 }

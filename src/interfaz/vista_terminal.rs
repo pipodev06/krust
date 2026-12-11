@@ -149,6 +149,9 @@ pub fn dibujar(
         manejar_rueda(ui, grilla, &g, estado);
         // Mayús fuerza la selección aunque el programa pida los eventos de ratón.
         let mayus = ui.input(|i| i.modifiers.shift);
+        if respuesta.secondary_clicked() && (grilla.modo_raton == ModoRaton::Ninguno || mayus) {
+            estado.clic_derecho = true;
+        }
         if enlace.is_some() {
             // Con Ctrl sobre un enlace el clic lo abre: el programa y la selección no lo ven.
             estado.boton = None;
@@ -625,6 +628,8 @@ pub struct EstadoVista {
     pub actividad: f64,
     /// Enlace que el usuario abrió con Ctrl+clic; la aplicación lo recoge.
     pub abrir: Option<Destino>,
+    /// Clic derecho sobre la terminal: copia la selección o, si no hay, pega.
+    pub clic_derecho: bool,
     resto_zoom: f32,
     /// Coincidencias de la búsqueda que se ven ahora; las pone la aplicación en cada cuadro.
     pub resaltados: Vec<Resaltado>,

@@ -49,6 +49,38 @@ pub struct Ajustes {
 }
 
 /// Carpetas donde se buscan fuentes propias, además de la ruta escrita a mano.
+/// `#rrggbb` de un color.
+fn hex_de(c: egui::Color32) -> String {
+    format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())
+}
+
+/// RGB de un texto `#rrggbb`; si no es válido, el color de respaldo.
+fn rgb_de(texto: &str, respaldo: egui::Color32) -> [u8; 3] {
+    let c = super::tema::color_de_texto(texto).unwrap_or(respaldo);
+    [c.r(), c.g(), c.b()]
+}
+
+fn colores_vacios(c: &crate::configuracion::Colores) -> bool {
+    c.fondo.is_empty() && c.texto.is_empty() && c.primario.is_empty() && c.ansi.is_empty()
+}
+
+/// Casilla «cambiar» más botón de color para un campo `#rrggbb` opcional.
+fn selector_de_color(ui: &mut egui::Ui, campo: &mut String, base: egui::Color32) {
+    ui.horizontal(|ui| {
+        let mut activo = !campo.is_empty();
+        if ui.checkbox(&mut activo, "Cambiar").changed() {
+            *campo = if activo { hex_de(base) } else { String::new() };
+        }
+        if activo {
+            let mut rgb = rgb_de(campo, base);
+            if ui.color_edit_button_srgb(&mut rgb).changed() {
+                *campo = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
+            }
+            ui.weak(campo.as_str());
+        }
+    });
+}
+
 fn carpetas_de_fuentes() -> Vec<PathBuf> {
     let mut carpetas = Vec::new();
     if let Some(ruta) = Configuracion::ruta().and_then(|r| r.parent().map(|p| p.join("fuentes"))) {
@@ -303,6 +335,87 @@ impl Ajustes {
             "Las fuentes .ttf/.otf que pongas en «{carpeta}» o en recursos/fuentes aparecen en la lista. \
              Para los prompts con iconos usa una Nerd Font."
         ));
+        ui.add_space(12.0);
+        self.colores_propios(ui);
+    }
+
+    /// Cambios de color sueltos encima del esquema elegido: fondo, texto, acento y los 16 ANSI.
+    fn colores_propios(&mut self, ui: &mut egui::Ui) {
+        const NOMBRES: [&str; 8] = [
+            "negro", "rojo", "verde", "amarillo", "azul", "magenta", "cian", "blanco",
+        ];
+        let claro = self.borrador.tema == Tema::Claro;
+        let (fondo, texto, acento, ansi) = super::tema::colores_base(&self.borrador.esquema, claro);
+        let colores = &mut self.borrador.colores;
+        egui::CollapsingHeader::new("Colores propios")
+            .default_open(!colores_vacios(colores))
+            .show(ui, |ui| {
+                ui.weak(
+                    "Se aplican encima del esquema elegido. Sin marcar, se usa el del esquema.",
+                );
+                ui.add_space(4.0);
+                egui::Grid::new("colores_propios")
+                    .num_columns(2)
+                    .spacing([24.0, 8.0])
+                    .show(ui, |ui| {
+                        for (etiqueta, campo, base) in [
+                            ("Fondo", &mut colores.fondo, fondo),
+                            ("Texto", &mut colores.texto, texto),
+                            ("Acento", &mut colores.primario, acento),
+                        ] {
+                            ui.label(etiqueta);
+                            selector_de_color(ui, campo, base);
+                            ui.end_row();
+                        }
+                    });
+                ui.add_space(8.0);
+                let mut propios = colores.ansi.len() == 16;
+                if ui
+                    .checkbox(&mut propios, "Cambiar los 16 colores ANSI")
+                    .changed()
+                {
+                    colores.ansi = if propios {
+                        ansi.iter().map(|c| hex_de(*c)).collect()
+                    } else {
+                        Vec::new()
+                    };
+                }
+                if colores.ansi.len() == 16 {
+                    egui::Grid::new("colores_ansi")
+                        .spacing([8.0, 8.0])
+                        .show(ui, |ui| {
+                            for (i, campo) in colores.ansi.iter_mut().enumerate() {
+                                let mut rgb = rgb_de(campo, ansi[i]);
+                                let nombre = if i < 8 {
+                                    NOMBRES[i].to_owned()
+                                } else {
+                                    format!("{} brillante", NOMBRES[i - 8])
+                                };
+                                if ui
+                                    .color_edit_button_srgb(&mut rgb)
+                                    .on_hover_text(nombre)
+                                    .changed()
+                                {
+                                    *campo = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
+                                }
+                                if i % 8 == 7 {
+                                    ui.end_row();
+                                }
+                            }
+                        });
+                }
+                ui.add_space(8.0);
+                if ui
+                    .add_enabled(
+                        !colores_vacios(colores),
+                        egui::Button::new("Quitar todos los cambios"),
+                    )
+                    .clicked()
+                {
+                    *colores = Default::default();
+                }
+                ui.weak("Los cambios se ven al guardar.");
+            });
     }
 
     fn terminal(&mut self, ui: &mut egui::Ui) {
