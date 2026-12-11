@@ -32,6 +32,8 @@ pub struct Estilo {
     pub primer_plano: Color,
     pub fondo: Color,
     pub atributos: u8,
+    /// Hipervínculo de la celda (OSC 8): posición en `Grilla::enlaces` más uno; 0 es ninguno.
+    pub enlace: u16,
 }
 
 impl Estilo {
@@ -56,6 +58,7 @@ impl Celda {
             primer_plano: Color::Predeterminado,
             fondo: Color::Predeterminado,
             atributos: 0,
+            enlace: 0,
         },
     };
 }
@@ -152,6 +155,10 @@ pub struct Grilla {
     pub directorio: String,
     /// El programa envió BEL (0x07); el panel lo recoge para avisar al usuario.
     pub campana: bool,
+    /// Direcciones de los hipervínculos (OSC 8) vistos hasta ahora.
+    enlaces: Vec<String>,
+    /// Texto que un programa pidió copiar al portapapeles (OSC 52); la aplicación lo recoge.
+    pub portapapeles_osc52: Option<String>,
     /// Recompone las líneas partidas al cambiar el ancho; si no, se recortan o se rellenan.
     pub reflujo: bool,
     /// Marcas de prompt que anuncia el shell (OSC 133), de la más antigua a la más reciente.
@@ -273,6 +280,8 @@ impl Grilla {
             titulo: String::new(),
             directorio: String::new(),
             campana: false,
+            enlaces: Vec::new(),
+            portapapeles_osc52: None,
             reflujo: true,
             marcas: Vec::new(),
         }
@@ -695,6 +704,7 @@ impl Grilla {
                 primer_plano: Color::Predeterminado,
                 fondo: self.estilo_actual.fondo,
                 atributos: 0,
+                enlace: 0,
             },
         }
     }
@@ -956,6 +966,37 @@ impl Grilla {
         }
         let fila = absoluta - self.historial.len();
         (fila < self.filas).then(|| &self.celdas[fila * self.columnas..(fila + 1) * self.columnas])
+    }
+
+    // --- Hipervínculos (OSC 8) ---
+
+    /// Lo que se escriba desde ahora pertenece al enlace `direccion`; vacía termina el enlace.
+    pub fn fijar_enlace(&mut self, direccion: &str) {
+        const MAXIMO: usize = 30_000;
+        let direccion: String = direccion
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(2048)
+            .collect();
+        if direccion.is_empty() {
+            self.estilo_actual.enlace = 0;
+            return;
+        }
+        let posicion = match self.enlaces.iter().rposition(|d| *d == direccion) {
+            Some(p) => Some(p),
+            None if self.enlaces.len() < MAXIMO => {
+                self.enlaces.push(direccion);
+                Some(self.enlaces.len() - 1)
+            }
+            None => None,
+        };
+        self.estilo_actual.enlace = posicion.map_or(0, |p| p as u16 + 1);
+    }
+
+    /// Dirección de un enlace de celda, si el identificador es válido.
+    pub fn direccion_de_enlace(&self, id: u16) -> Option<&str> {
+        let posicion = usize::from(id).checked_sub(1)?;
+        self.enlaces.get(posicion).map(String::as_str)
     }
 
     // --- Marcas de prompt (OSC 133) ---

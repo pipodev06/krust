@@ -47,7 +47,37 @@ struct Manejador<'a> {
 }
 
 /// Ruta que contiene una URL `file://equipo/ruta`, sin codificación de porcentaje.
-fn ruta_de_url(url: &str) -> Option<String> {
+/// Texto UTF-8 de un base64 estándar; `None` si no es válido o pasa de 1 MiB.
+fn decodificar_base64(datos: &[u8]) -> Option<String> {
+    let mut bytes = Vec::with_capacity(datos.len() / 4 * 3);
+    let (mut acumulado, mut bits) = (0u32, 0u32);
+    for &c in datos {
+        let valor = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' => break,
+            b'\r' | b'\n' | b' ' => continue,
+            _ => return None,
+        };
+        acumulado = (acumulado << 6) | u32::from(valor);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            bytes.push((acumulado >> bits) as u8);
+            acumulado &= (1 << bits) - 1;
+        }
+        if bytes.len() > 1 << 20 {
+            return None;
+        }
+    }
+    let texto = String::from_utf8_lossy(&bytes).into_owned();
+    (!texto.is_empty()).then_some(texto)
+}
+
+pub fn ruta_de_url(url: &str) -> Option<String> {
     let resto = url.strip_prefix("file://")?;
     let ruta = &resto[resto.find('/')?..];
     // En Windows llega como `/C:/Users/...`.
@@ -118,6 +148,26 @@ impl Perform for Manejador<'_> {
                 String::from_utf8_lossy(numero)
             );
             self.respuestas.extend_from_slice(respuesta.as_bytes());
+            return;
+        }
+        // OSC 8: hipervínculos (`8;parámetros;dirección`; la dirección puede llevar `;`).
+        if let [b"8", _, direccion @ ..] = params {
+            let texto = direccion
+                .iter()
+                .map(|d| String::from_utf8_lossy(d))
+                .collect::<Vec<_>>()
+                .join(";");
+            self.grilla.fijar_enlace(&texto);
+            return;
+        }
+        // OSC 52: un programa pide copiar al portapapeles. Solo se atiende la escritura;
+        // la lectura (`?`) nunca se contesta, para que un programa remoto no robe lo copiado.
+        if let [b"52", _, datos, ..] = params {
+            if *datos != b"?"
+                && let Some(texto) = decodificar_base64(datos)
+            {
+                self.grilla.portapapeles_osc52 = Some(texto);
+            }
             return;
         }
         // OSC 133: marcas de prompt (A inicio, B fin del prompt, C inicio de salida, D fin).
@@ -304,6 +354,13 @@ impl Manejador<'_> {
 
 /// Aplica una secuencia SGR (`CSI ... m`) al estilo con el que se escribe.
 fn aplicar_sgr(estilo: &mut Estilo, params: &Params) {
+    // El hipervínculo no lo cambia SGR: sigue hasta que el programa lo cierre.
+    let enlace = estilo.enlace;
+    aplicar_sgr_sin_enlace(estilo, params);
+    estilo.enlace = enlace;
+}
+
+fn aplicar_sgr_sin_enlace(estilo: &mut Estilo, params: &Params) {
     let lista: Vec<&[u16]> = params.iter().collect();
     if lista.is_empty() {
         *estilo = Estilo::default();
@@ -545,6 +602,34 @@ mod pruebas {
             0,
             "el siguiente ya está en la pantalla en vivo"
         );
+    }
+
+    #[test]
+    fn los_hipervinculos_osc8_marcan_las_celdas_y_sobreviven_a_sgr() {
+        let mut g = Grilla::nueva(30, 3);
+        escribir(
+            &mut g,
+            "a\x1b]8;;https://x.com/p;q\x1b\\b\x1b[31mc\x1b[0md\x1b]8;;\x1b\\e",
+        );
+        let id = |c| g.celda(c, 0).estilo.enlace;
+        assert_eq!(id(0), 0);
+        assert_ne!(id(1), 0);
+        assert_eq!(id(1), id(2));
+        assert_eq!(id(1), id(3), "un reinicio de SGR no corta el enlace");
+        assert_eq!(id(4), 0, "la secuencia vacía termina el enlace");
+        assert_eq!(g.direccion_de_enlace(id(1)), Some("https://x.com/p;q"));
+    }
+
+    #[test]
+    fn osc52_entrega_el_texto_a_copiar_y_no_contesta_consultas() {
+        let mut g = Grilla::nueva(30, 3);
+        let e = escribir(&mut g, "\x1b]52;c;aG9sYSDDsQ==\x1b\\");
+        assert_eq!(g.portapapeles_osc52.as_deref(), Some("hola ñ"));
+        assert!(e.respuestas.is_empty());
+        g.portapapeles_osc52 = None;
+        let e = escribir(&mut g, "\x1b]52;c;?\x1b\\");
+        assert!(g.portapapeles_osc52.is_none());
+        assert!(e.respuestas.is_empty(), "nunca se revela el portapapeles");
     }
 
     #[test]

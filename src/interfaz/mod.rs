@@ -1237,6 +1237,13 @@ impl eframe::App for AplicacionKrust {
         for id in terminados {
             self.cerrar_panel(&ctx, id);
         }
+        for panel in self.paneles.values_mut() {
+            if let Some(texto) = panel.grilla.portapapeles_osc52.take()
+                && self.configuracion.permitir_osc52
+            {
+                ctx.copy_text(texto);
+            }
+        }
         if self.pestanas.is_empty() {
             return;
         }

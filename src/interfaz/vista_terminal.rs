@@ -418,9 +418,52 @@ fn enlace_bajo_el_puntero(
             }),
         );
     }
-    let enlace = enlaces::buscar(&celdas, (fila - superior) * g.columnas + columna)?;
+    let posicion = (fila - superior) * g.columnas + columna;
+    // Un hipervínculo declarado por el programa (OSC 8) manda sobre lo que parezca texto enlazable.
+    let id = grilla.celda_visible(columna, fila).estilo.enlace;
+    let enlace = if id != 0 {
+        let ids: Vec<u16> = (superior..=inferior)
+            .flat_map(|f| (0..g.columnas).map(move |c| (f, c)))
+            .map(|(f, c)| grilla.celda_visible(c, f).estilo.enlace)
+            .collect();
+        let inicio = ids[..posicion]
+            .iter()
+            .rposition(|i| *i != id)
+            .map_or(0, |p| p + 1);
+        let fin = ids[posicion..]
+            .iter()
+            .position(|i| *i != id)
+            .map_or(ids.len(), |p| posicion + p);
+        let direccion = grilla.direccion_de_enlace(id)?;
+        let objetivo = objetivo_de_direccion(direccion)?;
+        Enlace {
+            inicio,
+            fin,
+            objetivo,
+        }
+    } else {
+        enlaces::buscar(&celdas, posicion)?
+    };
     let destino = enlaces::resolver(&enlace.objetivo, &grilla.directorio)?;
     Some((enlace, destino, superior))
+}
+
+/// Qué hacer con la dirección de un hipervínculo: solo se abren web, correo y archivos locales;
+/// cualquier otro esquema podría lanzar programas registrados en el sistema.
+fn objetivo_de_direccion(direccion: &str) -> Option<enlaces::Objetivo> {
+    let minuscula = direccion.to_lowercase();
+    if minuscula.starts_with("http://")
+        || minuscula.starts_with("https://")
+        || minuscula.starts_with("mailto:")
+    {
+        return Some(enlaces::Objetivo::Url(direccion.to_owned()));
+    }
+    let ruta = crate::terminal::parser::ruta_de_url(direccion)?;
+    Some(enlaces::Objetivo::Ruta {
+        texto: ruta,
+        linea: None,
+        columna: None,
+    })
 }
 
 /// Medidas del área dibujada, necesarias para traducir el ratón a celdas.

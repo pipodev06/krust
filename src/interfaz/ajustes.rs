@@ -468,6 +468,13 @@ impl Ajustes {
                 );
                 ui.end_row();
 
+                ui.label("Portapapeles");
+                ui.checkbox(
+                    &mut self.borrador.permitir_osc52,
+                    "Dejar que los programas copien (OSC 52)",
+                );
+                ui.end_row();
+
                 ui.label("Editor de rutas");
                 ui.add(
                     egui::TextEdit::singleline(&mut self.borrador.editor)
