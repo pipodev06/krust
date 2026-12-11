@@ -49,7 +49,25 @@ pub const PALETA_OSCURA: Paleta = Paleta {
     advertencia: hex(0xf0a84a),
     peligro: hex(0xf2707c),
     info: hex(0x62b0f5),
-    ansi16: None,
+    // Azul, magenta y cian bien separados entre sí.
+    ansi16: Some([
+        hex(0x2c3546),
+        hex(0xf2707c),
+        hex(0x4cc38a),
+        hex(0xf0a84a),
+        hex(0x6c8cff),
+        hex(0xc792ea),
+        hex(0x4fd1d9),
+        hex(0xc9d1e0),
+        hex(0x5b6577),
+        hex(0xff8f99),
+        hex(0x74e0a8),
+        hex(0xffc56e),
+        hex(0x9db4ff),
+        hex(0xdcb3f5),
+        hex(0x7fe6ec),
+        hex(0xffffff),
+    ]),
 };
 
 pub const PALETA_CLARA: Paleta = Paleta {
@@ -66,7 +84,24 @@ pub const PALETA_CLARA: Paleta = Paleta {
     advertencia: hex(0xa15c00),
     peligro: hex(0xc22f3d),
     info: hex(0x1668b8),
-    ansi16: None,
+    ansi16: Some([
+        hex(0x3a4252),
+        hex(0xc22f3d),
+        hex(0x17804d),
+        hex(0xa15c00),
+        hex(0x2447d5),
+        hex(0x8e3fc4),
+        hex(0x0b7f8f),
+        hex(0x5b6577),
+        hex(0x6b7587),
+        hex(0xd9505d),
+        hex(0x2a9a62),
+        hex(0xb8740f),
+        hex(0x4668ee),
+        hex(0xa85fdc),
+        hex(0x1f9aae),
+        hex(0x2b3342),
+    ]),
 };
 
 impl Paleta {
