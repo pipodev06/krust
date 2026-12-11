@@ -32,6 +32,8 @@ struct Pestana {
     enfocado: usize,
     /// Es la pestaña de ajustes: no tiene shell, su única hoja es `SIN_PANEL`.
     ajustes: bool,
+    /// Panel que ocupa toda la pestaña mientras los demás siguen vivos pero ocultos.
+    ampliado: Option<usize>,
     /// Nombre puesto por el usuario; sin él, el título sale de la carpeta o del programa.
     nombre: Option<String>,
 }
@@ -183,6 +185,7 @@ impl AplicacionKrust {
             nodo: Nodo::Hoja(id),
             enfocado: id,
             ajustes: false,
+            ampliado: None,
             nombre: None,
         });
         self.activa = self.pestanas.len() - 1;
@@ -199,6 +202,7 @@ impl AplicacionKrust {
             nodo: Nodo::Hoja(SIN_PANEL),
             enfocado: SIN_PANEL,
             ajustes: true,
+            ampliado: None,
             nombre: None,
         });
         self.activa = self.pestanas.len() - 1;
@@ -208,6 +212,7 @@ impl AplicacionKrust {
         if self.pestanas[self.activa].ajustes {
             return;
         }
+        self.pestanas[self.activa].ampliado = None;
         let enfocado = self.pestanas[self.activa].enfocado;
         let perfil = self
             .paneles
@@ -238,6 +243,7 @@ impl AplicacionKrust {
         let nodo = std::mem::replace(&mut pestana.nodo, Nodo::Hoja(usize::MAX));
         match nodo.quitar(id) {
             Some(resto) => {
+                pestana.ampliado = None;
                 if pestana.enfocado == id {
                     pestana.enfocado = resto.hojas()[0];
                 }
@@ -397,6 +403,16 @@ impl AplicacionKrust {
             Orden::Ajustes => self.abrir_ajustes(),
             Orden::Lateral => self.lateral.visible = !self.lateral.visible,
             Orden::Paleta => self.paleta_comandos = Some(comandos::Paleta::nueva()),
+            Orden::Ampliar => {
+                let pestana = &mut self.pestanas[self.activa];
+                pestana.ampliado = match pestana.ampliado {
+                    Some(_) => None,
+                    None if pestana.nodo.hojas().len() > 1 && !pestana.ajustes => {
+                        Some(pestana.enfocado)
+                    }
+                    None => None,
+                };
+            }
             Orden::Renombrar => self.pedir_renombrar(self.activa),
             Orden::Marca(paso) => {
                 let id = self.pestanas[self.activa].enfocado;
@@ -438,6 +454,7 @@ impl AplicacionKrust {
                 let (rects, _) = pestana.nodo.repartir(area);
                 if let Some(vecino) = disposicion::vecino(&rects, pestana.enfocado, direccion) {
                     self.pestanas[self.activa].enfocado = vecino;
+                    self.pestanas[self.activa].ampliado = None;
                 }
             }
         }
@@ -729,6 +746,9 @@ impl AplicacionKrust {
         match salida {
             Some(lateral::Salida::Ir { pestana, panel }) => {
                 self.activa = pestana;
+                if self.pestanas[pestana].ampliado != Some(panel) {
+                    self.pestanas[pestana].ampliado = None;
+                }
                 self.pestanas[pestana].enfocado = panel;
             }
             Some(lateral::Salida::Copiar(texto)) => ctx.copy_text(texto),
@@ -1084,8 +1104,16 @@ impl AplicacionKrust {
         }
         let ctx = ui.ctx().clone();
         let area = ui.available_rect_before_wrap();
-        let (rects, divisores) = self.pestanas[self.activa].nodo.repartir(area);
+        let (mut rects, mut divisores) = self.pestanas[self.activa].nodo.repartir(area);
         let enfocado = self.pestanas[self.activa].enfocado;
+        // Con un panel ampliado, solo se dibuja ese y ocupa toda la pestaña.
+        let ampliado = self.pestanas[self.activa]
+            .ampliado
+            .filter(|a| rects.iter().any(|(id, _)| id == a));
+        if let Some(a) = ampliado {
+            rects = vec![(a, area)];
+            divisores.clear();
+        }
         let varios = rects.len() > 1;
         let mut nuevo_foco = None;
         let apariencia = vista_terminal::Apariencia {
@@ -1167,6 +1195,22 @@ impl AplicacionKrust {
                     egui::StrokeKind::Inside,
                 );
             }
+        }
+
+        if ampliado.is_some() {
+            let galeria = ui.painter().layout_no_wrap(
+                "Panel ampliado · Ctrl+Mayús+Z para restaurar".to_owned(),
+                egui::FontId::proportional(12.0),
+                paleta.texto,
+            );
+            let tam = galeria.size() + egui::vec2(16.0, 8.0);
+            let rect = egui::Rect::from_min_size(
+                egui::pos2(area.max.x - tam.x - 12.0, area.min.y + 8.0),
+                tam,
+            );
+            ui.painter().rect_filled(rect, 4.0, paleta.superficie_2);
+            ui.painter()
+                .galley(rect.min + egui::vec2(8.0, 4.0), galeria, paleta.texto);
         }
 
         for divisor in &divisores {

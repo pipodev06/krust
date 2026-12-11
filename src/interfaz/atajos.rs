@@ -25,6 +25,8 @@ pub enum Orden {
     Lateral,
     /// Abre la paleta de comandos.
     Paleta,
+    /// Ocupa toda la pestaña con el panel enfocado, o vuelve a repartirla.
+    Ampliar,
     /// Pide un nombre nuevo para la pestaña activa.
     Renombrar,
     /// Salta al prompt anterior (-1) o al siguiente (1) según las marcas del shell.
@@ -100,6 +102,7 @@ const DEFINICIONES: &[Definicion] = &[
     d("buscar", "ctrl+shift+f", Orden::Buscar),
     d("panel_lateral", "ctrl+shift+b", Orden::Lateral),
     d("paleta_comandos", "ctrl+shift+p", Orden::Paleta),
+    d("ampliar_panel", "ctrl+shift+z", Orden::Ampliar),
     d("renombrar_pestana", "ctrl+shift+r", Orden::Renombrar),
     d("prompt_anterior", "ctrl+alt+arriba", Orden::Marca(-1)),
     d("prompt_siguiente", "ctrl+alt+abajo", Orden::Marca(1)),
@@ -143,6 +146,7 @@ fn etiqueta(orden: Orden) -> Option<&'static str> {
         Orden::Buscar => "Buscar en el historial",
         Orden::Lateral => "Mostrar u ocultar el panel lateral",
         Orden::Renombrar => "Renombrar la pestaña",
+        Orden::Ampliar => "Ampliar o restaurar el panel",
         Orden::Marca(-1) => "Ir al prompt anterior",
         Orden::Marca(_) => "Ir al prompt siguiente",
         Orden::CopiarSalida => "Copiar la salida del último comando",
