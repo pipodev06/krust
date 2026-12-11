@@ -171,7 +171,7 @@ impl Lateral {
     ) -> Option<Salida> {
         let mut salida = None;
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             for (vista, texto) in [
                 (
                     Vista::Sesiones,

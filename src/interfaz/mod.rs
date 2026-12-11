@@ -558,7 +558,7 @@ impl AplicacionColmena {
         let mut salida = None;
         egui::Panel::left("panel_lateral")
             .default_size(260.0)
-            .size_range(180.0..=520.0)
+            .size_range(230.0..=520.0)
             .resizable(true)
             .show(ui, |ui| {
                 salida = self.lateral.mostrar(ui, paleta, &filas);
