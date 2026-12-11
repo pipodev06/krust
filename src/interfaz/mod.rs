@@ -1117,7 +1117,38 @@ impl eframe::App for AplicacionColmena {
 fn fuentes_base() -> egui::FontDefinitions {
     let mut fuentes = egui::FontDefinitions::default();
     egui_phosphor::add_to_fonts(&mut fuentes, egui_phosphor::Variant::Regular);
+    agregar_fuente_de_simbolos(&mut fuentes);
     fuentes
+}
+
+/// Añade al final de la familia monoespaciada una fuente del sistema con símbolos (flechas,
+/// controles multimedia como ⏵, formas), para que no salgan cuadros vacíos en los programas
+/// que los usan, como Claude Code.
+fn agregar_fuente_de_simbolos(fuentes: &mut egui::FontDefinitions) {
+    const CANDIDATAS: [&str; 6] = [
+        "C:\\Windows\\Fonts\\seguisym.ttf",
+        "C:\\Windows\\Fonts\\seguiemj.ttf",
+        "/System/Library/Fonts/Apple Symbols.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+        "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+        "/usr/share/fonts/dejavu/DejaVuSansMono.ttf",
+    ];
+    for (i, ruta) in CANDIDATAS.iter().enumerate() {
+        let Ok(bytes) = std::fs::read(ruta) else {
+            continue;
+        };
+        let nombre = format!("simbolos{i}");
+        fuentes.font_data.insert(
+            nombre.clone(),
+            std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+        );
+        fuentes
+            .families
+            .entry(egui::FontFamily::Monospace)
+            .or_default()
+            .push(nombre);
+        break;
+    }
 }
 
 /// Icono que representa a un perfil en el menú.
