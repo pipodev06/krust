@@ -27,6 +27,10 @@ pub enum Orden {
     Paleta,
     /// Pide un nombre nuevo para la pestaña activa.
     Renombrar,
+    /// Salta al prompt anterior (-1) o al siguiente (1) según las marcas del shell.
+    Marca(i8),
+    /// Selecciona y copia la salida del último comando.
+    CopiarSalida,
     /// Cambia el tamaño de la fuente: +1, -1 o 0 para volver al tamaño por defecto.
     Zoom(i8),
     /// Nueva pestaña con el perfil número `n` (empezando en 0).
@@ -97,6 +101,9 @@ const DEFINICIONES: &[Definicion] = &[
     d("panel_lateral", "ctrl+shift+b", Orden::Lateral),
     d("paleta_comandos", "ctrl+shift+p", Orden::Paleta),
     d("renombrar_pestana", "ctrl+shift+r", Orden::Renombrar),
+    d("prompt_anterior", "ctrl+alt+arriba", Orden::Marca(-1)),
+    d("prompt_siguiente", "ctrl+alt+abajo", Orden::Marca(1)),
+    d("copiar_salida", "ctrl+shift+o", Orden::CopiarSalida),
     d("zoom_mas", "ctrl+mas", Orden::Zoom(1)),
     d("zoom_mas_alterno", "ctrl+igual", Orden::Zoom(1)),
     d("zoom_menos", "ctrl+menos", Orden::Zoom(-1)),
@@ -136,6 +143,9 @@ fn etiqueta(orden: Orden) -> Option<&'static str> {
         Orden::Buscar => "Buscar en el historial",
         Orden::Lateral => "Mostrar u ocultar el panel lateral",
         Orden::Renombrar => "Renombrar la pestaña",
+        Orden::Marca(-1) => "Ir al prompt anterior",
+        Orden::Marca(_) => "Ir al prompt siguiente",
+        Orden::CopiarSalida => "Copiar la salida del último comando",
         Orden::Zoom(1) => "Aumentar la fuente",
         Orden::Zoom(-1) => "Reducir la fuente",
         Orden::Zoom(_) => "Restablecer el tamaño de la fuente",

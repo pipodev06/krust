@@ -120,6 +120,22 @@ impl Perform for Manejador<'_> {
             self.respuestas.extend_from_slice(respuesta.as_bytes());
             return;
         }
+        // OSC 133: marcas de prompt (A inicio, B fin del prompt, C inicio de salida, D fin).
+        if let [b"133", tipo, resto @ ..] = params {
+            match tipo.first() {
+                Some(b'A') => self.grilla.marcar_inicio_de_prompt(),
+                Some(b'B') => self.grilla.marcar_fin_de_prompt(),
+                Some(b'C') => self.grilla.marcar_inicio_de_salida(),
+                Some(b'D') => {
+                    let codigo = resto
+                        .first()
+                        .and_then(|c| String::from_utf8_lossy(c).trim().parse().ok());
+                    self.grilla.marcar_fin_de_comando(codigo);
+                }
+                _ => {}
+            }
+            return;
+        }
         // OSC 7 (`file://equipo/ruta`) y OSC 9;9 (`ruta`) anuncian la carpeta actual.
         if let [b"7", url, ..] = params {
             if let Some(ruta) = ruta_de_url(&String::from_utf8_lossy(url)) {
@@ -496,6 +512,47 @@ mod pruebas {
         assert_eq!(fila_como_texto(&g, 0), "adef");
         escribir(&mut g, "\x1b[1;2H\x1b[2@");
         assert_eq!(fila_como_texto(&g, 0), "a  def");
+    }
+
+    #[test]
+    fn las_marcas_de_prompt_permiten_saltar_y_seleccionar_la_salida() {
+        let mut g = Grilla::nueva(20, 4);
+        let mut e = Emulador::nuevo();
+        // Dos comandos: el primero con salida de dos líneas y éxito, el segundo falla.
+        let sesion = "\x1b]133;A\x1b\\$ \x1b]133;B\x1b\\ls\r\n\x1b]133;C\x1b\\uno\r\ndos\r\n\
+                      \x1b]133;D;0\x1b\\\x1b]133;A\x1b\\$ \x1b]133;B\x1b\\x\r\n\x1b]133;C\x1b\\error\r\n\
+                      \x1b]133;D;1\x1b\\\x1b]133;A\x1b\\$ \x1b]133;B\x1b\\";
+        e.procesar(&mut g, sesion.as_bytes());
+        assert_eq!(g.marcas.len(), 3);
+        assert_eq!(g.marcas[0].codigo, Some(0));
+        assert_eq!(g.marcas[1].codigo, Some(1));
+        assert!(g.marcas[2].comando.is_some());
+
+        // La última salida con contenido es la de «x»: «error».
+        assert!(g.seleccionar_ultima_salida());
+        assert_eq!(g.texto_seleccionado().unwrap(), "error");
+
+        // Hacia atrás, el prompt anterior a lo que se ve queda en la primera fila; hacia adelante
+        // se vuelve al siguiente.
+        g.saltar_marca(false);
+        assert_eq!(
+            g.lineas_historial() - g.desplazamiento(),
+            g.marcas[0].inicio
+        );
+        g.saltar_marca(true);
+        assert_eq!(
+            g.desplazamiento(),
+            0,
+            "el siguiente ya está en la pantalla en vivo"
+        );
+    }
+
+    #[test]
+    fn las_marcas_se_ignoran_en_la_pantalla_alterna() {
+        let mut g = Grilla::nueva(20, 4);
+        let mut e = Emulador::nuevo();
+        e.procesar(&mut g, b"\x1b[?1049h\x1b]133;A\x1b\\");
+        assert!(g.marcas.is_empty());
     }
 
     #[test]

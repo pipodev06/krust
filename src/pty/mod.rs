@@ -274,17 +274,19 @@ fn comando_shell(
 }
 
 /// Script de PowerShell que envuelve el `prompt` del usuario para anunciar la carpeta
-/// actual (OSC 9;9) antes de cada línea de comandos. No modifica ningún archivo.
+/// actual (OSC 9;9) y las marcas de prompt (OSC 133) antes de cada línea de comandos. No modifica ningún archivo.
 const SCRIPT_POWERSHELL: &str = "\
 $global:__krust_prompt = $function:prompt; \
 function global:prompt { \
+$ok = $?; \
 $r = & $global:__krust_prompt; \
 $l = $executionContext.SessionState.Path.CurrentLocation; \
+$e = [char]27; $q = [char]34; $st = $e + '\\'; \
+$m = $e + ']133;D;' + $(if ($ok) { 0 } else { 1 }) + $st + $e + ']133;A' + $st; \
 if ($l.Provider.Name -eq 'FileSystem') { \
-$e = [char]27; $q = [char]34; \
-return ($e + ']9;9;' + $q + $l.ProviderPath + $q + $e + '\\' + $r) \
+$m += $e + ']9;9;' + $q + $l.ProviderPath + $q + $st \
 }; \
-return $r }";
+return ($m + $r + $e + ']133;B' + $st) }";
 
 /// Activa el aviso de carpeta actual en los shells que lo permiten sin tocar archivos del usuario.
 fn integrar_shell(comando: &mut CommandBuilder, nombre: &str) {
@@ -294,7 +296,7 @@ fn integrar_shell(comando: &mut CommandBuilder, nombre: &str) {
         }
         // `PROMPT` admite secuencias de escape; solo se define si el usuario no tiene la suya.
         "cmd" if std::env::var_os("PROMPT").is_none() => {
-            comando.env("PROMPT", "$E]9;9;$P$E\\$P$G");
+            comando.env("PROMPT", "$E]133;A$E\\$E]9;9;$P$E\\$P$G$E]133;B$E\\");
         }
         _ => {}
     }
@@ -390,7 +392,8 @@ mod pruebas {
                     sesion.escribir(b"\x1b[1;1R");
                     respondido = true;
                 }
-                if salida.windows(6).any(|v| v == b"\x1b]9;9;") {
+                let contiene = |aguja: &[u8]| salida.windows(aguja.len()).any(|v| v == aguja);
+                if contiene(b"\x1b]9;9;") && contiene(b"\x1b]133;A") {
                     return;
                 }
             }

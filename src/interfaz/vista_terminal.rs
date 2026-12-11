@@ -279,6 +279,26 @@ pub fn dibujar(
         }
     }
 
+    // Una barrita en el margen marca dónde empieza cada prompt: verde si el comando salió bien,
+    // roja si falló y gris si aún no se sabe.
+    if !grilla.marcas.is_empty() && apariencia.margen >= 6.0 {
+        for fila in 0..filas {
+            if let Some(marca) = grilla.marca_en_fila_visible(fila) {
+                let color = match marca.codigo {
+                    Some(0) => paleta.exito,
+                    Some(_) => paleta.peligro,
+                    None => paleta.texto_tenue,
+                };
+                let y = origen.y + fila as f32 * alto_celda + 2.0;
+                let barra = Rect::from_min_size(
+                    Pos2::new(area.min.x + 2.0, y),
+                    Vec2::new(3.0, (alto_celda - 4.0).max(2.0)),
+                );
+                pintor.rect_filled(barra, 1.5, color);
+            }
+        }
+    }
+
     if grilla.hay_seleccion() {
         let velo = paleta.primario.gamma_multiply(0.35);
         for fila in 0..filas {

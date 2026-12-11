@@ -397,6 +397,21 @@ impl AplicacionKrust {
             Orden::Lateral => self.lateral.visible = !self.lateral.visible,
             Orden::Paleta => self.paleta_comandos = Some(comandos::Paleta::nueva()),
             Orden::Renombrar => self.pedir_renombrar(self.activa),
+            Orden::Marca(paso) => {
+                let id = self.pestanas[self.activa].enfocado;
+                if let Some(panel) = self.paneles.get_mut(&id) {
+                    panel.grilla.saltar_marca(paso > 0);
+                }
+            }
+            Orden::CopiarSalida => {
+                let id = self.pestanas[self.activa].enfocado;
+                if let Some(panel) = self.paneles.get_mut(&id)
+                    && panel.grilla.seleccionar_ultima_salida()
+                    && let Some(texto) = panel.grilla.texto_seleccionado()
+                {
+                    ctx.copy_text(texto);
+                }
+            }
             Orden::Zoom(paso) => {
                 let actual = self.configuracion.tamano_fuente;
                 self.configuracion.tamano_fuente = if paso == 0 {

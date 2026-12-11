@@ -154,6 +154,21 @@ pub struct Grilla {
     pub campana: bool,
     /// Recompone las líneas partidas al cambiar el ancho; si no, se recortan o se rellenan.
     pub reflujo: bool,
+    /// Marcas de prompt que anuncia el shell (OSC 133), de la más antigua a la más reciente.
+    pub marcas: Vec<Marca>,
+}
+
+/// Un comando según las marcas del shell. Todas las posiciones son líneas absolutas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Marca {
+    /// Línea donde empieza el prompt.
+    pub inicio: usize,
+    /// Línea donde termina el prompt y se escribe el comando.
+    pub comando: Option<usize>,
+    /// Línea donde empieza la salida, si el shell la anuncia.
+    pub salida: Option<usize>,
+    /// Código de salida del comando, cuando terminó y el shell lo informa.
+    pub codigo: Option<i32>,
 }
 
 /// Zona seleccionada. Cada punto es (columna, línea absoluta); la línea absoluta
@@ -259,6 +274,7 @@ impl Grilla {
             directorio: String::new(),
             campana: false,
             reflujo: true,
+            marcas: Vec::new(),
         }
     }
 
@@ -416,6 +432,16 @@ impl Grilla {
         self.historial.push_back(linea);
         if self.historial.len() > self.limite_historial {
             self.historial.pop_front();
+            self.marcas.retain_mut(|m| {
+                let retroceder = |l: &mut usize| *l = l.saturating_sub(1);
+                if m.inicio == 0 {
+                    return false;
+                }
+                retroceder(&mut m.inicio);
+                m.comando = m.comando.map(|l| l.saturating_sub(1));
+                m.salida = m.salida.map(|l| l.saturating_sub(1));
+                true
+            });
             // Todas las líneas absolutas retroceden un lugar.
             if let Some(s) = &mut self.seleccion {
                 s.ancla.1 = s.ancla.1.saturating_sub(1);
@@ -591,6 +617,7 @@ impl Grilla {
         let inicio_pantalla = nuevas.len().saturating_sub(filas).min(cursor_nuevo.1);
         let pantalla = nuevas.split_off(inicio_pantalla);
         self.historial.clear();
+        self.marcas.clear();
         for linea in nuevas {
             self.guardar_en_historial(linea);
         }
@@ -815,6 +842,7 @@ impl Grilla {
     pub fn borrar_pantalla(&mut self, modo: usize) {
         if modo == 3 {
             self.historial.clear();
+            self.marcas.clear();
             self.desplazamiento = 0;
             self.seleccion = None;
             return;
@@ -928,6 +956,139 @@ impl Grilla {
         }
         let fila = absoluta - self.historial.len();
         (fila < self.filas).then(|| &self.celdas[fila * self.columnas..(fila + 1) * self.columnas])
+    }
+
+    // --- Marcas de prompt (OSC 133) ---
+
+    fn fila_absoluta_del_cursor(&self) -> usize {
+        self.historial.len() + self.cursor.1
+    }
+
+    /// `A`: empieza un prompt.
+    pub fn marcar_inicio_de_prompt(&mut self) {
+        if self.en_alterna() {
+            return;
+        }
+        let inicio = self.fila_absoluta_del_cursor();
+        if self.marcas.last().is_some_and(|m| m.inicio == inicio) {
+            return;
+        }
+        self.marcas.push(Marca {
+            inicio,
+            comando: None,
+            salida: None,
+            codigo: None,
+        });
+        // Se conservan solo las del historial que aún existe, más un margen.
+        if self.marcas.len() > 5000 {
+            self.marcas.remove(0);
+        }
+    }
+
+    /// `B`: termina el prompt; lo que sigue lo escribe el usuario.
+    pub fn marcar_fin_de_prompt(&mut self) {
+        let linea = self.fila_absoluta_del_cursor();
+        if !self.en_alterna()
+            && let Some(m) = self.marcas.last_mut()
+            && m.comando.is_none()
+        {
+            m.comando = Some(linea);
+        }
+    }
+
+    /// `C`: empieza la salida del comando.
+    pub fn marcar_inicio_de_salida(&mut self) {
+        let linea = self.fila_absoluta_del_cursor();
+        if !self.en_alterna()
+            && let Some(m) = self.marcas.last_mut()
+        {
+            m.salida = Some(linea);
+        }
+    }
+
+    /// `D`: terminó el comando, con su código de salida si se informa.
+    pub fn marcar_fin_de_comando(&mut self, codigo: Option<i32>) {
+        if !self.en_alterna()
+            && let Some(m) = self.marcas.last_mut()
+            && m.codigo.is_none()
+        {
+            m.codigo = codigo;
+        }
+    }
+
+    /// La marca cuyo prompt empieza en la fila visible indicada.
+    pub fn marca_en_fila_visible(&self, fila: usize) -> Option<Marca> {
+        if self.en_alterna() {
+            return None;
+        }
+        let absoluta = self.linea_absoluta(fila);
+        self.marcas.iter().find(|m| m.inicio == absoluta).copied()
+    }
+
+    /// Lleva el prompt anterior (o el siguiente) a la primera fila de la vista.
+    /// Pasado el último, vuelve a la pantalla en vivo.
+    pub fn saltar_marca(&mut self, adelante: bool) {
+        if self.en_alterna() {
+            return;
+        }
+        let arriba = self.historial.len() - self.desplazamiento;
+        let destino = if adelante {
+            self.marcas.iter().map(|m| m.inicio).find(|&l| l > arriba)
+        } else {
+            self.marcas
+                .iter()
+                .rev()
+                .map(|m| m.inicio)
+                .find(|&l| l < arriba)
+        };
+        match destino {
+            // Un prompt que ya está en la pantalla en vivo no puede quedar arriba del todo.
+            Some(linea) if adelante && linea >= self.historial.len() => self.ir_al_final(),
+            Some(linea) => {
+                let desplazamiento = self.historial.len() as isize - linea as isize;
+                self.desplazamiento =
+                    desplazamiento.clamp(0, self.historial.len() as isize) as usize;
+            }
+            None if adelante => self.ir_al_final(),
+            None => {}
+        }
+    }
+
+    /// Selecciona la salida del último comando que tuvo alguna; devuelve si encontró una.
+    pub fn seleccionar_ultima_salida(&mut self) -> bool {
+        if self.en_alterna() {
+            return false;
+        }
+        let fin_pantalla = self.fila_absoluta_del_cursor();
+        for (i, m) in self.marcas.iter().enumerate().rev() {
+            let desde = match (m.salida, m.comando) {
+                (Some(s), _) => s,
+                (None, Some(c)) => {
+                    let mut f = c;
+                    while self.fila_envuelta(f) {
+                        f += 1;
+                    }
+                    f + 1
+                }
+                _ => continue,
+            };
+            let mut hasta = self.marcas.get(i + 1).map_or(fin_pantalla, |n| n.inicio);
+            let en_blanco = |g: &Self, l: usize| {
+                g.linea(l)
+                    .is_none_or(|celdas| celdas.iter().all(|c| c.caracter == ' '))
+            };
+            while hasta > desde && en_blanco(self, hasta - 1) {
+                hasta -= 1;
+            }
+            if hasta > desde {
+                self.seleccion = Some(Seleccion {
+                    ancla: (0, desde),
+                    extremo: (self.columnas.saturating_sub(1), hasta - 1),
+                });
+                return true;
+            }
+        }
+        false
     }
 
     /// La fila absoluta continúa en la siguiente porque el texto se partió por el ancho.
