@@ -7,6 +7,7 @@ mod comandos;
 mod disposicion;
 mod enlaces;
 mod entrada;
+mod git;
 mod lateral;
 mod panel;
 mod raton;
@@ -712,7 +713,7 @@ impl AplicacionKrust {
             }
         }
         if let Some(panel) = self.paneles.get(&enfocado) {
-            self.lateral.refrescar(enfocado, &panel.grilla);
+            self.lateral.refrescar(&ctx, enfocado, &panel.grilla);
         }
         let perfiles = self.configuracion.perfiles_disponibles();
         let mut salida = None;
@@ -730,6 +731,7 @@ impl AplicacionKrust {
                 self.activa = pestana;
                 self.pestanas[pestana].enfocado = panel;
             }
+            Some(lateral::Salida::Copiar(texto)) => ctx.copy_text(texto),
             Some(lateral::Salida::NuevaPestana(perfil)) => self.nueva_pestana_con(&ctx, perfil),
             Some(lateral::Salida::Abrir(destino)) => {
                 if let Err(error) = enlaces::abrir(&destino, &self.configuracion.editor) {

@@ -135,6 +135,7 @@ Maqueta HTML aprobada el 2026-12-10 (ventana principal oscura y clara, paneles d
 - [x] Paleta de comandos (Ctrl+Mayús+P) con filtro sin tildes y renombrar pestañas (doble clic o Ctrl+Mayús+R; vacío vuelve al título automático).
 - [x] Marcas de prompt (OSC 133): PowerShell y cmd las emiten; barrita en el margen (verde/roja/gris según el código de salida), saltar entre prompts (Ctrl+Alt+↑/↓) y copiar la salida del último comando (Ctrl+Mayús+O).
 - [x] Hipervínculos OSC 8 (Ctrl+clic; solo http, https, mailto y file) y OSC 52 de escritura al portapapeles (opción `permitir_osc52`; nunca responde a la lectura).
+- [x] Vista «Git» del panel lateral (solo lectura): rama, adelante/atrás, archivos cambiados y últimos commits de la carpeta del panel con foco.
 
 Requisito descubierto: ConPTY consulta la posición del cursor (`ESC[6n`) y no continúa hasta recibir `ESC[fila;colR`. El parser de la fase 3 debe seguir respondiendo esa consulta. Además, en Windows la lectura del PTY no termina al salir el shell: el fin se detecta esperando al proceso hijo.
 

@@ -4,12 +4,14 @@
 use std::collections::HashMap;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
 
 use super::enlaces::{self, Destino, Objetivo};
+use super::git;
 use super::tema::Paleta;
 use crate::configuracion::{Perfil, ssh};
 use crate::terminal::grilla::Grilla;
@@ -25,6 +27,7 @@ const REFRESCO: Duration = Duration::from_millis(1500);
 enum Vista {
     Sesiones,
     Archivos,
+    Git,
     Perfiles,
 }
 
@@ -66,9 +69,14 @@ pub struct FilaSesion {
 
 /// Lo que el usuario pidió en el panel lateral.
 pub enum Salida {
-    Ir { pestana: usize, panel: usize },
+    Ir {
+        pestana: usize,
+        panel: usize,
+    },
     Abrir(Destino),
     NuevaPestana(Perfil),
+    /// Texto para el portapapeles (el hash de un commit).
+    Copiar(String),
 }
 
 /// Un archivo mencionado en la salida.
@@ -89,6 +97,10 @@ pub struct Lateral {
     cache: HashMap<String, Option<Destino>>,
     alcance: Arc<Mutex<HashMap<String, Alcance>>>,
     sondeado: HashMap<String, Instant>,
+    /// Último estado de git consultado en segundo plano.
+    git: Arc<Mutex<Option<git::Resultado>>>,
+    git_ocupado: Arc<AtomicBool>,
+    git_consultado: Option<(String, Instant)>,
 }
 
 impl Lateral {
@@ -101,11 +113,17 @@ impl Lateral {
             cache: HashMap::new(),
             alcance: Arc::new(Mutex::new(HashMap::new())),
             sondeado: HashMap::new(),
+            git: Arc::new(Mutex::new(None)),
+            git_ocupado: Arc::new(AtomicBool::new(false)),
+            git_consultado: None,
         }
     }
 
     /// Vuelve a buscar rutas en la salida del panel `id` si pasó el tiempo o cambió el panel.
-    pub fn refrescar(&mut self, id: usize, grilla: &Grilla) {
+    pub fn refrescar(&mut self, ctx: &egui::Context, id: usize, grilla: &Grilla) {
+        if self.vista == Vista::Git {
+            self.consultar_git(ctx, &grilla.directorio);
+        }
         if self.vista != Vista::Archivos {
             return;
         }
@@ -215,6 +233,10 @@ impl Lateral {
                     format!("{}  Archivos", egui_phosphor::regular::FILE_CODE),
                 ),
                 (
+                    Vista::Git,
+                    format!("{}  Git", egui_phosphor::regular::GIT_BRANCH),
+                ),
+                (
                     Vista::Perfiles,
                     format!("{}  Perfiles", egui_phosphor::regular::GLOBE),
                 ),
@@ -239,12 +261,139 @@ impl Lateral {
                         salida = Some(s);
                     }
                 }
+                Vista::Git => {
+                    if let Some(s) = self.vista_git(ui, paleta) {
+                        salida = Some(s);
+                    }
+                }
                 Vista::Perfiles => {
                     if let Some(s) = self.perfiles(ui, paleta, perfiles) {
                         salida = Some(s);
                     }
                 }
             });
+        salida
+    }
+
+    /// Consulta git en segundo plano cuando cambia la carpeta o pasan unos segundos.
+    fn consultar_git(&mut self, ctx: &egui::Context, directorio: &str) {
+        const CADA: Duration = Duration::from_secs(3);
+        if let Some((anterior, cuando)) = &self.git_consultado
+            && anterior == directorio
+            && cuando.elapsed() < CADA
+        {
+            return;
+        }
+        if self.git_ocupado.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let cambio_de_carpeta = self
+            .git_consultado
+            .as_ref()
+            .is_none_or(|(anterior, _)| anterior != directorio);
+        self.git_consultado = Some((directorio.to_owned(), Instant::now()));
+        if cambio_de_carpeta && let Ok(mut actual) = self.git.lock() {
+            *actual = None;
+        }
+        let directorio = directorio.to_owned();
+        let destino = Arc::clone(&self.git);
+        let ocupado = Arc::clone(&self.git_ocupado);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let resultado = git::consultar(&directorio);
+            if let Ok(mut actual) = destino.lock() {
+                *actual = Some(resultado);
+            }
+            ocupado.store(false, Ordering::SeqCst);
+            ctx.request_repaint();
+        });
+    }
+
+    fn vista_git(&self, ui: &mut egui::Ui, paleta: &Paleta) -> Option<Salida> {
+        let actual = self.git.lock().ok()?;
+        let Some(resultado) = actual.as_ref() else {
+            ui.weak("Consultando git…");
+            return None;
+        };
+        let estado = match resultado {
+            git::Resultado::SinGit => {
+                ui.weak("No se encontró el programa git en el PATH.");
+                return None;
+            }
+            git::Resultado::SinRepositorio => {
+                ui.weak("La carpeta de este panel no es un repositorio git.");
+                return None;
+            }
+            git::Resultado::Repositorio(estado) => estado,
+        };
+        let mut salida = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(
+                paleta.primario,
+                format!("{}  {}", egui_phosphor::regular::GIT_BRANCH, estado.rama),
+            );
+            if estado.adelante > 0 {
+                ui.weak(format!(
+                    "{}{}",
+                    egui_phosphor::regular::ARROW_UP,
+                    estado.adelante
+                ));
+            }
+            if estado.atras > 0 {
+                ui.weak(format!(
+                    "{}{}",
+                    egui_phosphor::regular::ARROW_DOWN,
+                    estado.atras
+                ));
+            }
+        });
+        ui.add_space(8.0);
+        if estado.cambios.is_empty() {
+            ui.weak("Sin cambios pendientes.");
+        } else {
+            ui.weak(format!("Cambios ({})", estado.cambios.len()));
+            for cambio in &estado.cambios {
+                let color = match cambio.estado {
+                    'M' => paleta.advertencia,
+                    'A' | '?' => paleta.exito,
+                    'D' | 'U' => paleta.peligro,
+                    _ => paleta.info,
+                };
+                let ruta = estado.raiz.join(&cambio.ruta);
+                ui.horizontal(|ui| {
+                    ui.colored_label(color, cambio.estado.to_string());
+                    let fila = ui
+                        .selectable_label(false, &cambio.ruta)
+                        .on_hover_text(ruta.to_string_lossy());
+                    if fila.clicked() && ruta.is_file() {
+                        salida = Some(Salida::Abrir(Destino::Archivo {
+                            ruta,
+                            linea: None,
+                            columna: None,
+                        }));
+                    }
+                });
+            }
+        }
+        ui.add_space(12.0);
+        if estado.commits.is_empty() {
+            ui.weak("Aún no hay commits.");
+        } else {
+            ui.weak("Últimos commits. Clic copia el hash.");
+            for commit in &estado.commits {
+                let fila = ui
+                    .selectable_label(
+                        false,
+                        format!("{}  {}", egui_phosphor::regular::GIT_COMMIT, commit.asunto),
+                    )
+                    .on_hover_text(format!("{} · {}", commit.hash, commit.hace));
+                if fila.clicked() {
+                    salida = Some(Salida::Copiar(commit.hash.clone()));
+                }
+                ui.weak(format!("{} · {}", commit.hash, commit.hace));
+                ui.add_space(2.0);
+            }
+        }
         salida
     }
 
@@ -434,7 +583,7 @@ mod pruebas {
 
         let mut lateral = Lateral::nuevo(true);
         lateral.vista = Vista::Archivos;
-        lateral.refrescar(1, &grilla);
+        lateral.refrescar(&egui::Context::default(), 1, &grilla);
         assert_eq!(
             lateral.archivos.len(),
             1,
