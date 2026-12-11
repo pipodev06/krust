@@ -3,6 +3,7 @@
 //! La lectura corre en un hilo aparte y entrega los bytes por un canal; la
 //! grilla nunca se comparte entre hilos: la modifica solo el hilo de la interfaz.
 
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -28,6 +29,61 @@ pub struct SesionPty {
     escritor: mpsc::Sender<Vec<u8>>,
     matador: Box<dyn ChildKiller + Send + Sync>,
     pub receptor: Receiver<EventoPty>,
+    pid: Option<u32>,
+}
+
+/// Programas que cuelgan directamente de cada uno de los procesos indicados (los shells),
+/// sin contar los auxiliares de la consola. Una sola consulta al sistema para todos.
+/// Es lenta (cientos de milisegundos): solo se usa al pedir cerrar. Si falla, devuelve vacío.
+pub fn programas_hijos(pids: &[u32]) -> HashMap<u32, Vec<String>> {
+    let mut resultado: HashMap<u32, Vec<String>> = HashMap::new();
+    if pids.is_empty() {
+        return resultado;
+    }
+    let pares = pares_padre_nombre();
+    for (padre, nombre) in pares {
+        let minuscula = nombre.to_lowercase();
+        let auxiliar = matches!(
+            minuscula.as_str(),
+            "conhost.exe" | "openconsole.exe" | "conhost" | "ps" | "pgrep"
+        );
+        if pids.contains(&padre) && !auxiliar && !nombre.is_empty() {
+            resultado.entry(padre).or_default().push(nombre);
+        }
+    }
+    resultado
+}
+
+/// Todos los pares (proceso padre, nombre del programa) del sistema.
+fn pares_padre_nombre() -> Vec<(u32, String)> {
+    #[cfg(windows)]
+    let salida = {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ParentProcessId)`t$($_.Name)\" }",
+            ])
+            .creation_flags(0x0800_0000)
+            .output()
+    };
+    #[cfg(not(windows))]
+    let salida = std::process::Command::new("ps")
+        .args(["-A", "-o", "ppid=", "-o", "comm="])
+        .output();
+    let Ok(salida) = salida else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&salida.stdout)
+        .lines()
+        .filter_map(|linea| {
+            let linea = linea.trim();
+            let (padre, nombre) = linea.split_once(['\t', ' '])?;
+            Some((padre.trim().parse().ok()?, nombre.trim().to_owned()))
+        })
+        .collect()
 }
 
 impl SesionPty {
@@ -118,6 +174,7 @@ impl SesionPty {
             }
         });
 
+        let pid = hijo.process_id();
         let mut proceso = hijo;
         let matador = proceso.clone_killer();
         thread::spawn(move || {
@@ -133,7 +190,13 @@ impl SesionPty {
             escritor,
             matador,
             receptor,
+            pid,
         })
+    }
+
+    /// Identificador del proceso del shell.
+    pub fn pid(&self) -> Option<u32> {
+        self.pid
     }
 
     /// Envía bytes al shell (teclas, texto pegado).
@@ -239,6 +302,31 @@ fn integrar_shell(comando: &mut CommandBuilder, nombre: &str) {
 
 #[cfg(test)]
 mod pruebas {
+    #[test]
+    fn detecta_los_programas_que_cuelgan_de_un_proceso() {
+        #[cfg(windows)]
+        let mut padre = std::process::Command::new("cmd")
+            .args(["/c", "ping -n 6 127.0.0.1 > nul"])
+            .spawn()
+            .unwrap();
+        #[cfg(not(windows))]
+        let mut padre = std::process::Command::new("sh")
+            .args(["-c", "sleep 4; true"])
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        let hijos = super::programas_hijos(&[padre.id()]);
+        let _ = padre.kill();
+        let _ = padre.wait();
+        let nombres = hijos.get(&padre.id()).cloned().unwrap_or_default();
+        assert!(
+            nombres
+                .iter()
+                .any(|n| n.to_lowercase().starts_with("ping") || n == "sleep"),
+            "hijos encontrados: {nombres:?}"
+        );
+    }
+
     use super::*;
     use std::time::{Duration, Instant};
 

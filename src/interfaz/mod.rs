@@ -54,6 +54,8 @@ pub struct AplicacionKrust {
     lateral: lateral::Lateral,
     /// Cierre pendiente de que el usuario lo confirme.
     confirmacion: Option<Confirmacion>,
+    /// Programas que cuelgan de los shells al pedir cerrar, para mostrarlos en el aviso.
+    programas_en_uso: Vec<String>,
     /// Ya se confirmó (o no hacía falta): el siguiente cierre de ventana no se intercepta.
     cierre_confirmado: bool,
 }
@@ -145,6 +147,7 @@ impl AplicacionKrust {
             atajos,
             lateral: lateral::Lateral::nuevo(lateral_visible),
             confirmacion: None,
+            programas_en_uso: Vec::new(),
             cierre_confirmado: false,
         };
         aplicacion.nueva_pestana(contexto);
@@ -242,9 +245,26 @@ impl AplicacionKrust {
         }
     }
 
+    /// Alguno de los paneles tiene algo que perder: salida reciente, pantalla completa, SSH o un
+    /// programa en marcha dentro del shell (por ejemplo `claude` esperando en su prompt).
+    /// Deja en `programas_en_uso` los nombres de esos programas.
+    fn hay_algo_en_uso(&mut self, ids: &[usize]) -> bool {
+        let paneles: Vec<&Panel> = ids.iter().filter_map(|id| self.paneles.get(id)).collect();
+        let ocupado = paneles.iter().any(|p| p.ocupado());
+        let pids: Vec<u32> = paneles.iter().filter_map(|p| p.pid()).collect();
+        let mut nombres: Vec<String> = crate::pty::programas_hijos(&pids)
+            .into_values()
+            .flatten()
+            .collect();
+        nombres.sort();
+        nombres.dedup();
+        self.programas_en_uso = nombres;
+        ocupado || !self.programas_en_uso.is_empty()
+    }
+
     /// Cierra el panel, o pide confirmación si tiene algo en uso.
     fn solicitar_cerrar_panel(&mut self, ctx: &egui::Context, id: usize) {
-        let ocupado = self.paneles.get(&id).is_some_and(Panel::ocupado);
+        let ocupado = self.hay_algo_en_uso(&[id]);
         if self.configuracion.confirmar_cierre && ocupado {
             self.confirmacion = Some(Confirmacion::Panel(id));
         } else {
@@ -253,11 +273,8 @@ impl AplicacionKrust {
     }
 
     fn solicitar_cerrar_pestana(&mut self, ctx: &egui::Context, indice: usize) {
-        let ocupada = self.pestanas[indice]
-            .nodo
-            .hojas()
-            .iter()
-            .any(|id| self.paneles.get(id).is_some_and(Panel::ocupado));
+        let ids = self.pestanas[indice].nodo.hojas();
+        let ocupada = self.hay_algo_en_uso(&ids);
         if self.configuracion.confirmar_cierre && ocupada {
             self.confirmacion = Some(Confirmacion::Pestana(indice));
         } else {
@@ -270,7 +287,8 @@ impl AplicacionKrust {
         if !ctx.input(|i| i.viewport().close_requested()) || self.cierre_confirmado {
             return;
         }
-        let en_uso = self.paneles.len() > 1 || self.paneles.values().any(Panel::ocupado);
+        let todos: Vec<usize> = self.paneles.keys().copied().collect();
+        let en_uso = self.paneles.len() > 1 || self.hay_algo_en_uso(&todos);
         if self.configuracion.confirmar_cierre && en_uso {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.confirmacion = Some(Confirmacion::Ventana);
@@ -282,6 +300,11 @@ impl AplicacionKrust {
         let Some(que) = self.confirmacion else {
             return;
         };
+        let en_marcha = if self.programas_en_uso.is_empty() {
+            String::new()
+        } else {
+            format!(" En marcha: {}.", self.programas_en_uso.join(", "))
+        };
         let mensaje = match que {
             Confirmacion::Ventana => format!(
                 "Hay {} terminales abiertas y alguna puede estar en uso. Se cerrarán todas.",
@@ -290,6 +313,7 @@ impl AplicacionKrust {
             Confirmacion::Pestana(_) => "Esta pestaña tiene algo en uso. Se cerrará.".to_owned(),
             Confirmacion::Panel(_) => "Este panel tiene algo en uso. Se cerrará.".to_owned(),
         };
+        let mensaje = format!("{mensaje}{en_marcha}");
         let etiqueta = if matches!(que, Confirmacion::Ventana) {
             "Cerrar Krust"
         } else {

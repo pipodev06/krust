@@ -177,6 +177,11 @@ impl Panel {
                 || self.ultima_salida.elapsed() < Duration::from_secs(3))
     }
 
+    /// Identificador del proceso del shell, si sigue vivo.
+    pub fn pid(&self) -> Option<u32> {
+        self.sesion.as_ref().and_then(|s| s.pid())
+    }
+
     /// Salió texto en los últimos segundos.
     pub fn escribiendo(&self) -> bool {
         self.sesion.is_some() && self.ultima_salida.elapsed() < SILENCIO
