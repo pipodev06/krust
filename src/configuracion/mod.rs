@@ -43,30 +43,6 @@ impl Perfil {
 }
 
 /// Un perfil por cada host de `~/.ssh/config`, si `ssh` está instalado y el nombre no choca.
-/// Si existe la carpeta de configuración del nombre anterior (`colmena`) y aún no la de `krust`,
-/// copia su contenido (configuración y fuentes) a la nueva. No borra nada de la original.
-fn migrar_desde_colmena(base: &std::path::Path) {
-    fn copiar(origen: &std::path::Path, destino: &std::path::Path) -> std::io::Result<()> {
-        std::fs::create_dir_all(destino)?;
-        for entrada in std::fs::read_dir(origen)? {
-            let entrada = entrada?;
-            let hacia = destino.join(entrada.file_name());
-            if entrada.file_type()?.is_dir() {
-                copiar(&entrada.path(), &hacia)?;
-            } else {
-                std::fs::copy(entrada.path(), hacia)?;
-            }
-        }
-        Ok(())
-    }
-    let anterior = base.join("colmena");
-    let nueva = base.join("krust");
-    if anterior.is_dir() && !nueva.exists() {
-        // Si falla, Krust arranca con la configuración por defecto; la original queda intacta.
-        let _ = copiar(&anterior, &nueva);
-    }
-}
-
 fn perfiles_ssh(existentes: &[Perfil]) -> Vec<Perfil> {
     let programa = if cfg!(windows) { "ssh.exe" } else { "ssh" };
     if crate::pty::buscar_en_path(programa).is_none() {
@@ -329,10 +305,6 @@ impl Configuracion {
     pub fn desde_texto(texto: &str) -> Result<Self, String> {
         let mut configuracion: Self =
             toml::from_str(texto).map_err(|e| format!("Configuración inválida: {e}"))?;
-        // El proyecto se llamaba «colmena»: sus configuraciones guardadas siguen funcionando.
-        if configuracion.esquema == "colmena" {
-            configuracion.esquema = "krust".to_owned();
-        }
         configuracion.tamano_fuente = configuracion.tamano_fuente.clamp(8.0, 48.0);
         configuracion.margen = configuracion.margen.clamp(0.0, 64.0);
         configuracion.interlineado = configuracion.interlineado.clamp(1.0, 2.5);
@@ -380,7 +352,6 @@ impl Configuracion {
             return Some(PathBuf::from(ruta));
         }
         let base = dirs::config_dir()?;
-        migrar_desde_colmena(&base);
         Some(base.join("krust").join("config.toml"))
     }
 
@@ -437,39 +408,6 @@ mod pruebas {
     use super::*;
 
     #[test]
-    fn migra_la_carpeta_colmena_sin_borrarla_y_acepta_el_esquema_anterior() {
-        let base = std::env::temp_dir().join("krust_prueba_migracion");
-        let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(base.join("colmena").join("fuentes")).unwrap();
-        std::fs::write(
-            base.join("colmena").join("config.toml"),
-            "esquema = \"colmena\"",
-        )
-        .unwrap();
-        std::fs::write(base.join("colmena").join("fuentes").join("a.ttf"), "x").unwrap();
-
-        migrar_desde_colmena(&base);
-        assert!(base.join("krust").join("fuentes").join("a.ttf").is_file());
-        assert!(
-            base.join("colmena").join("config.toml").is_file(),
-            "la original queda intacta"
-        );
-        let texto = std::fs::read_to_string(base.join("krust").join("config.toml")).unwrap();
-        assert_eq!(Configuracion::desde_texto(&texto).unwrap().esquema, "krust");
-
-        // Si ya existe la carpeta nueva no se toca.
-        std::fs::write(
-            base.join("krust").join("config.toml"),
-            "tamano_fuente = 20.0",
-        )
-        .unwrap();
-        migrar_desde_colmena(&base);
-        let texto = std::fs::read_to_string(base.join("krust").join("config.toml")).unwrap();
-        assert!(texto.contains("20.0"));
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
     fn la_plantilla_es_valida_y_equivale_a_los_valores_por_defecto() {
         assert_eq!(
             Configuracion::desde_texto(PLANTILLA).unwrap(),
@@ -514,7 +452,7 @@ mod pruebas {
 
     #[test]
     fn los_perfiles_propios_mandan_y_el_predeterminado_se_elige_por_nombre() {
-        let texto = "perfil_predeterminado = \"B\"\n\
+        let texto = "ssh_desde_config = false\nperfil_predeterminado = \"B\"\n\
             [[perfiles]]\nnombre = \"A\"\nprograma = \"a.exe\"\n\
             [[perfiles]]\nnombre = \"B\"\nprograma = \"b.exe\"\nargumentos = [\"-x\"]\n";
         let c = Configuracion::desde_texto(texto).unwrap();
