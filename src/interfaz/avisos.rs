@@ -1,0 +1,358 @@
+//! Avisos del sistema (los que salen en una esquina de la pantalla). Al hacer clic en uno se va al
+//! panel que lo envió.
+
+use std::sync::{Mutex, OnceLock, PoisonError};
+
+use eframe::egui;
+
+struct Aviso {
+    titulo: String,
+    texto: String,
+    panel: usize,
+}
+
+/// Panel del último aviso en el que se hizo clic, hasta que alguien lo atienda.
+static CLIC: Mutex<Option<usize>> = Mutex::new(None);
+static CONTEXTO: OnceLock<egui::Context> = OnceLock::new();
+
+/// Muestra un aviso. El texto puede venir de un programa: se limpia y se corta.
+pub fn mostrar(ctx: &egui::Context, titulo: &str, texto: &str, panel: usize) {
+    let limpiar = |t: &str, maximo| t.chars().filter(|c| !c.is_control()).take(maximo).collect();
+    let _ = CONTEXTO.set(ctx.clone());
+    sistema::enviar(Aviso {
+        titulo: limpiar(titulo, 60),
+        texto: limpiar(texto, 200),
+        panel,
+    });
+}
+
+/// Panel al que hay que ir porque se hizo clic en su aviso.
+pub fn tomar_clic() -> Option<usize> {
+    CLIC.lock().unwrap_or_else(PoisonError::into_inner).take()
+}
+
+/// Quita el icono que acompaña a los avisos. Se llama al cerrar Krust.
+pub fn terminar() {
+    sistema::terminar();
+}
+
+#[cfg(windows)]
+mod sistema {
+    //! Con `Shell_NotifyIconW`: un icono en la bandeja que dura lo que el aviso.
+
+    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+    use std::sync::{Mutex, PoisonError};
+
+    use super::{Aviso, CLIC, CONTEXTO, egui};
+
+    type Ventana = isize;
+
+    /// `NOTIFYICONDATAW` de la API de Windows.
+    #[repr(C)]
+    struct Datos {
+        tamano: u32,
+        ventana: Ventana,
+        id: u32,
+        campos: u32,
+        mensaje: u32,
+        icono: isize,
+        ayuda: [u16; 128],
+        estado: u32,
+        mascara: u32,
+        texto: [u16; 256],
+        version: u32,
+        titulo: [u16; 64],
+        opciones: u32,
+        guid: [u32; 4],
+        icono_del_aviso: isize,
+    }
+    #[cfg(target_pointer_width = "64")]
+    const _: () = assert!(size_of::<Datos>() == 976);
+
+    /// `WNDCLASSW`.
+    #[repr(C)]
+    struct Clase {
+        estilo: u32,
+        procedimiento: unsafe extern "system" fn(Ventana, u32, usize, isize) -> isize,
+        _extra: [i32; 2],
+        modulo: isize,
+        _icono: isize,
+        _cursor: isize,
+        _fondo: isize,
+        _menu: *const u16,
+        nombre: *const u16,
+    }
+
+    /// `MSG`.
+    #[repr(C)]
+    #[derive(Default)]
+    struct Mensaje {
+        ventana: Ventana,
+        mensaje: u32,
+        w: usize,
+        l: isize,
+        hora: u32,
+        punto: [i32; 2],
+        _privado: u32,
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn RegisterClassW(clase: *const Clase) -> u16;
+        fn CreateWindowExW(
+            estilo_ex: u32,
+            clase: *const u16,
+            titulo: *const u16,
+            estilo: u32,
+            x: i32,
+            y: i32,
+            ancho: i32,
+            alto: i32,
+            padre: Ventana,
+            menu: isize,
+            modulo: isize,
+            dato: *const u8,
+        ) -> Ventana;
+        fn DefWindowProcW(ventana: Ventana, mensaje: u32, w: usize, l: isize) -> isize;
+        fn GetMessageW(mensaje: *mut Mensaje, ventana: Ventana, desde: u32, hasta: u32) -> i32;
+        fn DispatchMessageW(mensaje: *const Mensaje) -> isize;
+        fn PostMessageW(ventana: Ventana, mensaje: u32, w: usize, l: isize) -> i32;
+        fn LoadIconW(modulo: isize, nombre: usize) -> isize;
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetModuleHandleW(nombre: *const u16) -> isize;
+    }
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn Shell_NotifyIconW(orden: u32, datos: *const Datos) -> i32;
+    }
+
+    const SOLO_MENSAJES: Ventana = -3;
+    const HAY_AVISOS: u32 = 0x8001;
+    const DESDE_EL_ICONO: u32 = 0x8002;
+    const CLIC_IZQUIERDO: u32 = 0x0202;
+    const AVISO_CERRADO: u32 = 0x0404;
+    const CLIC_EN_AVISO: u32 = 0x0405;
+    const AGREGAR: u32 = 0;
+    const CAMBIAR: u32 = 1;
+    const QUITAR: u32 = 2;
+    /// Mensaje, icono, ayuda y aviso.
+    const TODOS_LOS_CAMPOS: u32 = 0x1 | 0x2 | 0x4 | 0x10;
+    /// Con el icono propio, en tamaño grande: sin decirlo, Windows rechaza el aviso.
+    const ICONO_PROPIO: u32 = 0x4 | 0x20;
+    /// Icono de respaldo del sistema (`IDI_APPLICATION`).
+    const ICONO_GENERICO: usize = 32512;
+
+    static COLA: Mutex<Vec<Aviso>> = Mutex::new(Vec::new());
+    static VENTANA: AtomicIsize = AtomicIsize::new(0);
+    static INICIADO: AtomicBool = AtomicBool::new(false);
+    static CON_ICONO: AtomicBool = AtomicBool::new(false);
+    /// Panel del aviso que está a la vista.
+    static A_LA_VISTA: Mutex<Option<usize>> = Mutex::new(None);
+
+    pub fn enviar(aviso: Aviso) {
+        COLA.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(aviso);
+        if !INICIADO.swap(true, Ordering::SeqCst) {
+            std::thread::spawn(atender);
+            return;
+        }
+        let ventana = VENTANA.load(Ordering::SeqCst);
+        // Si el hilo aún está creando la ventana, leerá la cola al terminar.
+        if ventana != 0 {
+            // SAFETY: solo deja un mensaje, sin punteros, en la cola de otra ventana.
+            unsafe { PostMessageW(ventana, HAY_AVISOS, 0, 0) };
+        }
+    }
+
+    pub fn terminar() {
+        let ventana = VENTANA.load(Ordering::SeqCst);
+        if ventana != 0 {
+            quitar_icono(ventana);
+        }
+    }
+
+    fn datos(ventana: Ventana) -> Datos {
+        Datos {
+            tamano: size_of::<Datos>() as u32,
+            ventana,
+            id: 1,
+            campos: 0,
+            mensaje: DESDE_EL_ICONO,
+            icono: 0,
+            ayuda: [0; 128],
+            estado: 0,
+            mascara: 0,
+            texto: [0; 256],
+            version: 0,
+            titulo: [0; 64],
+            opciones: ICONO_PROPIO,
+            guid: [0; 4],
+            icono_del_aviso: 0,
+        }
+    }
+
+    /// Copia un texto dejando siempre el cero final.
+    fn copiar<const N: usize>(texto: &str) -> [u16; N] {
+        let mut destino = [0; N];
+        let mut usados = 0;
+        for letra in texto.chars() {
+            let mut par = [0; 2];
+            let unidades = letra.encode_utf16(&mut par);
+            if usados + unidades.len() >= N {
+                break;
+            }
+            destino[usados..usados + unidades.len()].copy_from_slice(unidades);
+            usados += unidades.len();
+        }
+        destino
+    }
+
+    fn quitar_icono(ventana: Ventana) {
+        if CON_ICONO.swap(false, Ordering::SeqCst) {
+            // SAFETY: `Datos` tiene la disposición de `NOTIFYICONDATAW` y lleva su tamaño.
+            unsafe { Shell_NotifyIconW(QUITAR, &datos(ventana)) };
+        }
+    }
+
+    /// Muestra lo que haya en la cola. Windows enseña un aviso a la vez.
+    fn vaciar_cola(ventana: Ventana) {
+        let avisos = std::mem::take(&mut *COLA.lock().unwrap_or_else(PoisonError::into_inner));
+        for aviso in avisos {
+            let mut datos = datos(ventana);
+            datos.campos = TODOS_LOS_CAMPOS;
+            datos.ayuda = copiar("Krust");
+            datos.titulo = copiar(&aviso.titulo);
+            datos.texto = copiar(&aviso.texto);
+            // SAFETY: el icono sale del propio ejecutable (recurso 1) o del sistema, y `Datos`
+            // tiene la disposición de `NOTIFYICONDATAW` y lleva su tamaño.
+            unsafe {
+                datos.icono = LoadIconW(GetModuleHandleW(std::ptr::null()), 1);
+                if datos.icono == 0 {
+                    datos.icono = LoadIconW(0, ICONO_GENERICO);
+                }
+                datos.icono_del_aviso = datos.icono;
+                let orden = if CON_ICONO.load(Ordering::SeqCst) {
+                    CAMBIAR
+                } else {
+                    AGREGAR
+                };
+                if Shell_NotifyIconW(orden, &datos) != 0 {
+                    CON_ICONO.store(true, Ordering::SeqCst);
+                }
+            }
+            *A_LA_VISTA.lock().unwrap_or_else(PoisonError::into_inner) = Some(aviso.panel);
+        }
+    }
+
+    unsafe extern "system" fn procedimiento(
+        ventana: Ventana,
+        mensaje: u32,
+        w: usize,
+        l: isize,
+    ) -> isize {
+        match mensaje {
+            HAY_AVISOS => vaciar_cola(ventana),
+            DESDE_EL_ICONO => match l as u32 & 0xffff {
+                CLIC_EN_AVISO | CLIC_IZQUIERDO => {
+                    let panel = A_LA_VISTA
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .take();
+                    *CLIC.lock().unwrap_or_else(PoisonError::into_inner) = panel;
+                    if let Some(ctx) = CONTEXTO.get() {
+                        ctx.request_repaint_of(egui::ViewportId::ROOT);
+                    }
+                    quitar_icono(ventana);
+                }
+                AVISO_CERRADO => quitar_icono(ventana),
+                _ => {}
+            },
+            // SAFETY: se le pasan los mismos datos que dio el sistema.
+            _ => return unsafe { DefWindowProcW(ventana, mensaje, w, l) },
+        }
+        0
+    }
+
+    /// Hilo con la ventana invisible que recibe los clics.
+    fn atender() {
+        let nombre: [u16; 16] = copiar("krust_avisos");
+        // SAFETY: las estructuras tienen la disposición de la API y viven mientras se usan; el
+        // procedimiento es una función estática. La ventana es de este hilo, que atiende sus
+        // mensajes hasta que termina el programa.
+        unsafe {
+            let modulo = GetModuleHandleW(std::ptr::null());
+            let clase = Clase {
+                estilo: 0,
+                procedimiento,
+                _extra: [0; 2],
+                modulo,
+                _icono: 0,
+                _cursor: 0,
+                _fondo: 0,
+                _menu: std::ptr::null(),
+                nombre: nombre.as_ptr(),
+            };
+            RegisterClassW(&clase);
+            let ventana = CreateWindowExW(
+                0,
+                nombre.as_ptr(),
+                nombre.as_ptr(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                SOLO_MENSAJES,
+                0,
+                modulo,
+                std::ptr::null(),
+            );
+            if ventana == 0 {
+                return;
+            }
+            VENTANA.store(ventana, Ordering::SeqCst);
+            vaciar_cola(ventana);
+            let mut mensaje = Mensaje::default();
+            while GetMessageW(&mut mensaje, 0, 0, 0) > 0 {
+                DispatchMessageW(&mensaje);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod sistema {
+    //! Con el programa que trae cada sistema. No informan del clic.
+
+    use super::Aviso;
+
+    pub fn enviar(aviso: Aviso) {
+        let mut orden = if cfg!(target_os = "macos") {
+            let mut orden = std::process::Command::new("osascript");
+            // El texto va como argumento: dentro del guion se podría escapar de las comillas.
+            orden
+                .args(["-e", "on run argv"])
+                .args([
+                    "-e",
+                    "display notification (item 2 of argv) with title (item 1 of argv)",
+                ])
+                .args(["-e", "end run"]);
+            orden
+        } else {
+            let mut orden = std::process::Command::new("notify-send");
+            orden.args(["--app-name=Krust", "--"]);
+            orden
+        };
+        orden.arg(aviso.titulo).arg(aviso.texto);
+        let _ = aviso.panel;
+        std::thread::spawn(move || {
+            // Sin ese programa no hay avisos, y no es un fallo.
+            let _ = orden.output();
+        });
+    }
+
+    pub fn terminar() {}
+}

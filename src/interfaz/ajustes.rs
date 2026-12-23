@@ -998,6 +998,13 @@ impl Ajustes {
                 );
                 ui.end_row();
 
+                ui.label("Avisos");
+                ui.checkbox(
+                    &mut b.avisos,
+                    "Notificar cuando un agente termina o pide permiso y Krust está detrás",
+                );
+                ui.end_row();
+
                 ui.label("Editor para Ctrl+clic");
                 ui.vertical(|ui| {
                     ui.add(
@@ -1022,6 +1029,7 @@ impl Ajustes {
             b.panel_lateral = d.panel_lateral;
             b.confirmar_cierre = d.confirmar_cierre;
             b.permitir_osc52 = d.permitir_osc52;
+            b.avisos = d.avisos;
             b.editor = d.editor;
         });
     }

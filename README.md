@@ -28,6 +28,7 @@ En el Explorador: clic derecho en una carpeta, «Mostrar más opciones», «Abri
 | Ctrl+Mayús+T / +W | Nueva pestaña / cerrar panel |
 | Ctrl+Mayús+N | Mover la pestaña a una ventana nueva (también arrastrándola fuera de la barra) |
 | Ctrl+Mayús+D / +E | Dividir a la derecha / abajo |
+| Ctrl+Mayús+A | Ir al agente de IA que terminó o pide permiso |
 | Ctrl+Mayús+F | Buscar en el historial |
 | Ctrl+, | Ajustes |
 

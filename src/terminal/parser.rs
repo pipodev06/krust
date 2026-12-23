@@ -222,6 +222,22 @@ impl Perform for Manejador<'_> {
             self.grilla.directorio = ruta.trim_matches('"').chars().take(500).collect();
             return;
         }
+        // OSC 9 (`9;mensaje`) y OSC 777 (`777;notify;título;mensaje`) piden avisar al usuario. Con un
+        // número detrás, OSC 9 es otra cosa (`9;4` es una barra de progreso).
+        let mensaje = match params {
+            [b"9", primero, ..] if primero.iter().any(|c| !c.is_ascii_digit()) => &params[1..],
+            [b"777", b"notify", resto @ ..] => resto,
+            _ => &[],
+        };
+        if !mensaje.is_empty() {
+            let texto = mensaje
+                .iter()
+                .map(|m| String::from_utf8_lossy(m))
+                .collect::<Vec<_>>()
+                .join("; ");
+            self.grilla.mensaje = Some(texto.chars().take(200).collect());
+            return;
+        }
         // OSC 0 y 2 fijan el título de la ventana.
         if let [b"0" | b"2", titulo, ..] = params {
             self.grilla.titulo = String::from_utf8_lossy(titulo)
@@ -699,6 +715,18 @@ mod pruebas {
         assert_eq!(id(1), id(3), "un reinicio de SGR no corta el enlace");
         assert_eq!(id(4), 0, "la secuencia vacía termina el enlace");
         assert_eq!(g.direccion_de_enlace(id(1)), Some("https://x.com/p;q"));
+    }
+
+    #[test]
+    fn osc9_y_osc777_piden_un_aviso_y_el_progreso_no() {
+        let mut g = Grilla::nueva(20, 3);
+        let mut e = Emulador::nuevo();
+        e.procesar(&mut g, b"\x1b]9;4;1;50\x07\x1b]9;9;\"C:\\\"\x07");
+        assert!(g.mensaje.is_none());
+        e.procesar(&mut g, "\x1b]9;Terminé\x07".as_bytes());
+        assert_eq!(g.mensaje.take().as_deref(), Some("Terminé"));
+        e.procesar(&mut g, b"\x1b]777;notify;Codex;listo\x1b\\");
+        assert_eq!(g.mensaje.as_deref(), Some("Codex; listo"));
     }
 
     #[test]

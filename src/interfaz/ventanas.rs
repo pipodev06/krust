@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use egui::{ViewportCommand, ViewportId, ViewportInfo};
 
+use super::avisos;
 use super::{AplicacionKrust, Inicio, PAUSA_DE_GUARDADO, Traslado};
 use crate::sesion::{Guardian, PestanaGuardada, Sesion, Ventana};
 
@@ -106,6 +107,7 @@ impl Ventanas {
         self.principal.hay_otras = !self.separadas.is_empty();
         self.principal.mostrar(ui);
         self.compartir_configuracion();
+        self.compartir_agentes(&ctx);
         self.mudar_pestanas(&ctx);
         let cerrando = self.cerrar_ventanas(&ctx);
         self.mostrar_separadas(&ctx);
@@ -131,6 +133,47 @@ impl Ventanas {
             separada.abrir().tomar_configuracion(nueva.clone());
         }
         self.principal.tomar_configuracion(nueva);
+    }
+
+    /// Cada ventana conoce los agentes de las demás, y desde cualquiera se puede ir a ellos.
+    fn compartir_agentes(&mut self, ctx: &egui::Context) {
+        let mut salto = avisos::tomar_clic().or(self.principal.salto.take());
+        // En una ventana ajena ningún panel tiene el foco.
+        let ajenos = |a: &AplicacionKrust| {
+            let mut filas = a.agentes.clone();
+            filas.iter_mut().for_each(|f| f.activa = false);
+            filas
+        };
+        let mut todos = vec![ajenos(&self.principal)];
+        for separada in &self.separadas {
+            let mut aplicacion = separada.abrir();
+            salto = salto.or(aplicacion.salto.take());
+            todos.push(ajenos(&aplicacion));
+        }
+        let menos = |n: usize| {
+            let otras = todos.iter().enumerate().filter(|(i, _)| *i != n);
+            otras.flat_map(|(_, f)| f.iter().cloned()).collect()
+        };
+        self.principal.agentes_de_otras = menos(0);
+        for (n, separada) in self.separadas.iter().enumerate() {
+            separada.abrir().agentes_de_otras = menos(n + 1);
+        }
+        let Some(panel) = salto else {
+            return;
+        };
+        let destino = if self.principal.ir_a(panel) {
+            Some(ViewportId::ROOT)
+        } else {
+            self.separadas
+                .iter()
+                .find(|s| s.abrir().ir_a(panel))
+                .map(|s| s.id)
+        };
+        if let Some(destino) = destino {
+            ctx.send_viewport_cmd_to(destino, ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd_to(destino, ViewportCommand::Focus);
+            ctx.request_repaint_of(destino);
+        }
     }
 
     /// Atiende las pestañas que se soltaron fuera de su ventana o se separaron con el teclado.
@@ -326,6 +369,7 @@ impl Ventanas {
                 if aplicacion.termino()
                     || aplicacion.mudanza.is_some()
                     || aplicacion.configuracion_cambiada
+                    || aplicacion.salto.is_some()
                 {
                     ctx.request_repaint_of(ViewportId::ROOT);
                 } else {
@@ -410,6 +454,12 @@ impl Ventanas {
                 ctx.request_repaint_after(PAUSA_DE_GUARDADO);
             }
         }
+    }
+}
+
+impl Drop for Ventanas {
+    fn drop(&mut self) {
+        avisos::terminar();
     }
 }
 

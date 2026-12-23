@@ -31,6 +31,8 @@ pub enum Orden {
     Renombrar,
     /// Lleva la pestaña activa a una ventana nueva.
     Separar,
+    /// Va al siguiente agente que terminó o pide permiso.
+    SiguienteAgente,
     /// Salta al prompt anterior (-1) o al siguiente (1) según las marcas del shell.
     Marca(i8),
     /// Selecciona y copia la salida del último comando.
@@ -107,6 +109,7 @@ const DEFINICIONES: &[Definicion] = &[
     d("ampliar_panel", "ctrl+shift+z", Orden::Ampliar),
     d("renombrar_pestana", "ctrl+shift+r", Orden::Renombrar),
     d("separar_pestana", "ctrl+shift+n", Orden::Separar),
+    d("siguiente_agente", "ctrl+shift+a", Orden::SiguienteAgente),
     d("prompt_anterior", "ctrl+alt+arriba", Orden::Marca(-1)),
     d("prompt_siguiente", "ctrl+alt+abajo", Orden::Marca(1)),
     d("copiar_salida", "ctrl+shift+o", Orden::CopiarSalida),
@@ -193,6 +196,7 @@ fn etiqueta(orden: Orden) -> Option<&'static str> {
         Orden::Lateral => "Mostrar u ocultar el panel lateral",
         Orden::Renombrar => "Renombrar la pestaña",
         Orden::Separar => "Mover la pestaña a una ventana nueva",
+        Orden::SiguienteAgente => "Ir al agente que te espera",
         Orden::Ampliar => "Ampliar o restaurar el panel",
         Orden::Marca(-1) => "Ir al prompt anterior",
         Orden::Marca(_) => "Ir al prompt siguiente",

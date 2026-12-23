@@ -171,6 +171,8 @@ pub struct Grilla {
     enlaces_por_ignorar: usize,
     /// Texto que un programa pidió copiar al portapapeles (OSC 52); la aplicación lo recoge.
     pub portapapeles_osc52: Option<String>,
+    /// Aviso que un programa pidió mostrar (OSC 9 y 777); la aplicación lo recoge.
+    pub mensaje: Option<String>,
     /// Recompone las líneas partidas al cambiar el ancho; si no, se recortan o se rellenan.
     pub reflujo: bool,
     /// Marcas de prompt que anuncia el shell (OSC 133), de la más antigua a la más reciente.
@@ -299,6 +301,7 @@ impl Grilla {
             enlaces_libres: Vec::new(),
             enlaces_por_ignorar: 0,
             portapapeles_osc52: None,
+            mensaje: None,
             reflujo: true,
             marcas: Vec::new(),
         }

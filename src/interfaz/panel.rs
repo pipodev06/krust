@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use super::agentes::{self, Agente};
 use super::busqueda::Busqueda;
 use super::enlaces;
 use super::entrada;
@@ -56,6 +57,10 @@ pub struct Panel {
     /// Barra de búsqueda abierta en este panel.
     pub busqueda: Option<Busqueda>,
     ultima_salida: Instant,
+    /// Cuándo empezó a escribir después del último silencio.
+    inicio_de_trabajo: Instant,
+    /// Agente de IA que corre en el shell.
+    pub agente: Option<Agente>,
     campana_avisada: bool,
     contexto: egui::Context,
     ventana: VentanaActual,
@@ -151,6 +156,8 @@ impl Panel {
             aviso_actividad: Actividad::Ninguna,
             busqueda: None,
             ultima_salida: Instant::now(),
+            inicio_de_trabajo: Instant::now(),
+            agente: None,
             campana_avisada: false,
             contexto: contexto.clone(),
             ventana: VentanaActual::new(Mutex::new(contexto.viewport_id())),
@@ -190,7 +197,11 @@ impl Panel {
         while let Ok(evento) = sesion.receptor.try_recv() {
             match evento {
                 EventoPty::Datos(bytes) => {
-                    self.ultima_salida = Instant::now();
+                    let ahora = Instant::now();
+                    if ahora.duration_since(self.ultima_salida) >= SILENCIO {
+                        self.inicio_de_trabajo = ahora;
+                    }
+                    self.ultima_salida = ahora;
                     if self.aviso_actividad != Actividad::Campana {
                         self.aviso_actividad = Actividad::Trabajando;
                     }
@@ -317,18 +328,39 @@ impl Panel {
             .to_lowercase()
     }
 
-    /// Parece que aquí corre Claude Code: lo dice el título de la ventana o la pantalla.
-    pub fn es_agente(&self) -> bool {
-        self.sesion.is_some()
-            && (self.grilla.titulo.to_lowercase().contains("claude")
-                || self
-                    .texto_de_filas(0..self.grilla.filas)
-                    .contains("claude code"))
+    /// Actualiza qué agente corre aquí según los `programas` que cuelgan del shell. Devuelve `true`
+    /// si acaba de empezar uno.
+    pub fn reconocer_agente(&mut self, programas: &[String]) -> bool {
+        let nombre =
+            agentes::reconocer(programas, self.perfil.es_ssh(), &self.grilla.titulo, || {
+                self.texto_de_filas(0..self.grilla.filas)
+            });
+        if self.agente.as_ref().map(|a| a.nombre) == nombre {
+            return false;
+        }
+        self.agente = nombre.map(|nombre| Agente {
+            nombre,
+            desde: Instant::now(),
+            revisado: false,
+            base: None,
+        });
+        self.agente.is_some()
+    }
+
+    /// Cuánto duró la última tanda de salida, sin contar silencios largos.
+    pub fn duracion_de_trabajo(&self) -> Duration {
+        self.ultima_salida.duration_since(self.inicio_de_trabajo)
     }
 
     /// Un agente muestra una pregunta de permiso en las últimas filas de la pantalla.
     pub fn pide_permiso(&self) -> bool {
-        const PISTAS: [&str; 4] = ["do you want to", "esc to cancel", "(y/n)", "[y/n]"];
+        const PISTAS: [&str; 5] = [
+            "do you want to",
+            "would you like to",
+            "esc to cancel",
+            "(y/n)",
+            "[y/n]",
+        ];
         let filas = self.grilla.filas;
         let texto = self.texto_de_filas(filas.saturating_sub(15)..filas);
         PISTAS.iter().any(|p| texto.contains(p))

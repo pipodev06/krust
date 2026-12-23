@@ -159,6 +159,9 @@ pub struct Configuracion {
     pub confirmar_cierre: bool,
     /// Deja que los programas copien al portapapeles con OSC 52 (útil por SSH y en tmux).
     pub permitir_osc52: bool,
+    /// Avisa con una notificación del sistema cuando un agente termina o pide permiso y Krust no
+    /// está en primer plano.
+    pub avisos: bool,
     /// Al abrir, recupera las pestañas, paneles y carpetas de la vez anterior.
     pub restaurar_sesion: bool,
     /// Muestra el panel lateral (sesiones y archivos) al iniciar.
@@ -195,6 +198,7 @@ impl Default for Configuracion {
             editor: String::new(),
             confirmar_cierre: true,
             permitir_osc52: true,
+            avisos: true,
             restaurar_sesion: true,
             panel_lateral: false,
             reflujo_lineas: true,
@@ -241,6 +245,10 @@ confirmar_cierre = true
 
 # Dejar que los programas copien al portapapeles (OSC 52), por ejemplo desde tmux o por SSH
 permitir_osc52 = true
+
+# Notificación del sistema cuando un agente (Claude, Codex…) termina o pide permiso y Krust no
+# está en primer plano
+avisos = true
 
 # Al abrir, recuperar las pestañas, paneles y carpetas de la vez anterior (no la salida)
 restaurar_sesion = true

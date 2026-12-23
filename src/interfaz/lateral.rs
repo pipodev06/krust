@@ -5,13 +5,14 @@ use std::collections::{HashMap, HashSet};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
 
+use super::agentes::Agente;
 use super::arbol_git::{self, recortado};
+use super::consulta::Consulta;
 use super::enlaces::{self, Destino, Objetivo};
 use super::git;
 use super::tema::Paleta;
@@ -28,6 +29,7 @@ const REFRESCO: Duration = Duration::from_millis(1500);
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Vista {
     Sesiones,
+    Agentes,
     Archivos,
     Git,
     Perfiles,
@@ -59,12 +61,14 @@ pub enum Estado {
 }
 
 /// Una fila de la lista de sesiones.
+#[derive(Clone)]
 pub struct FilaSesion {
     pub pestana: usize,
     pub panel: usize,
     pub titulo: String,
     pub icono: &'static str,
-    pub agente: bool,
+    /// Nombre del agente de IA que corre en ella.
+    pub agente: Option<&'static str>,
     pub estado: Estado,
     pub activa: bool,
     /// Rama de git; si no hay, la carpeta o el servidor.
@@ -74,38 +78,35 @@ pub struct FilaSesion {
     pub inactiva: Duration,
 }
 
-/// Un dato que se consulta en otro hilo.
-struct Consulta<T> {
-    receptor: Receiver<Option<T>>,
-    /// `Some(None)` si falló.
-    dato: Option<Option<T>>,
+impl FilaSesion {
+    /// Un agente que terminó sin que lo vieras o que pide permiso.
+    pub fn te_espera(&self) -> bool {
+        self.agente.is_some()
+            && matches!(
+                self.estado,
+                Estado::PidePermiso | Estado::Campana | Estado::Lista
+            )
+    }
+
+    /// Primero lo que más urge.
+    pub fn urgencia(&self) -> u8 {
+        match self.estado {
+            Estado::PidePermiso => 0,
+            Estado::Campana => 1,
+            Estado::Lista => 2,
+            Estado::Escribiendo => 3,
+            Estado::Quieta => 4,
+        }
+    }
 }
 
-impl<T: Send + 'static> Consulta<T> {
-    fn nueva(ctx: &egui::Context, buscar: impl FnOnce() -> Option<T> + Send + 'static) -> Self {
-        let (emisor, receptor) = mpsc::channel();
-        let (ctx, ventana) = (ctx.clone(), ctx.viewport_id());
-        std::thread::spawn(move || {
-            // Si nadie espera ya la respuesta, no importa.
-            let _ = emisor.send(buscar());
-            ctx.request_repaint_of(ventana);
-        });
-        Self {
-            receptor,
-            dato: None,
-        }
-    }
-
-    fn revisar(&mut self) -> Option<&Option<T>> {
-        if self.dato.is_none() {
-            match self.receptor.try_recv() {
-                Ok(dato) => self.dato = Some(dato),
-                Err(TryRecvError::Disconnected) => self.dato = Some(None),
-                Err(TryRecvError::Empty) => {}
-            }
-        }
-        self.dato.as_ref()
-    }
+/// Lo que cambió en el repositorio desde que empezó un agente.
+struct Revision {
+    panel: usize,
+    /// Cuándo se pidió y la consulta en marcha.
+    pedida: Instant,
+    consulta: Option<Consulta<Vec<git::Cambio>>>,
+    cambios: Option<Vec<git::Cambio>>,
 }
 
 /// Diferencias de un archivo, abiertas sobre la terminal.
@@ -116,10 +117,10 @@ struct Diferencia {
 
 /// Lo que el usuario pidió en el panel lateral.
 pub enum Salida {
-    Ir {
-        pestana: usize,
-        panel: usize,
-    },
+    /// Ir a un panel, que puede estar en otra ventana.
+    Ir(usize),
+    /// Contar los cambios del agente de ese panel desde ahora.
+    MarcarRevisado(usize),
     Abrir(Destino),
     NuevaPestana(Perfil),
     /// Texto para el portapapeles (el hash de un commit).
@@ -155,6 +156,7 @@ pub struct Lateral {
     /// Commit desplegado en el árbol.
     detalle: Option<(String, Consulta<git::DetalleCommit>)>,
     diferencia: Option<Diferencia>,
+    revision: Option<Revision>,
     /// Rama de cada carpeta y cuándo se leyó.
     ramas: HashMap<String, (Instant, Option<String>)>,
 }
@@ -199,6 +201,7 @@ impl Lateral {
             aprobados: leer_aprobados(),
             detalle: None,
             diferencia: None,
+            revision: None,
             ramas: HashMap::new(),
         }
     }
@@ -309,11 +312,14 @@ impl Lateral {
         ui: &mut egui::Ui,
         paleta: &Paleta,
         filas: &[FilaSesion],
+        otras: &[FilaSesion],
+        enfocado: Option<(&mut Agente, String)>,
         perfiles: &[Perfil],
     ) -> Option<Salida> {
         let mut salida = None;
         ui.add_space(6.0);
-        self.elegir_vista(ui, paleta);
+        let esperan = filas.iter().chain(otras).any(FilaSesion::te_espera);
+        self.elegir_vista(ui, paleta, esperan);
         ui.separator();
         egui::ScrollArea::vertical()
             .id_salt(self.vista as u8)
@@ -321,6 +327,11 @@ impl Lateral {
             .show(ui, |ui| match self.vista {
                 Vista::Sesiones => {
                     if let Some(s) = sesiones(ui, paleta, filas) {
+                        salida = Some(s);
+                    }
+                }
+                Vista::Agentes => {
+                    if let Some(s) = self.agentes(ui, paleta, filas, otras, enfocado) {
                         salida = Some(s);
                     }
                 }
@@ -344,7 +355,8 @@ impl Lateral {
     }
 
     /// Botones de las vistas, siempre en una fila: si no caben, solo la activa lleva texto.
-    fn elegir_vista(&mut self, ui: &mut egui::Ui, paleta: &Paleta) {
+    /// `esperan`: algún agente te espera.
+    fn elegir_vista(&mut self, ui: &mut egui::Ui, paleta: &Paleta, esperan: bool) {
         const ALTO: f32 = 28.0;
         let vistas = [
             (
@@ -352,6 +364,7 @@ impl Lateral {
                 egui_phosphor::regular::TREE_STRUCTURE,
                 "Sesiones",
             ),
+            (Vista::Agentes, egui_phosphor::regular::SPARKLE, "Agentes"),
             (
                 Vista::Archivos,
                 egui_phosphor::regular::FILE_CODE,
@@ -369,7 +382,7 @@ impl Lateral {
                     + 42.0
             })
             .collect();
-        let todas = anchos.iter().sum::<f32>() + 12.0 <= ui.available_width();
+        let todas = anchos.iter().sum::<f32>() + 16.0 <= ui.available_width();
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             for ((vista, icono, nombre), ancho) in vistas.into_iter().zip(anchos) {
@@ -399,6 +412,13 @@ impl Lateral {
                     egui::FontId::proportional(16.0),
                     color,
                 );
+                if vista == Vista::Agentes && esperan {
+                    ui.painter().circle_filled(
+                        egui::pos2(rect.min.x + 26.0, rect.min.y + 7.0),
+                        3.5,
+                        paleta.advertencia,
+                    );
+                }
                 if con_texto {
                     ui.painter().text(
                         egui::pos2(rect.min.x + 30.0, rect.center().y),
@@ -611,40 +631,8 @@ impl Lateral {
             ui.weak(format!("Cambios pendientes ({})", estado.cambios.len()));
         }
         ui.spacing_mut().item_spacing.y = 2.0;
-        for cambio in &estado.cambios {
-            let (color, ayuda) = match cambio.estado {
-                'M' => (paleta.advertencia, "Modificado"),
-                'A' => (paleta.exito, "Agregado"),
-                '?' => (paleta.exito, "Nuevo, sin seguimiento"),
-                'D' => (paleta.peligro, "Borrado"),
-                'U' => (paleta.peligro, "En conflicto"),
-                'R' => (paleta.info, "Renombrado"),
-                _ => (paleta.info, "Cambiado"),
-            };
-            let resp = fila_de_archivo(
-                ui,
-                paleta,
-                Some((cambio.estado, color)),
-                &cambio.ruta,
-                cambio.lineas,
-            )
-            .on_hover_text(format!("{ayuda} · {}", cambio.ruta));
-            if !resp.clicked() {
-                continue;
-            }
-            if cambio.estado == '?' {
-                // Un archivo nuevo no tiene con qué compararse: se abre.
-                let ruta = estado.raiz.join(&cambio.ruta);
-                if !enlaces::es_de_red(&ruta) && ruta.is_file() {
-                    salida = Some(Salida::Abrir(Destino::Archivo {
-                        ruta,
-                        linea: None,
-                        columna: None,
-                    }));
-                }
-            } else {
-                self.abrir_diferencia(ui.ctx(), &estado.raiz, None, &cambio.ruta);
-            }
+        if let Some(cambio) = lista_de_cambios(ui, paleta, &estado.cambios) {
+            salida = self.abrir_cambio(ui.ctx(), &estado.raiz, git::Contra::Pendiente, cambio);
         }
         ui.add_space(8.0);
         ui.separator();
@@ -695,30 +683,238 @@ impl Lateral {
                 .rect;
             arbol_git::continuar(ui, paleta, fila, zona);
             if let Some(ruta) = elegido {
-                self.abrir_diferencia(ui.ctx(), &estado.raiz, Some(&commit.hash), &ruta);
+                self.abrir_diferencia(
+                    ui.ctx(),
+                    &estado.raiz,
+                    git::Contra::Commit(commit.hash.clone()),
+                    &ruta,
+                );
             }
         }
         salida
+    }
+
+    /// Abre las diferencias de un archivo cambiado, o el archivo si es nuevo.
+    fn abrir_cambio(
+        &mut self,
+        ctx: &egui::Context,
+        raiz: &Path,
+        contra: git::Contra,
+        cambio: &git::Cambio,
+    ) -> Option<Salida> {
+        if cambio.estado != '?' {
+            self.abrir_diferencia(ctx, raiz, contra, &cambio.ruta);
+            return None;
+        }
+        let ruta = raiz.join(&cambio.ruta);
+        (!enlaces::es_de_red(&ruta) && ruta.is_file()).then_some(Salida::Abrir(Destino::Archivo {
+            ruta,
+            linea: None,
+            columna: None,
+        }))
     }
 
     fn abrir_diferencia(
         &mut self,
         ctx: &egui::Context,
         raiz: &Path,
-        commit: Option<&str>,
+        contra: git::Contra,
         ruta: &str,
     ) {
-        let origen = match commit {
-            Some(hash) => hash.chars().take(7).collect(),
-            None => "cambios pendientes".to_owned(),
+        let origen = match &contra {
+            git::Contra::Commit(hash) => hash.chars().take(7).collect(),
+            git::Contra::Pendiente => "cambios pendientes".to_owned(),
+            git::Contra::Desde(_) => "cambios durante el agente".to_owned(),
         };
-        let (raiz, commit, archivo) = (raiz.to_owned(), commit.map(str::to_owned), ruta.to_owned());
+        let (raiz, archivo) = (raiz.to_owned(), ruta.to_owned());
         self.diferencia = Some(Diferencia {
             titulo: format!("{ruta} · {origen}"),
-            lineas: Consulta::nueva(ctx, move || {
-                git::diferencia(&raiz, commit.as_deref(), &archivo)
-            }),
+            lineas: Consulta::nueva(ctx, move || git::diferencia(&raiz, &contra, &archivo)),
         });
+    }
+
+    /// Repositorios aprobados, para consultarlos desde fuera del panel.
+    pub fn aprobados(&self) -> &HashSet<String> {
+        &self.aprobados
+    }
+
+    pub fn ver_agentes(&mut self) {
+        self.visible = true;
+        self.vista = Vista::Agentes;
+    }
+
+    /// Bandeja: los agentes de todas las ventanas, primero los que te esperan, y los cambios del
+    /// que tiene el foco.
+    fn agentes(
+        &mut self,
+        ui: &mut egui::Ui,
+        paleta: &Paleta,
+        filas: &[FilaSesion],
+        otras: &[FilaSesion],
+        enfocado: Option<(&mut Agente, String)>,
+    ) -> Option<Salida> {
+        let mut salida = None;
+        let mut agentes: Vec<(&FilaSesion, bool)> = filas
+            .iter()
+            .filter(|f| f.agente.is_some())
+            .map(|f| (f, false))
+            .chain(otras.iter().map(|f| (f, true)))
+            .collect();
+        if agentes.is_empty() {
+            ui.label("No hay agentes en marcha.");
+            ui.add_space(4.0);
+            ui.weak("Abre Claude, Codex, OpenCode u otro en una terminal y aparecerá aquí.");
+            return None;
+        }
+        agentes.sort_by_key(|(f, _)| f.urgencia());
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let mut grupo = None;
+        for (fila, de_otra) in agentes {
+            let espera = fila.te_espera();
+            if grupo != Some(espera) {
+                ui.add_space(if grupo.is_some() { 12.0 } else { 0.0 });
+                ui.weak(if espera { "Te esperan" } else { "Los demás" });
+                ui.add_space(6.0);
+                grupo = Some(espera);
+            } else {
+                ui.add_space(6.0);
+            }
+            let resp = tarjeta(ui, paleta, fila);
+            let resp = if de_otra {
+                resp.on_hover_text("Está en otra ventana")
+            } else {
+                resp
+            };
+            if resp.clicked() {
+                salida = Some(Salida::Ir(fila.panel));
+            }
+        }
+        let activa = filas.iter().find(|f| f.activa && f.agente.is_some());
+        if let (Some(fila), Some((agente, carpeta))) = (activa, enfocado) {
+            ui.add_space(14.0);
+            ui.separator();
+            let revisado = self.revision(ui, paleta, fila.panel, agente, &carpeta);
+            salida = salida.or(revisado);
+        }
+        salida
+    }
+
+    /// Lo que cambió en el repositorio desde que empezó el agente del panel con foco.
+    fn revision(
+        &mut self,
+        ui: &mut egui::Ui,
+        paleta: &Paleta,
+        panel: usize,
+        agente: &mut Agente,
+        carpeta: &str,
+    ) -> Option<Salida> {
+        const CADA: Duration = Duration::from_secs(3);
+        let titulo = if agente.revisado {
+            "Cambios desde tu revisión".to_owned()
+        } else {
+            format!("Cambios desde que empezó {}", agente.nombre)
+        };
+        ui.add_space(6.0);
+        ui.label(egui::RichText::new(titulo).color(paleta.texto))
+            .on_hover_text(
+                "Todo lo que cambió en el repositorio en ese tiempo, también lo que hayas \
+                 cambiado tú u otro agente.",
+            );
+        ui.add_space(2.0);
+        ui.weak(match arbol_git::hace(agente.desde.elapsed().as_secs()) {
+            tiempo if tiempo == "ahora" => "Hace menos de un minuto".to_owned(),
+            tiempo => format!("Hace {tiempo}"),
+        });
+        ui.add_space(6.0);
+        let base = match agente.base.as_mut().map(Consulta::revisar) {
+            Some(Some(Some(base))) => base.clone(),
+            Some(None) => {
+                ui.weak("Consultando git…");
+                return None;
+            }
+            Some(Some(None)) | None => {
+                return match git::repositorio_de(carpeta, &self.aprobados) {
+                    None => {
+                        ui.weak("Esta carpeta no es un repositorio git.");
+                        None
+                    }
+                    Some((raiz, false)) => {
+                        ui.weak(format!("Para ver sus cambios, confía en {}. La configuración de un repositorio puede ejecutar programas.", raiz.display()));
+                        ui.add_space(4.0);
+                        ui.button("Confiar y seguir cambios")
+                            .clicked()
+                            .then_some(Salida::Confiar(raiz))
+                    }
+                    Some((_, true)) => ui
+                        .button("Seguir cambios desde ahora")
+                        .clicked()
+                        .then_some(Salida::MarcarRevisado(panel)),
+                };
+            }
+        };
+        let revision = match &mut self.revision {
+            Some(r) if r.panel == panel => r,
+            otra => otra.insert(Revision {
+                panel,
+                pedida: Instant::now(),
+                consulta: None,
+                cambios: None,
+            }),
+        };
+        if let Some(Some(cambios)) = revision.consulta.as_mut().and_then(Consulta::tomar) {
+            revision.cambios = Some(cambios);
+            revision.consulta = None;
+        }
+        if revision.cambios.is_none() && revision.consulta.is_none()
+            || revision.pedida.elapsed() >= CADA
+        {
+            let base = base.clone();
+            revision.pedida = Instant::now();
+            revision.consulta = Some(Consulta::nueva(ui.ctx(), move || git::cambios_desde(&base)));
+        }
+        let Some(cambios) = revision.cambios.take() else {
+            ui.weak("Consultando git…");
+            return None;
+        };
+        let mut salida = None;
+        if cambios.is_empty() {
+            ui.weak("Todavía no cambió ningún archivo.");
+        } else {
+            let (mas, menos) = cambios
+                .iter()
+                .filter_map(|c| c.lineas)
+                .fold((0, 0), |(a, b), (mas, menos)| (a + mas, b + menos));
+            let archivos = match cambios.len() {
+                1 => "1 archivo".to_owned(),
+                n => format!("{n} archivos"),
+            };
+            ui.weak(format!("{archivos} · +{mas} −{menos}"));
+            ui.add_space(4.0);
+            if let Some(cambio) = lista_de_cambios(ui, paleta, &cambios) {
+                let contra = git::Contra::Desde(base.clone());
+                salida = self.abrir_cambio(ui.ctx(), &base.raiz, contra, cambio);
+            }
+            ui.add_space(8.0);
+            if ui
+                .button(format!(
+                    "{}  Marcar como revisado",
+                    egui_phosphor::regular::CHECK
+                ))
+                .on_hover_text("Vacía esta lista: desde ahora solo verás lo que cambie después. No toca tus archivos.")
+                .clicked()
+            {
+                salida = Some(Salida::MarcarRevisado(panel));
+            }
+        }
+        if let Some(revision) = &mut self.revision {
+            revision.cambios = Some(cambios);
+        }
+        salida
+    }
+
+    /// Olvida los cambios que se muestran: la base es otra.
+    pub fn olvidar_revision(&mut self) {
+        self.revision = None;
     }
 
     /// Prueba en segundo plano si el servidor del perfil acepta conexiones en su puerto.
@@ -842,6 +1038,39 @@ impl Lateral {
     }
 }
 
+/// Archivos cambiados. Devuelve el que se eligió.
+fn lista_de_cambios<'a>(
+    ui: &mut egui::Ui,
+    paleta: &Paleta,
+    cambios: &'a [git::Cambio],
+) -> Option<&'a git::Cambio> {
+    let mut elegido = None;
+    ui.spacing_mut().item_spacing.y = 2.0;
+    for cambio in cambios {
+        let (color, ayuda) = match cambio.estado {
+            'M' => (paleta.advertencia, "Modificado"),
+            'A' => (paleta.exito, "Agregado"),
+            '?' => (paleta.exito, "Nuevo, sin seguimiento"),
+            'D' => (paleta.peligro, "Borrado"),
+            'U' => (paleta.peligro, "En conflicto"),
+            'R' => (paleta.info, "Renombrado"),
+            _ => (paleta.info, "Cambiado"),
+        };
+        let resp = fila_de_archivo(
+            ui,
+            paleta,
+            Some((cambio.estado, color)),
+            &cambio.ruta,
+            cambio.lineas,
+        )
+        .on_hover_text(format!("{ayuda} · {}", cambio.ruta));
+        if resp.clicked() {
+            elegido = Some(cambio);
+        }
+    }
+    elegido
+}
+
 /// Autor, mensaje y archivos de un commit. Devuelve el archivo que se eligió.
 fn detalle_de_commit(
     ui: &mut egui::Ui,
@@ -940,10 +1169,7 @@ fn sesiones(ui: &mut egui::Ui, paleta: &Paleta, filas: &[FilaSesion]) -> Option<
         }
         anterior = Some(fila.pestana);
         if tarjeta(ui, paleta, fila).clicked() {
-            salida = Some(Salida::Ir {
-                pestana: fila.pestana,
-                panel: fila.panel,
-            });
+            salida = Some(Salida::Ir(fila.panel));
         }
     }
     salida
@@ -970,7 +1196,7 @@ fn tarjeta(ui: &mut egui::Ui, paleta: &Paleta, fila: &FilaSesion) -> egui::Respo
         egui::Stroke::new(1.0, borde),
         egui::StrokeKind::Inside,
     );
-    let (icono, color_icono) = if fila.agente {
+    let (icono, color_icono) = if fila.agente.is_some() {
         (egui_phosphor::regular::SPARKLE, paleta.primario)
     } else if fila.activa {
         (fila.icono, paleta.primario)
@@ -986,6 +1212,7 @@ fn tarjeta(ui: &mut egui::Ui, paleta: &Paleta, fila: &FilaSesion) -> egui::Respo
     );
 
     let (accion, color) = match fila.estado {
+        Estado::Quieta if fila.agente.is_some() => ("en espera", None),
         Estado::Quieta => ("", None),
         Estado::Escribiendo => ("trabajando", Some(paleta.info)),
         Estado::Lista => ("listo", Some(paleta.exito)),
@@ -1017,7 +1244,7 @@ fn tarjeta(ui: &mut egui::Ui, paleta: &Paleta, fila: &FilaSesion) -> egui::Respo
     );
 
     let mut partes = Vec::new();
-    let quien = if fila.agente { "Claude" } else { "" };
+    let quien = fila.agente.unwrap_or_default();
     let que = format!("{quien} {accion}");
     if !que.trim().is_empty() {
         partes.push(que.trim().to_owned());

@@ -6,9 +6,10 @@
 //! `core.fsmonitor`), y la carpeta la anuncia la salida de la terminal: solo se consultan los
 //! repositorios que el usuario aprobó.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::SystemTime;
 
 /// Máximo de archivos cambiados que se listan.
 const MAX_CAMBIOS: usize = 200;
@@ -254,6 +255,117 @@ fn leer_inicio(ruta: &Path) -> Option<String> {
     Some(texto)
 }
 
+/// Cómo estaba un repositorio en un momento dado, para saber qué cambió después.
+#[derive(Clone)]
+pub struct Base {
+    pub raiz: PathBuf,
+    /// Último commit que había.
+    hash: String,
+    /// Archivos que ya tenían cambios, con su fecha y tamaño (`None` si estaban borrados).
+    previos: HashMap<String, Option<(SystemTime, u64)>>,
+}
+
+/// El árbol vacío de git: con qué comparar un repositorio sin commits.
+const ARBOL_VACIO: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+fn huella(ruta: &Path) -> Option<(SystemTime, u64)> {
+    let datos = std::fs::symlink_metadata(ruta).ok()?;
+    Some((datos.modified().ok()?, datos.len()))
+}
+
+/// Carpeta principal del repositorio de `directorio`, si es local. Dice si está aprobado.
+pub fn repositorio_de(directorio: &str, aprobados: &HashSet<String>) -> Option<(PathBuf, bool)> {
+    let directorio = Path::new(directorio);
+    if directorio.as_os_str().is_empty() || super::enlaces::es_de_red(directorio) {
+        return None;
+    }
+    let raiz = buscar_raiz(directorio)?.to_owned();
+    let aprobado = aprobados.contains(&clave_de(&raiz));
+    Some((raiz, aprobado))
+}
+
+/// Anota cómo está ahora el repositorio de `directorio`, si está aprobado. Solo lee.
+pub fn tomar_base(directorio: &str, aprobados: &HashSet<String>) -> Option<Base> {
+    let (raiz, aprobado) = repositorio_de(directorio, aprobados)?;
+    if !aprobado || remite_a_la_red(&raiz) {
+        return None;
+    }
+    let hash = git(&raiz, &raiz, &["rev-parse", "--verify", "HEAD"])
+        .map_or_else(|_| ARBOL_VACIO.to_owned(), |t| t.trim().to_owned());
+    let previos = archivos_distintos(&raiz, &hash)?
+        .into_iter()
+        .map(|c| {
+            let huella = huella(&raiz.join(&c.ruta));
+            (c.ruta, huella)
+        })
+        .collect();
+    Some(Base {
+        raiz,
+        hash,
+        previos,
+    })
+}
+
+/// Archivos que cambiaron después de tomar la base, estén en un commit o no.
+pub fn cambios_desde(base: &Base) -> Option<Vec<Cambio>> {
+    let mut cambios = archivos_distintos(&base.raiz, &base.hash)?;
+    cambios.retain(|c| match base.previos.get(&c.ruta) {
+        Some(antes) => *antes != huella(&base.raiz.join(&c.ruta)),
+        None => true,
+    });
+    cambios.truncate(MAX_CAMBIOS);
+    Some(cambios)
+}
+
+/// Archivos que no están igual que en un commit, incluidos los nuevos sin seguimiento.
+fn archivos_distintos(raiz: &Path, hash: &str) -> Option<Vec<Cambio>> {
+    let mut argumentos = vec!["diff"];
+    argumentos.extend(SIN_PROGRAMAS);
+    argumentos.extend(["--raw", "--numstat", "--ignore-submodules=all", hash, "--"]);
+    let mut cambios = parsear_distintos(&git(raiz, raiz, &argumentos).ok()?);
+    let nuevos = git(raiz, raiz, &["ls-files", "--others", "--exclude-standard"]).ok()?;
+    cambios.extend(nuevos.lines().map(|ruta| Cambio {
+        estado: '?',
+        ruta: ruta.trim_matches('"').to_owned(),
+        lineas: None,
+    }));
+    Some(cambios)
+}
+
+/// Salida de `git diff --raw --numstat`: primero el estado de cada archivo y luego sus líneas.
+fn parsear_distintos(texto: &str) -> Vec<Cambio> {
+    let mut cambios: Vec<Cambio> = texto
+        .lines()
+        .filter_map(|linea| {
+            let (datos, ruta) = linea.strip_prefix(':')?.split_once('\t')?;
+            Some(Cambio {
+                estado: datos.rsplit(' ').next()?.chars().next()?,
+                ruta: ruta.trim_matches('"').to_owned(),
+                lineas: None,
+            })
+        })
+        .collect();
+    let numeros: HashMap<String, Option<(u32, u32)>> = parsear_numeros(texto)
+        .into_iter()
+        .map(|a| (a.ruta, a.lineas))
+        .collect();
+    for cambio in &mut cambios {
+        cambio.lineas = numeros.get(&cambio.ruta).copied().flatten();
+    }
+    cambios
+}
+
+/// Con qué se compara un archivo.
+#[derive(Clone)]
+pub enum Contra {
+    /// Los cambios sin commit.
+    Pendiente,
+    /// Lo que hizo un commit.
+    Commit(String),
+    /// Todo lo que cambió desde una base.
+    Desde(Base),
+}
+
 /// Autor, mensaje completo y archivos de un commit. En una unión, respecto a su primer padre.
 pub fn detalle(raiz: &Path, hash: &str) -> Option<DetalleCommit> {
     let mut argumentos = vec!["show", "-m", "--first-parent"];
@@ -269,14 +381,18 @@ pub fn detalle(raiz: &Path, hash: &str) -> Option<DetalleCommit> {
     })
 }
 
-/// Diferencias de un archivo: las de un commit o, sin él, las pendientes.
-pub fn diferencia(raiz: &Path, commit: Option<&str>, ruta: &str) -> Option<Vec<String>> {
-    let mut argumentos = match commit {
-        Some(_) => vec!["show", "-m", "--first-parent", "--format="],
-        None => vec!["diff"],
+/// Diferencias de un archivo, en líneas.
+pub fn diferencia(raiz: &Path, contra: &Contra, ruta: &str) -> Option<Vec<String>> {
+    let (mut argumentos, hash) = match contra {
+        Contra::Pendiente => (vec!["diff"], "HEAD"),
+        Contra::Commit(hash) => (
+            vec!["show", "-m", "--first-parent", "--format="],
+            hash.as_str(),
+        ),
+        Contra::Desde(base) => (vec!["diff"], base.hash.as_str()),
     };
     argumentos.extend(SIN_PROGRAMAS);
-    argumentos.extend([commit.unwrap_or("HEAD"), "--", ruta]);
+    argumentos.extend([hash, "--", ruta]);
     let texto = git(raiz, raiz, &argumentos).ok()?;
     // La cabecera (`diff --git`, `index`, `---`, `+++`) repite el nombre del archivo.
     let mut lineas: Vec<String> = texto
@@ -502,7 +618,8 @@ mod pruebas {
                 let detalle = detalle(&e.raiz, &commit.hash).unwrap();
                 assert!(!detalle.autor.is_empty());
                 if let Some(archivo) = detalle.archivos.first() {
-                    let lineas = diferencia(&e.raiz, Some(&commit.hash), &archivo.ruta);
+                    let lineas =
+                        diferencia(&e.raiz, &Contra::Commit(commit.hash.clone()), &archivo.ruta);
                     assert!(!lineas.unwrap().is_empty());
                 }
             }
@@ -511,6 +628,61 @@ mod pruebas {
                 panic!("la carpeta del proyecto es local y está aprobada")
             }
         }
+    }
+
+    #[test]
+    fn la_base_separa_lo_que_ya_estaba_de_lo_que_cambia_despues() {
+        let carpeta = std::env::temp_dir().join(format!("krust_base_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&carpeta);
+        std::fs::create_dir_all(&carpeta).unwrap();
+        let orden = |args: &[&str]| git(&carpeta, &carpeta, args);
+        if orden(&["init", "-q"]).is_err() {
+            return;
+        }
+        let escribir = |nombre: &str, texto: &str| {
+            std::fs::write(carpeta.join(nombre), texto).unwrap();
+        };
+        let confirmar = || {
+            orden(&["add", "-A"]).unwrap();
+            let autor = ["-c", "user.name=x", "-c", "user.email=x@example.com"];
+            let args = [&autor[..], &["commit", "-qm", "x"]].concat();
+            orden(&args).unwrap();
+        };
+        for nombre in ["a", "b", "c", "d"] {
+            escribir(nombre, "uno\n");
+        }
+        confirmar();
+        escribir("a", "uno\nantes\n");
+        escribir("b", "uno\nantes\n");
+        escribir("nuevo_de_antes", "x\n");
+
+        let texto = carpeta.to_string_lossy().into_owned();
+        let aprobados = HashSet::from([clave_de(&carpeta)]);
+        assert!(tomar_base(&texto, &HashSet::new()).is_none());
+        let base = tomar_base(&texto, &aprobados).unwrap();
+        assert!(cambios_desde(&base).unwrap().is_empty());
+
+        escribir("b", "uno\nantes\ndespués\n");
+        escribir("c", "dos\n");
+        std::fs::remove_file(carpeta.join("d")).unwrap();
+        escribir("nuevo", "x\n");
+        let ver = || {
+            let mut vistos: Vec<(char, String)> = cambios_desde(&base)
+                .unwrap()
+                .into_iter()
+                .map(|c| (c.estado, c.ruta))
+                .collect();
+            vistos.sort_by(|a, b| a.1.cmp(&b.1));
+            vistos
+        };
+        let esperados = [('M', "b"), ('M', "c"), ('D', "d"), ('?', "nuevo")];
+        assert_eq!(ver(), esperados.map(|(e, r)| (e, r.to_owned())));
+        // Aunque el agente haga commit, sus cambios siguen a la vista.
+        confirmar();
+        assert!(ver().contains(&('A', "nuevo".to_owned())));
+        let lineas = diferencia(&base.raiz, &Contra::Desde(base.clone()), "c").unwrap();
+        assert!(lineas.contains(&"+dos".to_owned()));
+        std::fs::remove_dir_all(carpeta).ok();
     }
 
     #[test]

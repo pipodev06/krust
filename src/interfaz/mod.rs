@@ -1,10 +1,13 @@
 //! Ventana: pestañas, paneles divididos, barra de estado y atajos.
 
+mod agentes;
 mod ajustes;
 mod arbol_git;
 mod atajos;
+mod avisos;
 mod busqueda;
 mod comandos;
+mod consulta;
 mod disposicion;
 mod enlaces;
 mod entrada;
@@ -31,6 +34,7 @@ use crate::argumentos::Argumentos;
 use crate::configuracion::{AnchoPestanas, Configuracion, Perfil, falta_powershell_7};
 use crate::sesion::{Guardian, NodoGuardado, PestanaGuardada, Sesion};
 use atajos::{Orden, Tabla};
+use consulta::Consulta;
 use disposicion::{Eje, Nodo};
 use panel::Actividad;
 use panel::Panel;
@@ -78,6 +82,9 @@ const ANCHO_DE_BOTONES: f32 = 330.0;
 
 /// Cada cuánto se vuelven a consultar los perfiles que se muestran.
 const VIGENCIA_DE_PERFILES: Duration = Duration::from_secs(5);
+
+/// Lo que un agente debe haber trabajado para avisar que terminó: menos es solo que se redibujó.
+const TRABAJO_MINIMO: Duration = Duration::from_secs(4);
 
 /// Cuánto se ve una nota en la barra de estado.
 const DURACION_DE_NOTA: Duration = Duration::from_secs(6);
@@ -138,6 +145,16 @@ pub struct AplicacionKrust {
     enfocada_en: Instant,
     /// Centro horizontal de cada pestaña en la barra.
     centros: Vec<f32>,
+    /// Consulta en marcha de los programas de cada shell, y cuándo se hizo la última.
+    procesos: Option<Consulta<HashMap<u32, Vec<String>>>>,
+    procesos_en: Instant,
+    /// Sesiones de esta ventana en este cuadro, y las que tienen un agente.
+    filas: Vec<lateral::FilaSesion>,
+    agentes: Vec<lateral::FilaSesion>,
+    /// Agentes de las demás ventanas.
+    agentes_de_otras: Vec<lateral::FilaSesion>,
+    /// Panel de otra ventana al que hay que ir.
+    salto: Option<usize>,
 }
 
 /// Qué se quiere cerrar cuando se pide confirmación.
@@ -267,6 +284,12 @@ impl AplicacionKrust {
             configuracion_cambiada: false,
             enfocada_en: Instant::now(),
             centros: Vec::new(),
+            procesos: None,
+            procesos_en: Instant::now(),
+            filas: Vec::new(),
+            agentes: Vec::new(),
+            agentes_de_otras: Vec::new(),
+            salto: None,
         }
     }
 
@@ -761,6 +784,11 @@ impl AplicacionKrust {
                 };
             }
             Orden::Renombrar => self.pedir_renombrar(self.activa),
+            Orden::SiguienteAgente => {
+                if !self.ir_al_siguiente_agente() {
+                    self.mostrar_nota(ctx, "Ningún agente te espera.");
+                }
+            }
             Orden::Separar => {
                 let pestana = &self.pestanas[self.activa];
                 let aviso = if pestana.ajustes {
@@ -771,10 +799,7 @@ impl AplicacionKrust {
                     None
                 };
                 match aviso {
-                    Some(texto) => {
-                        self.nota = Some((texto.to_owned(), Instant::now() + DURACION_DE_NOTA));
-                        ctx.request_repaint_after(DURACION_DE_NOTA);
-                    }
+                    Some(texto) => self.mostrar_nota(ctx, texto),
                     None => {
                         self.mudanza = Some(Mudanza {
                             pestana: pestana.id,
@@ -959,8 +984,38 @@ impl AplicacionKrust {
         };
         let mut pendiente = None;
         let mut avisar = false;
+        // Con otra ventana de Krust delante basta con las señales de la bandeja.
+        let krust_detras =
+            ctx.input(|i| !i.raw.viewports.values().any(|v| v.focused.unwrap_or(false)));
+        let notificar = self.configuracion.avisos && krust_detras;
         for (id, panel) in &mut self.paneles {
-            avisar |= panel.actualizar_aviso(a_la_vista.contains(id), &mut pendiente);
+            let cambio = panel.actualizar_aviso(a_la_vista.contains(id), &mut pendiente);
+            avisar |= cambio;
+            let mensaje = panel.grilla.mensaje.take();
+            if !notificar {
+                continue;
+            }
+            let titulo = titulo_panel(panel);
+            let agente = panel.agente.as_ref().map(|a| a.nombre);
+            if let Some(mensaje) = mensaje {
+                // El título lo pone Krust: el mensaje es de un programa y podría engañar.
+                avisos::mostrar(
+                    ctx,
+                    agente.unwrap_or("Terminal"),
+                    &format!("{titulo}: {mensaje}"),
+                    *id,
+                );
+            } else if let Some(agente) = agente
+                && cambio
+            {
+                if panel.pide_permiso() {
+                    avisos::mostrar(ctx, &format!("{agente} pide permiso"), &titulo, *id);
+                } else if panel.aviso_actividad == Actividad::Campana
+                    || panel.duracion_de_trabajo() >= TRABAJO_MINIMO
+                {
+                    avisos::mostrar(ctx, &format!("{agente} terminó"), &titulo, *id);
+                }
+            }
         }
         if avisar && !ventana_activa {
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
@@ -1088,9 +1143,8 @@ impl AplicacionKrust {
             .map_or_else(|| "Terminal".to_owned(), titulo_panel)
     }
 
-    /// Panel lateral a la izquierda: sesiones de todas las pestañas y archivos del panel con foco.
-    fn dibujar_lateral(&mut self, ui: &mut egui::Ui, paleta: &tema::Paleta) {
-        let ctx = ui.ctx().clone();
+    /// Una fila por panel, con su estado.
+    fn calcular_filas(&mut self) -> Vec<lateral::FilaSesion> {
         let activa = self.activa;
         let enfocado = self.pestanas[activa].enfocado;
         let mut filas = Vec::new();
@@ -1102,8 +1156,8 @@ impl AplicacionKrust {
                 let Some(panel) = self.paneles.get(&id) else {
                     continue;
                 };
-                let agente = panel.es_agente();
-                let estado = if agente && panel.pide_permiso() {
+                let agente = panel.agente.as_ref().map(|a| a.nombre);
+                let estado = if agente.is_some() && panel.pide_permiso() {
                     lateral::Estado::PidePermiso
                 } else {
                     match panel.aviso_actividad {
@@ -1136,6 +1190,109 @@ impl AplicacionKrust {
                 });
             }
         }
+        filas
+    }
+
+    /// Mira de vez en cuando qué programas corren en los paneles con actividad, para saber en
+    /// cuáles hay un agente.
+    fn vigilar_agentes(&mut self, ctx: &egui::Context) {
+        const CADA: Duration = Duration::from_secs(2);
+        const ACTIVO: Duration = Duration::from_secs(10);
+        if let Some(resultado) = self.procesos.as_mut().and_then(Consulta::tomar) {
+            self.procesos = None;
+            let programas = resultado.unwrap_or_default();
+            let mut nuevos = Vec::new();
+            for (id, panel) in &mut self.paneles {
+                let suyos = panel.pid().and_then(|pid| programas.get(&pid));
+                if panel.reconocer_agente(suyos.map_or(&[], Vec::as_slice)) {
+                    nuevos.push(*id);
+                }
+            }
+            for id in nuevos {
+                self.tomar_base(ctx, id);
+            }
+        }
+        // Sin actividad no pudo empezar ni terminar ninguno, y Krust sigue en reposo.
+        if self.procesos.is_some() || !self.paneles.values().any(|p| p.inactiva() < ACTIVO) {
+            return;
+        }
+        let pasado = self.procesos_en.elapsed();
+        if pasado < CADA {
+            ctx.request_repaint_after(CADA - pasado);
+            return;
+        }
+        self.procesos_en = Instant::now();
+        let pids: Vec<u32> = self.paneles.values().filter_map(Panel::pid).collect();
+        self.procesos = Some(Consulta::nueva(ctx, move || {
+            Some(crate::pty::programas_dentro(&pids))
+        }));
+    }
+
+    /// Los cambios del agente de ese panel se cuentan desde ahora.
+    fn tomar_base(&mut self, ctx: &egui::Context, id: usize) {
+        let aprobados = self.lateral.aprobados().clone();
+        let Some(panel) = self.paneles.get_mut(&id) else {
+            return;
+        };
+        let carpeta = panel.carpeta().unwrap_or_default();
+        if let Some(agente) = &mut panel.agente {
+            agente.base = Some(Consulta::nueva(ctx, move || {
+                git::tomar_base(&carpeta, &aprobados)
+            }));
+        }
+        self.lateral.olvidar_revision();
+    }
+
+    /// Pone el foco en un panel. `false` si no es de esta ventana.
+    fn ir_a(&mut self, panel: usize) -> bool {
+        let Some(indice) = self
+            .pestanas
+            .iter()
+            .position(|p| p.nodo.hojas().contains(&panel))
+        else {
+            return false;
+        };
+        self.activa = indice;
+        let pestana = &mut self.pestanas[indice];
+        if pestana.ampliado != Some(panel) {
+            pestana.ampliado = None;
+        }
+        pestana.enfocado = panel;
+        true
+    }
+
+    /// Va a un panel, aunque esté en otra ventana.
+    fn saltar_a(&mut self, panel: usize) {
+        if !self.ir_a(panel) {
+            self.salto = Some(panel);
+        }
+    }
+
+    /// Va al agente que más urge. `false` si ninguno espera.
+    fn ir_al_siguiente_agente(&mut self) -> bool {
+        let siguiente = self
+            .agentes
+            .iter()
+            .chain(&self.agentes_de_otras)
+            .filter(|f| f.te_espera() && !f.activa)
+            .min_by_key(|f| f.urgencia())
+            .map(|f| f.panel);
+        if let Some(panel) = siguiente {
+            self.saltar_a(panel);
+        }
+        siguiente.is_some()
+    }
+
+    fn mostrar_nota(&mut self, ctx: &egui::Context, texto: &str) {
+        self.nota = Some((texto.to_owned(), Instant::now() + DURACION_DE_NOTA));
+        ctx.request_repaint_after(DURACION_DE_NOTA);
+    }
+
+    /// Panel lateral a la izquierda: sesiones de todas las pestañas y archivos del panel con foco.
+    fn dibujar_lateral(&mut self, ui: &mut egui::Ui, paleta: &tema::Paleta) {
+        let ctx = ui.ctx().clone();
+        let enfocado = self.pestanas[self.activa].enfocado;
+        let filas = std::mem::take(&mut self.filas);
         if let Some(panel) = self.paneles.get(&enfocado) {
             let inicial = panel.carpeta().unwrap_or_default();
             self.lateral
@@ -1148,22 +1305,42 @@ impl AplicacionKrust {
             .size_range(230.0..=520.0)
             .resizable(true)
             .show(ui, |ui| {
-                salida = self.lateral.mostrar(ui, paleta, &filas, &perfiles);
+                let agente = self.paneles.get_mut(&enfocado).and_then(|p| {
+                    let carpeta = p.carpeta().unwrap_or_default();
+                    p.agente.as_mut().map(|a| (a, carpeta))
+                });
+                let otras = &self.agentes_de_otras;
+                salida = self
+                    .lateral
+                    .mostrar(ui, paleta, &filas, otras, agente, &perfiles);
             });
         // Los estados cambian con el tiempo (silencio, permisos): se vuelve a mirar cada segundo.
         ctx.request_repaint_after(std::time::Duration::from_secs(1));
         match salida {
-            Some(lateral::Salida::Ir { pestana, panel }) => {
-                self.activa = pestana;
-                if self.pestanas[pestana].ampliado != Some(panel) {
-                    self.pestanas[pestana].ampliado = None;
+            Some(lateral::Salida::Ir(panel)) => self.saltar_a(panel),
+            Some(lateral::Salida::MarcarRevisado(panel)) => {
+                let agente = self.paneles.get_mut(&panel).and_then(|p| p.agente.as_mut());
+                if let Some(agente) = agente {
+                    agente.desde = Instant::now();
+                    agente.revisado = true;
                 }
-                self.pestanas[pestana].enfocado = panel;
+                self.tomar_base(&ctx, panel);
             }
             Some(lateral::Salida::Copiar(texto)) => ctx.copy_text(texto),
             Some(lateral::Salida::Confiar(raiz)) => {
                 if let Err(error) = self.lateral.confiar(&raiz) {
                     self.aviso = Some(error);
+                }
+                // Los agentes que ya corrían en repositorios sin aprobar aún no tienen base.
+                let mut sin_base = Vec::new();
+                for (id, panel) in &mut self.paneles {
+                    let base = panel.agente.as_mut().and_then(|a| a.base.as_mut());
+                    if matches!(base.map(Consulta::revisar), Some(Some(None))) {
+                        sin_base.push(*id);
+                    }
+                }
+                for id in sin_base {
+                    self.tomar_base(&ctx, id);
                 }
             }
             Some(lateral::Salida::NuevaPestana(perfil)) => self.nueva_pestana_con(&ctx, perfil),
@@ -1540,7 +1717,15 @@ impl AplicacionKrust {
         }
     }
 
-    fn dibujar_estado(&self, ui: &mut egui::Ui, paleta: &tema::Paleta) {
+    /// Barra de estado. Devuelve `true` si se hizo clic en el resumen de los agentes.
+    fn dibujar_estado(&self, ui: &mut egui::Ui, paleta: &tema::Paleta) -> bool {
+        let mut clic = false;
+        let agentes = || self.agentes.iter().chain(&self.agentes_de_otras);
+        let esperan = agentes().filter(|f| f.te_espera()).count();
+        let trabajan = agentes()
+            .filter(|f| f.estado == lateral::Estado::Escribiendo)
+            .count();
+        let total = agentes().count();
         let enfocado = self.paneles.get(&self.pestanas[self.activa].enfocado);
         let aviso = self
             .aviso
@@ -1569,9 +1754,43 @@ impl AplicacionKrust {
                             .color(paleta.texto_tenue),
                         );
                     }
+                    if total > 0 {
+                        let cuenta = |n, uno: &str, varios: &str| {
+                            (n > 0).then(|| format!("{n} {}", if n == 1 { uno } else { varios }))
+                        };
+                        let partes: Vec<String> = [
+                            cuenta(esperan, "te espera", "te esperan"),
+                            cuenta(trabajan, "trabaja", "trabajan"),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                        let texto = if partes.is_empty() {
+                            cuenta(total, "agente", "agentes").unwrap_or_default()
+                        } else {
+                            partes.join(" · ")
+                        };
+                        let color = if esperan > 0 {
+                            paleta.advertencia
+                        } else {
+                            paleta.texto_tenue
+                        };
+                        let texto = format!("{}  {texto}", egui_phosphor::regular::SPARKLE);
+                        ui.add_space(8.0);
+                        clic = ui
+                            .add(
+                                egui::Label::new(egui::RichText::new(texto).color(color))
+                                    .selectable(false)
+                                    .sense(egui::Sense::CLICK),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text("Agentes: ir al que te espera")
+                            .clicked();
+                    }
                 });
             });
         });
+        clic
     }
 
     /// Dibuja los paneles de la pestaña activa, las barras entre ellos y gestiona el foco.
@@ -1816,7 +2035,15 @@ impl AplicacionKrust {
             }
         }
 
+        self.vigilar_agentes(&ctx);
         self.revisar_avisos(&ctx);
+        if self.lateral.visible || self.paneles.values().any(|p| p.agente.is_some()) {
+            self.filas = self.calcular_filas();
+            let con_agente = self.filas.iter().filter(|f| f.agente.is_some());
+            self.agentes = con_agente.cloned().collect();
+        } else {
+            self.agentes.clear();
+        }
 
         let enfocado = self.pestanas[self.activa].enfocado;
         self.avisar_foco(&ctx, enfocado);
@@ -1836,7 +2063,9 @@ impl AplicacionKrust {
         if self.pestanas.is_empty() {
             return;
         }
-        self.dibujar_estado(ui, paleta);
+        if self.dibujar_estado(ui, paleta) && !self.ir_al_siguiente_agente() {
+            self.lateral.ver_agentes();
+        }
         if self.lateral.visible {
             self.dibujar_lateral(ui, paleta);
         }
