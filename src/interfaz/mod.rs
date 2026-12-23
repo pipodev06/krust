@@ -28,6 +28,8 @@ use panel::Panel;
 
 /// Una pestaña: sus paneles repartidos en un árbol y cuál tiene el foco.
 struct Pestana {
+    /// Identificador fijo: la posición cambia al mover o cerrar pestañas.
+    id: usize,
     nodo: Nodo,
     enfocado: usize,
     /// Es la pestaña de ajustes: no tiene shell, su única hoja es `SIN_PANEL`.
@@ -62,7 +64,7 @@ pub struct AplicacionKrust {
     confirmacion: Option<Confirmacion>,
     /// Paleta de comandos abierta.
     paleta_comandos: Option<comandos::Paleta>,
-    /// Pestaña que se está renombrando y el texto escrito hasta ahora.
+    /// Identificador de la pestaña que se está renombrando y el texto escrito hasta ahora.
     renombrando: Option<(usize, String)>,
     /// Programas que cuelgan de los shells al pedir cerrar, para mostrarlos en el aviso.
     programas_en_uso: Vec<String>,
@@ -74,6 +76,7 @@ pub struct AplicacionKrust {
 #[derive(Clone, Copy)]
 enum Confirmacion {
     Ventana,
+    /// Identificador de la pestaña, no su posición.
     Pestana(usize),
     Panel(usize),
 }
@@ -166,9 +169,20 @@ impl AplicacionKrust {
         aplicacion
     }
 
-    fn crear_panel(&mut self, ctx: &egui::Context, perfil: Perfil) -> usize {
+    /// Identificador sin usar, para un panel o una pestaña.
+    fn nuevo_id(&mut self) -> usize {
         let id = self.siguiente_id;
         self.siguiente_id += 1;
+        id
+    }
+
+    /// Posición actual de la pestaña con ese identificador, si sigue abierta.
+    fn posicion_de(&self, id: usize) -> Option<usize> {
+        self.pestanas.iter().position(|p| p.id == id)
+    }
+
+    fn crear_panel(&mut self, ctx: &egui::Context, perfil: Perfil) -> usize {
+        let id = self.nuevo_id();
         self.paneles
             .insert(id, Panel::nuevo(ctx, &self.configuracion, perfil));
         id
@@ -181,7 +195,9 @@ impl AplicacionKrust {
 
     fn nueva_pestana_con(&mut self, ctx: &egui::Context, perfil: Perfil) {
         let id = self.crear_panel(ctx, perfil);
+        let id_pestana = self.nuevo_id();
         self.pestanas.push(Pestana {
+            id: id_pestana,
             nodo: Nodo::Hoja(id),
             enfocado: id,
             ajustes: false,
@@ -198,7 +214,9 @@ impl AplicacionKrust {
             return;
         }
         self.ajustes.abrir(&self.configuracion);
+        let id = self.nuevo_id();
         self.pestanas.push(Pestana {
+            id,
             nodo: Nodo::Hoja(SIN_PANEL),
             enfocado: SIN_PANEL,
             ajustes: true,
@@ -294,7 +312,7 @@ impl AplicacionKrust {
         let ids = self.pestanas[indice].nodo.hojas();
         let ocupada = self.hay_algo_en_uso(&ids);
         if self.configuracion.confirmar_cierre && ocupada {
-            self.confirmacion = Some(Confirmacion::Pestana(indice));
+            self.confirmacion = Some(Confirmacion::Pestana(self.pestanas[indice].id));
         } else {
             self.cerrar_pestana(ctx, indice);
         }
@@ -305,9 +323,13 @@ impl AplicacionKrust {
         if !ctx.input(|i| i.viewport().close_requested()) || self.cierre_confirmado {
             return;
         }
+        if !self.configuracion.confirmar_cierre {
+            return;
+        }
         let todos: Vec<usize> = self.paneles.keys().copied().collect();
-        let en_uso = self.paneles.len() > 1 || self.hay_algo_en_uso(&todos);
-        if self.configuracion.confirmar_cierre && en_uso {
+        // Se consulta siempre: también llena la lista de programas que muestra el aviso.
+        let ocupado = self.hay_algo_en_uso(&todos);
+        if ocupado || self.paneles.len() > 1 {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.confirmacion = Some(Confirmacion::Ventana);
         }
@@ -318,6 +340,16 @@ impl AplicacionKrust {
         let Some(que) = self.confirmacion else {
             return;
         };
+        // Lo que se iba a cerrar pudo terminar solo mientras el aviso estaba abierto.
+        let sigue_abierto = match que {
+            Confirmacion::Ventana => true,
+            Confirmacion::Pestana(id) => self.posicion_de(id).is_some(),
+            Confirmacion::Panel(id) => self.paneles.contains_key(&id),
+        };
+        if !sigue_abierto {
+            self.confirmacion = None;
+            return;
+        }
         let en_marcha = if self.programas_en_uso.is_empty() {
             String::new()
         } else {
@@ -371,9 +403,12 @@ impl AplicacionKrust {
                 self.cierre_confirmado = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
-            Confirmacion::Pestana(i) if i < self.pestanas.len() => self.cerrar_pestana(ctx, i),
+            Confirmacion::Pestana(id) => {
+                if let Some(indice) = self.posicion_de(id) {
+                    self.cerrar_pestana(ctx, indice);
+                }
+            }
             Confirmacion::Panel(id) => self.cerrar_panel(ctx, id),
-            Confirmacion::Pestana(_) => {}
         }
     }
 
@@ -468,14 +503,14 @@ impl AplicacionKrust {
         if pestana.ajustes {
             return;
         }
-        self.renombrando = Some((indice, self.titulo_de(pestana)));
+        self.renombrando = Some((pestana.id, self.titulo_de(pestana)));
     }
 
     fn mostrar_renombrar(&mut self, ctx: &egui::Context) {
-        let Some((indice, texto)) = &mut self.renombrando else {
+        let Some((id, texto)) = &mut self.renombrando else {
             return;
         };
-        let indice = *indice;
+        let id = *id;
         let mut decision = None;
         egui::Window::new("Renombrar pestaña")
             .collapsible(false)
@@ -505,7 +540,7 @@ impl AplicacionKrust {
         };
         let escrito = texto.trim().chars().take(60).collect::<String>();
         self.renombrando = None;
-        if guardar && let Some(pestana) = self.pestanas.get_mut(indice) {
+        if guardar && let Some(pestana) = self.pestanas.iter_mut().find(|p| p.id == id) {
             pestana.nombre = (!escrito.is_empty()).then_some(escrito);
         }
     }
@@ -1398,7 +1433,11 @@ fn cargar_fuente(ctx: &egui::Context, ruta: &str) -> Option<String> {
     }
     let bytes = match std::fs::read(ruta) {
         Ok(bytes) => bytes,
-        Err(e) => return Some(format!("No se pudo leer la fuente «{ruta}»: {e}")),
+        Err(e) => {
+            // Sin la fuente del usuario siguen haciendo falta las de base, que traen los iconos.
+            ctx.set_fonts(fuentes_base());
+            return Some(format!("No se pudo leer la fuente «{ruta}»: {e}"));
+        }
     };
     let mut fuentes = fuentes_base();
     fuentes.font_data.insert(

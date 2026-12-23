@@ -74,7 +74,12 @@ pub fn buscar(celdas: &[char], columna: usize) -> Option<Enlace> {
 
 fn clasificar(texto: &str) -> Option<Objetivo> {
     for esquema in ["http://", "https://"] {
-        if texto.len() > esquema.len() && texto[..esquema.len()].eq_ignore_ascii_case(esquema) {
+        // `get` y no un corte directo: el límite puede caer dentro de una letra con tilde.
+        if texto.len() > esquema.len()
+            && texto
+                .get(..esquema.len())
+                .is_some_and(|inicio| inicio.eq_ignore_ascii_case(esquema))
+        {
             return Some(Objetivo::Url(texto.to_owned()));
         }
     }
@@ -302,6 +307,15 @@ mod pruebas {
             buscar(&fila("a  b"), 1).is_none(),
             "un espacio no es enlace"
         );
+    }
+
+    #[test]
+    fn las_palabras_con_tilde_no_cortan_una_letra() {
+        for palabra in ["operación", "ñandúes", "áéíóúáéíóú", "aplicación"] {
+            assert!(buscar(&fila(palabra), 2).is_none(), "{palabra}");
+        }
+        let e = buscar(&fila("sesión/operación.rs"), 2).unwrap();
+        assert_eq!((e.inicio, e.fin), (0, 19));
     }
 
     #[test]
