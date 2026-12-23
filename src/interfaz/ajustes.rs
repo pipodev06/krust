@@ -1,7 +1,8 @@
 //! Ajustes como pestaña: secciones a la izquierda y las opciones a la derecha. Editan una
-//! copia de la configuración; «Guardar» la escribe y la aplica en vivo.
+//! copia de la configuración, que se escribe y se aplica sola tras cada cambio.
 
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 
@@ -11,14 +12,15 @@ use crate::configuracion::{
 };
 use crate::terminal::grilla::FormaCursor;
 
+/// Pausa sin cambios tras la que se guarda.
+const PAUSA: Duration = Duration::from_millis(400);
+
 /// Lo que el usuario pidió en la pestaña de ajustes.
 pub enum Resultado {
-    /// Pulsó «Guardar»: esta es la configuración nueva, ya escrita en el archivo.
+    /// Cambió algo: esta es la configuración nueva, ya escrita en el archivo.
     Guardada(Box<Configuracion>),
     /// Pulsó «Recargar»: hay que leer de nuevo el archivo.
     Recargar,
-    /// Pulsó «Descartar y cerrar».
-    Cerrar,
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +46,13 @@ impl Seccion {
 #[derive(Default)]
 pub struct Ajustes {
     borrador: Configuracion,
+    /// Como estaba al abrir la pestaña, para poder volver atrás.
+    inicial: Configuracion,
+    /// Lo último que se guardó.
+    guardada: Configuracion,
+    /// El borrador en el cuadro anterior, y cuándo cambió si aún no se guarda.
+    visto: Configuracion,
+    cambiado: Option<Instant>,
     mensaje: Option<String>,
     seccion: Seccion,
     /// Fuentes `.ttf`/`.otf` encontradas: (nombre, ruta).
@@ -122,18 +131,51 @@ fn buscar_fuentes() -> Vec<(String, String)> {
     encontradas
 }
 
+/// Lo que se guarda de un borrador: sin los argumentos que aún están en blanco.
+fn preparar(borrador: &Configuracion) -> Configuracion {
+    let mut nueva = borrador.clone();
+    for perfil in &mut nueva.perfiles {
+        perfil.argumentos.retain(|a| !a.is_empty());
+    }
+    nueva
+}
+
+fn comprobar(nueva: &Configuracion) -> Result<(), String> {
+    for perfil in &nueva.perfiles {
+        if !perfil.color.is_empty() && !super::es_color_valido(&perfil.color) {
+            return Err(format!(
+                "El color del perfil «{}» debe ser #rrggbb.",
+                perfil.nombre
+            ));
+        }
+    }
+    atajos::validar(&nueva.atajos)
+}
+
 impl Ajustes {
     /// Empieza a editar una copia de la configuración vigente.
     pub fn abrir(&mut self, actual: &Configuracion) {
-        self.borrador = actual.clone();
+        self.inicial = actual.clone();
+        self.tomar(actual);
         self.mensaje = None;
         self.fuentes = buscar_fuentes();
         self.falta_powershell = falta_powershell_7();
     }
 
-    /// Dibuja la pestaña de ajustes dentro de `ui`.
-    pub fn mostrar(&mut self, ui: &mut egui::Ui) -> Option<Resultado> {
+    fn tomar(&mut self, actual: &Configuracion) {
+        self.borrador = actual.clone();
+        self.guardada = actual.clone();
+        self.visto = actual.clone();
+        self.cambiado = None;
+    }
+
+    /// Dibuja la pestaña de ajustes dentro de `ui`. `actual` es la configuración vigente.
+    pub fn mostrar(&mut self, ui: &mut egui::Ui, actual: &Configuracion) -> Option<Resultado> {
         let mut resultado = None;
+        // Cambió desde fuera (el zoom con el teclado): sin esto, lo próximo que se guarde lo desharía.
+        if *actual != self.guardada && preparar(&self.borrador) == self.guardada {
+            self.tomar(actual);
+        }
 
         egui::Panel::bottom("ajustes_pie").show(ui, |ui| {
             ui.add_space(6.0);
@@ -141,13 +183,15 @@ impl Ajustes {
                 ui.colored_label(ui.visuals().error_fg_color, mensaje);
             }
             ui.horizontal(|ui| {
-                if ui.button("Guardar").clicked() {
-                    resultado = self.guardar();
+                let hay_cambios = self.borrador != self.inicial;
+                if ui
+                    .add_enabled(hay_cambios, egui::Button::new("Deshacer cambios"))
+                    .on_hover_text("Vuelve a como estaba al abrir esta pestaña")
+                    .clicked()
+                {
+                    self.borrador = self.inicial.clone();
                 }
-                if ui.button("Descartar y cerrar").clicked() {
-                    resultado = Some(Resultado::Cerrar);
-                }
-                ui.weak("Los cambios se aplican en vivo al guardar.");
+                ui.weak("Los cambios se guardan y se aplican solos.");
             });
             ui.add_space(6.0);
         });
@@ -185,32 +229,47 @@ impl Ajustes {
                     }
                 });
         });
-        resultado
+        resultado.or_else(|| self.guardar_solo(ui.ctx()))
     }
 
-    /// Valida y escribe el borrador; si hay un error lo muestra y no cierra nada.
-    fn guardar(&mut self) -> Option<Resultado> {
-        for perfil in &mut self.borrador.perfiles {
-            perfil.argumentos.retain(|a| !a.is_empty());
-            if !perfil.color.is_empty() && !super::es_color_valido(&perfil.color) {
-                self.mensaje = Some(format!(
-                    "El color del perfil «{}» debe ser #rrggbb.",
-                    perfil.nombre
-                ));
-                return None;
-            }
+    /// Guarda el borrador cuando el usuario hace una pausa: no con cada letra ni a mitad de un
+    /// arrastre.
+    fn guardar_solo(&mut self, ctx: &egui::Context) -> Option<Resultado> {
+        if self.borrador != self.visto {
+            self.visto = self.borrador.clone();
+            self.cambiado = Some(Instant::now());
         }
-        if let Err(error) = atajos::validar(&self.borrador.atajos) {
-            self.mensaje = Some(error);
+        let cambiado = self.cambiado?;
+        if cambiado.elapsed() < PAUSA || ctx.input(|i| i.pointer.any_down()) {
+            ctx.request_repaint_after(PAUSA);
             return None;
         }
-        match self.borrador.guardar() {
+        self.guardar_pendiente()
+            .map(|nueva| Resultado::Guardada(Box::new(nueva)))
+    }
+
+    /// Hay un cambio que espera la pausa para guardarse.
+    pub fn hay_pendiente(&self) -> bool {
+        self.cambiado.is_some()
+    }
+
+    /// Escribe ya lo que falte guardar y devuelve la configuración nueva. Si algo no es válido, lo
+    /// dice y no guarda.
+    pub fn guardar_pendiente(&mut self) -> Option<Configuracion> {
+        self.cambiado = None;
+        let nueva = preparar(&self.borrador);
+        if nueva == self.guardada {
+            self.mensaje = None;
+            return None;
+        }
+        match comprobar(&nueva).and_then(|()| nueva.guardar()) {
             Ok(()) => {
                 self.mensaje = None;
-                Some(Resultado::Guardada(Box::new(self.borrador.clone())))
+                self.guardada = nueva.clone();
+                Some(nueva)
             }
             Err(error) => {
-                self.mensaje = Some(error);
+                self.mensaje = Some(format!("Sin guardar. {error}"));
                 None
             }
         }

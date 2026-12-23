@@ -545,6 +545,9 @@ impl AplicacionKrust {
         else {
             return;
         };
+        if id == SIN_PANEL {
+            self.terminar_ajustes(ctx);
+        }
         self.paneles.remove(&id);
         let pestana = &mut self.pestanas[indice];
         let nodo = std::mem::replace(&mut pestana.nodo, Nodo::Hoja(usize::MAX));
@@ -989,6 +992,15 @@ impl AplicacionKrust {
         }
     }
 
+    /// Guarda lo que quedara a medias en los ajustes al salir de ellos.
+    fn terminar_ajustes(&mut self, ctx: &egui::Context) {
+        if self.ajustes.hay_pendiente()
+            && let Some(nueva) = self.ajustes.guardar_pendiente()
+        {
+            self.aplicar_configuracion(ctx, nueva);
+        }
+    }
+
     /// Aplica en vivo la configuración guardada desde los ajustes.
     fn aplicar_configuracion(&mut self, ctx: &egui::Context, nueva: Configuracion) {
         tema::aplicar(ctx, &nueva);
@@ -1174,14 +1186,23 @@ impl AplicacionKrust {
                                 AnchoPestanas::Fijo => self.configuracion.ancho_pestana,
                             };
                             let tam = egui::vec2(ancho, 28.0);
-                            let (rect, resp) =
-                                ui.allocate_exact_size(tam, egui::Sense::CLICK | egui::Sense::DRAG);
+                            let (_, rect) = ui.allocate_space(tam);
+                            // Identidad propia y no por posición: si no, al reordenar, el arrastre
+                            // pasaría a la vecina y las dos se intercambiarían en cada cuadro.
+                            let resp = ui.interact(
+                                rect,
+                                egui::Id::unique(("pestana", self.pestanas[i].id)),
+                                egui::Sense::CLICK | egui::Sense::DRAG,
+                            );
                             rects_pestanas.push(rect);
                             if activa && mostrar_activa {
                                 ui.scroll_to_rect(rect, None);
                             }
                             if resp.dragged() {
                                 arrastrada = Some(i);
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                                // Cerca del borde, la barra avanza con la pestaña.
+                                ui.scroll_to_rect(rect, None);
                             }
                             let rect_cerrar = egui::Rect::from_min_size(
                                 egui::pos2(rect.max.x - 24.0, rect.min.y),
@@ -1459,17 +1480,13 @@ impl AplicacionKrust {
     /// Contenido de la pestaña de ajustes y qué hacer con lo que el usuario decida.
     fn dibujar_ajustes(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        match self.ajustes.mostrar(ui) {
+        match self.ajustes.mostrar(ui, &self.configuracion) {
             Some(ajustes::Resultado::Guardada(nueva)) => self.aplicar_configuracion(&ctx, *nueva),
             Some(ajustes::Resultado::Recargar) => {
                 let (nueva, aviso) = Configuracion::cargar();
                 self.aplicar_configuracion(&ctx, nueva);
                 self.ajustes.abrir(&self.configuracion);
                 self.aviso = aviso.or(self.aviso.take());
-            }
-            Some(ajustes::Resultado::Cerrar) => {
-                let indice = self.activa;
-                self.cerrar_pestana(&ctx, indice);
             }
             None => {}
         }
@@ -1738,6 +1755,9 @@ impl eframe::App for AplicacionKrust {
         }
         // Al cerrar la ventana no habrá otro cuadro: se guarda sin esperar.
         let cerrando = ctx.input(|i| i.viewport().close_requested());
+        if cerrando || self.pestanas.get(self.activa).is_some_and(|p| !p.ajustes) {
+            self.terminar_ajustes(&ctx);
+        }
         self.guardar_sesion(&ctx, cerrando);
     }
 }
@@ -1968,7 +1988,84 @@ fn bordes_de_ventana(ui: &mut egui::Ui, paleta: &tema::Paleta) {
 }
 #[cfg(test)]
 mod pruebas {
-    use super::nombre_corto;
+    use super::*;
+
+    #[test]
+    fn arrastrar_una_pestana_la_deja_en_su_nuevo_lugar() {
+        let ctx = egui::Context::default();
+        let inexistente = Perfil {
+            nombre: "Nada".to_owned(),
+            programa: "krust-programa-inexistente".to_owned(),
+            ..Default::default()
+        };
+        let configuracion = Configuracion {
+            perfiles: vec![inexistente.clone()],
+            ssh_desde_config: false,
+            ..Default::default()
+        };
+        let mut app = AplicacionKrust::nueva(
+            &ctx,
+            Inicio {
+                configuracion,
+                aviso: None,
+                argumentos: Argumentos::default(),
+                guardian: None,
+                anterior: None,
+                primera_vez: false,
+            },
+        );
+        app.agregar_pestana(&ctx, inexistente.clone(), None);
+        app.agregar_pestana(&ctx, inexistente, None);
+        // Anchos distintos: es el caso en el que una vecina podría volver a intercambiarse.
+        for (pestana, nombre) in app
+            .pestanas
+            .iter_mut()
+            .zip(["a", "una bastante larga", "c"])
+        {
+            pestana.nombre = Some(nombre.to_owned());
+        }
+        let ids: Vec<usize> = app.pestanas.iter().map(|p| p.id).collect();
+
+        let cuadro = |app: &mut AplicacionKrust, eventos: Vec<egui::Event>| {
+            let entrada = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 600.0),
+                )),
+                events: eventos,
+                ..Default::default()
+            };
+            let paleta = tema::paleta_actual(&ctx);
+            ctx.run_ui(entrada, |ui| app.dibujar_pestanas(ui, paleta))
+                .textures_delta
+                .clear();
+        };
+        let boton = |x: f32, pressed| egui::Event::PointerButton {
+            pos: egui::pos2(x, 16.0),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mover = |x: f32| egui::Event::PointerMoved(egui::pos2(x, 16.0));
+
+        cuadro(&mut app, vec![mover(20.0)]);
+        cuadro(&mut app, vec![boton(20.0, true)]);
+        let mut ordenes = Vec::new();
+        for paso in 1..=60 {
+            cuadro(&mut app, vec![mover(20.0 + paso as f32 * 6.0)]);
+            ordenes.push(app.pestanas.iter().map(|p| p.id).collect::<Vec<_>>());
+        }
+        // Quieta con el botón pulsado, tampoco se mueve.
+        for _ in 0..5 {
+            cuadro(&mut app, vec![]);
+            ordenes.push(app.pestanas.iter().map(|p| p.id).collect());
+        }
+        cuadro(&mut app, vec![boton(380.0, false)]);
+        ordenes.dedup();
+        let (a, b, c) = (ids[0], ids[1], ids[2]);
+        assert_eq!(ordenes, [vec![a, b, c], vec![b, a, c], vec![b, c, a]]);
+        assert_eq!(app.pestanas[app.activa].id, a);
+    }
 
     #[test]
     fn deja_solo_el_programa_de_una_ruta_de_ejecutable() {
