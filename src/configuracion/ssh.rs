@@ -131,30 +131,38 @@ pub fn hosts_del_equipo() -> Vec<String> {
     hosts_de_texto(&config_del_equipo())
 }
 
+/// Opciones de `ssh` que llevan un valor.
+const CON_VALOR: &str = "BbcDEeFIiJLlmOoPpQRSWw";
+
 /// Máquina y puerto a los que se conectaría `ssh` con estos argumentos, resolviendo el alias con
 /// `HostName` y `Port` del archivo de configuración. `None` si no se encuentra un destino.
 pub fn destino_de_argumentos(argumentos: &[String], config: &str) -> Option<(String, u16)> {
     let mut puerto: Option<u16> = None;
     let mut destino: Option<&str> = None;
     let mut i = 0;
-    while i < argumentos.len() {
-        let a = argumentos[i].as_str();
-        if a == "-p" {
-            puerto = argumentos.get(i + 1).and_then(|p| p.parse().ok());
-            i += 2;
-        } else if let Some(p) = a.strip_prefix("-p") {
-            puerto = p.parse().ok();
-            i += 1;
-        } else if matches!(
-            a,
-            "-i" | "-o" | "-l" | "-J" | "-F" | "-L" | "-R" | "-D" | "-b"
-        ) {
-            i += 2;
-        } else if a.starts_with('-') {
-            i += 1;
-        } else {
+    while let Some(a) = argumentos.get(i) {
+        i += 1;
+        let Some(letras) = a.strip_prefix('-').filter(|l| !l.is_empty()) else {
+            // Tras el destino puede haber más opciones; el siguiente argumento suelto ya es la
+            // orden que se ejecuta en el servidor.
+            if destino.is_some() {
+                break;
+            }
             destino = Some(a);
-            i += 1;
+            continue;
+        };
+        // Las opciones se pueden juntar (`-tp 2200`); la que lleva valor cierra el grupo.
+        if let Some((k, letra)) = letras.char_indices().find(|(_, c)| CON_VALOR.contains(*c)) {
+            let pegado = &letras[k + 1..];
+            let valor = if pegado.is_empty() {
+                i += 1;
+                argumentos.get(i - 1).map(String::as_str)
+            } else {
+                Some(pegado)
+            };
+            if letra == 'p' {
+                puerto = valor.and_then(|v| v.parse().ok());
+            }
         }
     }
     let destino = destino?;
@@ -226,6 +234,18 @@ Match host x
             Some(("otro.com".into(), 2200))
         );
         assert_eq!(destino_de_argumentos(&a(&["-v"]), config), None);
+        // Lo que sigue al destino es la orden remota, y `-E` lleva valor.
+        assert_eq!(
+            destino_de_argumentos(
+                &a(&["-E", "a.log", "-tp", "2200", "web", "tmux", "a"]),
+                config
+            ),
+            Some(("10.0.0.5".into(), 2200))
+        );
+        assert_eq!(
+            destino_de_argumentos(&a(&["web", "-p", "23", "htop"]), config),
+            Some(("10.0.0.5".into(), 23))
+        );
     }
 
     #[test]

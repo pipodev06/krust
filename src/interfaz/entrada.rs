@@ -128,10 +128,18 @@ fn procesar_tecla(
             if m.ctrl && !m.alt {
                 if let [letra @ b'A'..=b'Z'] = nombre.as_bytes() {
                     entrada.bytes.push(letra - b'A' + 1);
+                    return;
                 }
-            } else if m.alt && !m.ctrl && nombre.chars().count() == 1 {
-                // Alt + carácter: ESC y luego el carácter, que llega como evento de texto.
-                entrada.bytes.push(0x1b);
+                let control = match tecla {
+                    Key::OpenBracket => 0x1b,
+                    Key::Backslash => 0x1c,
+                    Key::CloseBracket => 0x1d,
+                    Key::Num6 if m.shift => 0x1e,
+                    Key::Minus if m.shift => 0x1f,
+                    Key::Slash => 0x1f,
+                    _ => return,
+                };
+                entrada.bytes.push(control);
             }
         }
     }
@@ -158,8 +166,23 @@ pub fn interpretar(
     ctrl_retroceso: &[u8],
 ) -> Entrada {
     let mut entrada = Entrada::default();
+    // Alt + carácter es ESC y el carácter, que llega como texto justo después de la tecla.
+    let mut con_alt = false;
     for evento in eventos {
+        let tras_alt = std::mem::take(&mut con_alt);
+        if let Event::Key {
+            pressed: true,
+            modifiers,
+            ..
+        } = evento
+        {
+            con_alt = modifiers.alt && !modifiers.ctrl;
+        }
         match evento {
+            Event::Text(texto) if tras_alt => {
+                entrada.bytes.push(0x1b);
+                entrada.bytes.extend_from_slice(texto.as_bytes());
+            }
             Event::Text(texto) => entrada.bytes.extend_from_slice(texto.as_bytes()),
             Event::Paste(texto) => entrada.pegar.push(texto.clone()),
             // egui convierte Ctrl+C en `Copy` y Ctrl+X en `Cut`.
@@ -290,6 +313,21 @@ mod pruebas {
     fn alt_mas_letra_envia_escape_y_la_letra() {
         let eventos = [tecla(Key::B, Modifiers::ALT), Event::Text("b".into())];
         assert_eq!(interpretar(&eventos, false, false, &[0x17]).bytes, b"\x1bb");
+    }
+
+    #[test]
+    fn alt_con_signos_y_ctrl_con_corchetes() {
+        let eventos = [tecla(Key::Period, Modifiers::ALT), Event::Text(".".into())];
+        assert_eq!(interpretar(&eventos, false, false, &[0x17]).bytes, b"\x1b.");
+        let eventos = [
+            tecla(Key::OpenBracket, Modifiers::CTRL),
+            tecla(Key::Backslash, Modifiers::CTRL),
+            tecla(Key::CloseBracket, Modifiers::CTRL),
+        ];
+        assert_eq!(
+            interpretar(&eventos, false, false, &[0x17]).bytes,
+            [0x1b, 0x1c, 0x1d]
+        );
     }
 
     #[test]

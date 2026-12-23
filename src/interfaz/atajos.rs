@@ -306,6 +306,21 @@ impl Tabla {
                     ordenes.push(*orden);
                 }
             }
+            // Con Mayús, la fila de números escribe otros símbolos según el teclado (`!`, `"`):
+            // para los números cuenta la tecla física.
+            for (modificadores, tecla, orden) in &self.entradas {
+                let es_numero = tecla.name().parse::<u8>().is_ok();
+                let pulsada = |e: &egui::Event| {
+                    matches!(e, egui::Event::Key { physical_key: Some(fisica), pressed: true, modifiers: m, .. }
+                        if fisica == tecla
+                            && (m.ctrl, m.shift, m.alt)
+                                == (modificadores.ctrl, modificadores.shift, modificadores.alt))
+                };
+                if es_numero && let Some(n) = i.events.iter().position(pulsada) {
+                    i.events.remove(n);
+                    ordenes.push(*orden);
+                }
+            }
         });
         ordenes
     }

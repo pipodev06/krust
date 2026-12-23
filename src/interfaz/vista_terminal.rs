@@ -571,6 +571,8 @@ fn boton_de(boton: PointerButton) -> Option<Boton> {
 /// Envía al programa los clics y movimientos del ratón según el modo que pidió.
 fn reportar_raton(ui: &egui::Ui, grilla: &Grilla, g: &Geometria, estado: &mut EstadoVista) {
     let modo = grilla.modo_raton;
+    // Falso si hay un menú o un diálogo encima: sus clics no son para el programa.
+    let a_la_vista = ui.rect_contains_pointer(g.area);
     let eventos = ui.input(|i| i.events.clone());
     for evento in eventos {
         let (boton, accion, posicion, modificadores) = match evento {
@@ -584,7 +586,7 @@ fn reportar_raton(ui: &egui::Ui, grilla: &Grilla, g: &Geometria, estado: &mut Es
                     continue;
                 };
                 if pressed {
-                    if !g.area.contains(pos) {
+                    if !a_la_vista || !g.area.contains(pos) {
                         continue;
                     }
                     estado.boton = Some(boton);
@@ -598,7 +600,7 @@ fn reportar_raton(ui: &egui::Ui, grilla: &Grilla, g: &Geometria, estado: &mut Es
             egui::Event::PointerMoved(pos) if g.area.contains(pos) => {
                 let boton = match estado.boton {
                     Some(b) if modo >= ModoRaton::Arrastre => b,
-                    None if modo == ModoRaton::Movimiento => Boton::Ninguno,
+                    None if modo == ModoRaton::Movimiento && a_la_vista => Boton::Ninguno,
                     _ => continue,
                 };
                 (boton, Accion::Mover, pos, ui.input(|i| i.modifiers))

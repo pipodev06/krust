@@ -38,21 +38,49 @@ pub struct SesionPty {
 
 /// Programas que cuelgan directamente de cada uno de los procesos indicados (los shells),
 /// sin contar los auxiliares de la consola. Una sola consulta al sistema para todos.
-/// Es lenta (cientos de milisegundos): solo se usa al pedir cerrar. Si falla, devuelve vacío.
+/// Si falla, devuelve vacío.
 pub fn programas_hijos(pids: &[u32]) -> HashMap<u32, Vec<String>> {
-    let mut resultado: HashMap<u32, Vec<String>> = HashMap::new();
     if pids.is_empty() {
-        return resultado;
+        return HashMap::new();
     }
-    let pares = pares_padre_nombre();
-    for (padre, nombre) in pares {
-        let minuscula = nombre.to_lowercase();
-        let auxiliar = matches!(
-            minuscula.as_str(),
-            "conhost.exe" | "openconsole.exe" | "conhost" | "ps" | "pgrep"
-        );
-        if pids.contains(&padre) && !auxiliar && !nombre.is_empty() {
-            resultado.entry(padre).or_default().push(nombre);
+    programas_entre(&procesos_del_sistema(), pids)
+}
+
+/// Un proceso del sistema.
+struct Proceso {
+    pid: u32,
+    padre: u32,
+    nombre: String,
+}
+
+fn programas_entre(procesos: &[Proceso], pids: &[u32]) -> HashMap<u32, Vec<String>> {
+    let hijos_de = |pid: u32| {
+        procesos.iter().filter(move |p| {
+            let auxiliar = matches!(
+                p.nombre.to_lowercase().as_str(),
+                "conhost.exe" | "openconsole.exe" | "conhost" | "ps" | "pgrep"
+            );
+            p.padre == pid && p.pid != pid && !auxiliar && !p.nombre.is_empty()
+        })
+    };
+    let mut resultado: HashMap<u32, Vec<String>> = HashMap::new();
+    for &pid in pids {
+        let shell = procesos.iter().find(|p| p.pid == pid);
+        let mut nombres = Vec::new();
+        for hijo in hijos_de(pid) {
+            // El `bin\bash.exe` de Git solo lanza el bash verdadero: cuenta lo que cuelga de este.
+            let envoltorio = shell.is_some_and(|s| {
+                matches!(s.nombre.to_lowercase().as_str(), "bash.exe" | "sh.exe")
+                    && s.nombre.eq_ignore_ascii_case(&hijo.nombre)
+            });
+            if envoltorio {
+                nombres.extend(hijos_de(hijo.pid).map(|p| p.nombre.clone()));
+            } else {
+                nombres.push(hijo.nombre.clone());
+            }
+        }
+        if !nombres.is_empty() {
+            resultado.insert(pid, nombres);
         }
     }
     resultado
@@ -70,24 +98,71 @@ pub fn sin_ventana(orden: &mut std::process::Command) {
     let _ = orden;
 }
 
-/// Todos los pares (proceso padre, nombre del programa) del sistema.
-fn pares_padre_nombre() -> Vec<(u32, String)> {
-    #[cfg(windows)]
-    let salida = {
-        let mut orden = std::process::Command::new("powershell.exe");
-        sin_ventana(&mut orden);
-        orden
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ParentProcessId)`t$($_.Name)\" }",
-            ])
-            .output()
+#[cfg(windows)]
+fn procesos_del_sistema() -> Vec<Proceso> {
+    /// `PROCESSENTRY32W` de la API de Windows.
+    #[repr(C)]
+    struct Entrada {
+        tamano: u32,
+        _uso: u32,
+        pid: u32,
+        _monton: usize,
+        _modulo: u32,
+        _hilos: u32,
+        padre: u32,
+        _prioridad: i32,
+        _opciones: u32,
+        nombre: [u16; 260],
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateToolhelp32Snapshot(opciones: u32, pid: u32) -> isize;
+        fn Process32FirstW(foto: isize, entrada: *mut Entrada) -> i32;
+        fn Process32NextW(foto: isize, entrada: *mut Entrada) -> i32;
+        fn CloseHandle(objeto: isize) -> i32;
+    }
+    const SOLO_PROCESOS: u32 = 2;
+    const INVALIDO: isize = -1;
+
+    let mut entrada = Entrada {
+        tamano: size_of::<Entrada>() as u32,
+        _uso: 0,
+        pid: 0,
+        _monton: 0,
+        _modulo: 0,
+        _hilos: 0,
+        padre: 0,
+        _prioridad: 0,
+        _opciones: 0,
+        nombre: [0; 260],
     };
-    #[cfg(not(windows))]
+    let mut procesos = Vec::new();
+    // SAFETY: `Entrada` tiene la disposición de `PROCESSENTRY32W` y lleva su tamaño, así que el
+    // sistema no escribe fuera de ella; la foto se comprueba antes de usarla y se cierra una vez.
+    unsafe {
+        let foto = CreateToolhelp32Snapshot(SOLO_PROCESOS, 0);
+        if foto == INVALIDO {
+            return procesos;
+        }
+        let mut hay = Process32FirstW(foto, &mut entrada) != 0;
+        while hay {
+            let fin = entrada.nombre.iter().position(|&c| c == 0).unwrap_or(260);
+            procesos.push(Proceso {
+                pid: entrada.pid,
+                padre: entrada.padre,
+                nombre: String::from_utf16_lossy(&entrada.nombre[..fin]),
+            });
+            hay = Process32NextW(foto, &mut entrada) != 0;
+        }
+        CloseHandle(foto);
+    }
+    procesos
+}
+
+#[cfg(not(windows))]
+fn procesos_del_sistema() -> Vec<Proceso> {
     let salida = std::process::Command::new("ps")
-        .args(["-A", "-o", "ppid=", "-o", "comm="])
+        .args(["-A", "-o", "pid=", "-o", "ppid=", "-o", "comm="])
         .output();
     let Ok(salida) = salida else {
         return Vec::new();
@@ -95,9 +170,13 @@ fn pares_padre_nombre() -> Vec<(u32, String)> {
     String::from_utf8_lossy(&salida.stdout)
         .lines()
         .filter_map(|linea| {
-            let linea = linea.trim();
-            let (padre, nombre) = linea.split_once(['\t', ' '])?;
-            Some((padre.trim().parse().ok()?, nombre.trim().to_owned()))
+            let (pid, resto) = linea.trim().split_once(' ')?;
+            let (padre, nombre) = resto.trim().split_once(' ')?;
+            Some(Proceso {
+                pid: pid.parse().ok()?,
+                padre: padre.parse().ok()?,
+                nombre: nombre.trim().to_owned(),
+            })
         })
         .collect()
 }
@@ -308,10 +387,12 @@ fn comando_shell(
 
 /// Script de PowerShell que envuelve el `prompt` del usuario para anunciar la carpeta
 /// actual (OSC 9;9) y las marcas de prompt (OSC 133) antes de cada línea de comandos. No modifica ningún archivo.
+// El `Write-Error` silencioso devuelve a `$?` su valor, que el prompt del usuario puede mostrar.
 const SCRIPT_POWERSHELL: &str = "\
 $global:__krust_prompt = $function:prompt; \
 function global:prompt { \
 $ok = $?; \
+if (-not $ok) { Write-Error '' -ErrorAction Ignore }; \
 $r = & $global:__krust_prompt; \
 $l = $executionContext.SessionState.Path.CurrentLocation; \
 $e = [char]27; $q = [char]34; $st = $e + '\\'; \
@@ -337,6 +418,23 @@ fn integrar_shell(comando: &mut CommandBuilder, nombre: &str) {
 
 #[cfg(test)]
 mod pruebas {
+    #[test]
+    fn el_envoltorio_de_git_bash_no_cuenta_como_programa() {
+        let p = |pid, padre, nombre: &str| Proceso {
+            pid,
+            padre,
+            nombre: nombre.to_owned(),
+        };
+        let mut procesos = vec![
+            p(10, 1, "bash.exe"),
+            p(11, 10, "bash.exe"),
+            p(12, 10, "conhost.exe"),
+        ];
+        assert!(programas_entre(&procesos, &[10]).is_empty());
+        procesos.push(p(13, 11, "vim.exe"));
+        assert_eq!(programas_entre(&procesos, &[10])[&10], ["vim.exe"]);
+    }
+
     #[test]
     fn detecta_los_programas_que_cuelgan_de_un_proceso() {
         #[cfg(windows)]

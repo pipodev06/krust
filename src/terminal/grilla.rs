@@ -329,7 +329,9 @@ impl Grilla {
         } else {
             0
         };
-        for absoluta in desde..self.historial.len() + self.filas {
+        // De abajo hacia arriba: si hay demasiadas, se conservan las más recientes.
+        for absoluta in (desde..self.historial.len() + self.filas).rev() {
+            let en_esta_linea = encontradas.len();
             let Some(celdas) = self.linea(absoluta) else {
                 continue;
             };
@@ -362,15 +364,18 @@ impl Grilla {
                         columna,
                         largo: ultima + ancho - columna,
                     });
-                    if encontradas.len() >= MAX_COINCIDENCIAS {
-                        return encontradas;
-                    }
                     i += n;
                 } else {
                     i += 1;
                 }
             }
+            encontradas[en_esta_linea..].reverse();
+            if encontradas.len() >= MAX_COINCIDENCIAS {
+                encontradas.truncate(MAX_COINCIDENCIAS);
+                break;
+            }
         }
+        encontradas.reverse();
         encontradas
     }
 
@@ -1366,6 +1371,19 @@ mod pruebas {
         g.mostrar_linea(0);
         assert!(g.desplazamiento() > 0);
         assert!(g.fila_visible_de(0).is_some());
+    }
+
+    #[test]
+    fn con_demasiadas_coincidencias_quedan_las_recientes_en_orden() {
+        let mut g = Grilla::nueva(10, 3);
+        escribir(&mut g, &"a a\n".repeat(MAX_COINCIDENCIAS));
+        let c = g.buscar("a", false);
+        assert_eq!(c.len(), MAX_COINCIDENCIAS);
+        assert_eq!(c.last().unwrap().linea, MAX_COINCIDENCIAS - 1);
+        assert!(
+            c.windows(2)
+                .all(|p| (p[0].linea, p[0].columna) < (p[1].linea, p[1].columna))
+        );
     }
 
     #[test]

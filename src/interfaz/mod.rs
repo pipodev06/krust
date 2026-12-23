@@ -17,6 +17,7 @@ pub use tema::es_color_valido;
 mod vista_terminal;
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
@@ -52,6 +53,13 @@ const PAUSA_DE_GUARDADO: Duration = Duration::from_secs(2);
 /// Tiempo que cada cuadro dedica, como mucho, a procesar la salida de los shells.
 const TIEMPO_DE_LECTURA: Duration = Duration::from_millis(12);
 
+/// Lo que ocupan los botones a la derecha de las pestañas, con algo de barra libre para arrastrar
+/// la ventana.
+const ANCHO_DE_BOTONES: f32 = 330.0;
+
+/// Cada cuánto se vuelven a consultar los perfiles que se muestran.
+const VIGENCIA_DE_PERFILES: Duration = Duration::from_secs(5);
+
 /// Cuánto se ve una nota en la barra de estado.
 const DURACION_DE_NOTA: Duration = Duration::from_secs(6);
 
@@ -75,6 +83,10 @@ pub struct AplicacionKrust {
     siguiente_id: usize,
     /// Mensaje de la configuración (error al leerla), para la barra de estado.
     aviso: Option<String>,
+    /// Última pestaña activa que dibujó la barra.
+    pestana_mostrada: Option<usize>,
+    /// Perfiles disponibles y cuándo se consultaron: leerlos recorre el PATH y `~/.ssh`.
+    perfiles: Option<(Instant, Rc<[Perfil]>)>,
     /// Información pasajera para la barra de estado y desde cuándo se ve.
     nota: Option<(String, Instant)>,
     titulo_aplicado: String,
@@ -190,6 +202,8 @@ impl AplicacionKrust {
             activa: 0,
             siguiente_id: 0,
             aviso,
+            pestana_mostrada: None,
+            perfiles: None,
             nota: None,
             titulo_aplicado: String::new(),
             ajustes: Default::default(),
@@ -565,8 +579,7 @@ impl AplicacionKrust {
 
     /// Cierra el panel, o pide confirmación si tiene algo en uso.
     fn solicitar_cerrar_panel(&mut self, ctx: &egui::Context, id: usize) {
-        let ocupado = self.hay_algo_en_uso(&[id]);
-        if self.configuracion.confirmar_cierre && ocupado {
+        if self.configuracion.confirmar_cierre && self.hay_algo_en_uso(&[id]) {
             self.confirmacion = Some(Confirmacion::Panel(id));
         } else {
             self.cerrar_panel(ctx, id);
@@ -575,8 +588,7 @@ impl AplicacionKrust {
 
     fn solicitar_cerrar_pestana(&mut self, ctx: &egui::Context, indice: usize) {
         let ids = self.pestanas[indice].nodo.hojas();
-        let ocupada = self.hay_algo_en_uso(&ids);
-        if self.configuracion.confirmar_cierre && ocupada {
+        if self.configuracion.confirmar_cierre && self.hay_algo_en_uso(&ids) {
             self.confirmacion = Some(Confirmacion::Pestana(self.pestanas[indice].id));
         } else {
             self.cerrar_pestana(ctx, indice);
@@ -906,13 +918,25 @@ impl AplicacionKrust {
         }
     }
 
+    /// Perfiles para mostrar en cada cuadro, sin consultarlos cada vez.
+    fn perfiles(&mut self) -> Rc<[Perfil]> {
+        if let Some((cuando, perfiles)) = &self.perfiles
+            && cuando.elapsed() < VIGENCIA_DE_PERFILES
+        {
+            return Rc::clone(perfiles);
+        }
+        let perfiles: Rc<[Perfil]> = self.configuracion.perfiles_disponibles().into();
+        self.perfiles = Some((Instant::now(), Rc::clone(&perfiles)));
+        perfiles
+    }
+
     /// Menú de perfiles bajo el botón «▾»: elegir uno abre una pestaña con él.
     #[allow(deprecated)]
     fn mostrar_menu_perfiles(&mut self, ctx: &egui::Context) {
         let Some(boton) = self.menu_perfiles else {
             return;
         };
-        let perfiles = self.configuracion.perfiles_disponibles();
+        let perfiles = self.perfiles();
         let mut elegido = None;
         let area = egui::Area::new(egui::Id::new("menu_perfiles"))
             .order(egui::Order::Foreground)
@@ -962,6 +986,7 @@ impl AplicacionKrust {
         };
         self.atajos = Tabla::nueva(&nueva.atajos);
         self.configuracion = nueva;
+        self.perfiles = None;
     }
 
     /// Avisa a los programas que lo piden (modo 1004) de qué panel tiene el foco, si la ventana lo tiene.
@@ -1035,7 +1060,7 @@ impl AplicacionKrust {
         if let Some(panel) = self.paneles.get(&enfocado) {
             self.lateral.refrescar(&ctx, enfocado, &panel.grilla);
         }
-        let perfiles = self.configuracion.perfiles_disponibles();
+        let perfiles = self.perfiles();
         let mut salida = None;
         egui::Panel::left("panel_lateral")
             .default_size(260.0)
@@ -1100,120 +1125,146 @@ impl AplicacionKrust {
         let mut accion = None;
         let titulos: Vec<String> = self.pestanas.iter().map(|p| self.titulo_de(p)).collect();
         let fuente = egui::FontId::proportional(13.0);
+        // Al cambiar de pestaña, se desplaza la barra hasta ella.
+        let id_activa = self.pestanas.get(self.activa).map(|p| p.id);
+        let mostrar_activa = self.pestana_mostrada != id_activa;
+        self.pestana_mostrada = id_activa;
 
         egui::Panel::top("pestanas").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let mut rects_pestanas = Vec::new();
                 let mut arrastrada = None;
-                for (i, titulo) in titulos.iter().enumerate() {
-                    let recortado: String = titulo.chars().take(24).collect();
-                    let activa = i == self.activa;
-                    let color = if activa {
-                        paleta.texto
-                    } else {
-                        paleta.texto_tenue
-                    };
-                    let galeria = ui
-                        .painter()
-                        .layout_no_wrap(recortado, fuente.clone(), color);
-                    let ancho = match self.configuracion.ancho_pestanas {
-                        AnchoPestanas::Dinamico => galeria.size().x + 16.0 + 24.0 + 12.0,
-                        AnchoPestanas::Fijo => self.configuracion.ancho_pestana,
-                    };
-                    let tam = egui::vec2(ancho, 28.0);
-                    let (rect, resp) =
-                        ui.allocate_exact_size(tam, egui::Sense::CLICK | egui::Sense::DRAG);
-                    rects_pestanas.push(rect);
-                    if resp.dragged() {
-                        arrastrada = Some(i);
-                    }
-                    let rect_cerrar = egui::Rect::from_min_size(
-                        egui::pos2(rect.max.x - 24.0, rect.min.y),
-                        egui::vec2(24.0, 28.0),
-                    );
-                    let resp_cerrar =
-                        ui.interact(rect_cerrar, resp.id.with("cerrar"), egui::Sense::CLICK);
+                // Los botones de la derecha van siempre a la vista; si las pestañas no caben, se
+                // desplazan con la rueda.
+                ui.style_mut().always_scroll_the_only_direction = true;
+                let ancho = (ui.available_width() - ANCHO_DE_BOTONES).max(60.0);
+                egui::ScrollArea::horizontal()
+                    .id_salt("lista_pestanas")
+                    .max_width(ancho)
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .scroll_source(egui::scroll_area::ScrollSource::MOUSE_WHEEL)
+                    .show(ui, |ui| {
+                        for (i, titulo) in titulos.iter().enumerate() {
+                            let recortado: String = titulo.chars().take(24).collect();
+                            let activa = i == self.activa;
+                            let color = if activa {
+                                paleta.texto
+                            } else {
+                                paleta.texto_tenue
+                            };
+                            let galeria =
+                                ui.painter()
+                                    .layout_no_wrap(recortado, fuente.clone(), color);
+                            let ancho = match self.configuracion.ancho_pestanas {
+                                AnchoPestanas::Dinamico => galeria.size().x + 16.0 + 24.0 + 12.0,
+                                AnchoPestanas::Fijo => self.configuracion.ancho_pestana,
+                            };
+                            let tam = egui::vec2(ancho, 28.0);
+                            let (rect, resp) =
+                                ui.allocate_exact_size(tam, egui::Sense::CLICK | egui::Sense::DRAG);
+                            rects_pestanas.push(rect);
+                            if activa && mostrar_activa {
+                                ui.scroll_to_rect(rect, None);
+                            }
+                            if resp.dragged() {
+                                arrastrada = Some(i);
+                            }
+                            let rect_cerrar = egui::Rect::from_min_size(
+                                egui::pos2(rect.max.x - 24.0, rect.min.y),
+                                egui::vec2(24.0, 28.0),
+                            );
+                            let resp_cerrar = ui.interact(
+                                rect_cerrar,
+                                resp.id.with("cerrar"),
+                                egui::Sense::CLICK,
+                            );
 
-                    if activa || resp.hovered() {
-                        let fondo = if activa {
-                            paleta.superficie_2
-                        } else {
-                            paleta.superficie
-                        };
-                        ui.painter().rect_filled(rect, 4.0, fondo);
-                    }
-                    if activa {
-                        let barra = egui::Rect::from_min_size(
-                            egui::pos2(rect.min.x, rect.max.y - 2.0),
-                            egui::vec2(rect.width(), 2.0),
-                        );
-                        ui.painter().rect_filled(barra, 0.0, paleta.primario);
-                    }
-                    let mayor = self.pestanas[i]
-                        .nodo
-                        .hojas()
-                        .iter()
-                        .filter_map(|id| self.paneles.get(id))
-                        .map(|p| p.aviso_actividad)
-                        .max()
-                        .unwrap_or_default();
-                    let punto = match mayor {
-                        Actividad::Ninguna => None,
-                        Actividad::Trabajando => Some(paleta.texto_tenue),
-                        Actividad::Lista => Some(paleta.exito),
-                        Actividad::Campana => Some(paleta.advertencia),
-                    };
-                    if let Some(color_punto) = punto {
-                        ui.painter().circle_filled(
-                            egui::pos2(rect.max.x - 36.0, rect.center().y),
-                            3.0,
-                            color_punto,
-                        );
-                    }
-                    // Franja de color del perfil (por ejemplo rojo en producción).
-                    let color_perfil = self
-                        .paneles
-                        .get(&self.pestanas[i].enfocado)
-                        .and_then(|p| tema::color_de_texto(&p.perfil.color));
-                    if let Some(c) = color_perfil {
-                        let franja =
-                            egui::Rect::from_min_size(rect.min, egui::vec2(3.0, rect.height()));
-                        ui.painter().rect_filled(franja, 1.5, c);
-                    }
-                    // El título no pasa del botón de cerrar, aunque la pestaña sea fija y estrecha.
-                    let zona_titulo = egui::Rect::from_min_max(
-                        rect.min,
-                        egui::pos2(rect.max.x - 44.0, rect.max.y),
-                    );
-                    ui.painter().with_clip_rect(zona_titulo).galley(
-                        egui::pos2(rect.min.x + 8.0, rect.center().y - galeria.size().y / 2.0),
-                        galeria,
-                        color,
-                    );
-                    if activa || resp.hovered() {
-                        let color_x = if resp_cerrar.hovered() {
-                            paleta.peligro
-                        } else {
-                            paleta.texto_tenue
-                        };
-                        ui.painter().text(
-                            rect_cerrar.center(),
-                            egui::Align2::CENTER_CENTER,
-                            egui_phosphor::regular::X,
-                            egui::FontId::proportional(12.0),
-                            color_x,
-                        );
-                    }
+                            if activa || resp.hovered() {
+                                let fondo = if activa {
+                                    paleta.superficie_2
+                                } else {
+                                    paleta.superficie
+                                };
+                                ui.painter().rect_filled(rect, 4.0, fondo);
+                            }
+                            if activa {
+                                let barra = egui::Rect::from_min_size(
+                                    egui::pos2(rect.min.x, rect.max.y - 2.0),
+                                    egui::vec2(rect.width(), 2.0),
+                                );
+                                ui.painter().rect_filled(barra, 0.0, paleta.primario);
+                            }
+                            let mayor = self.pestanas[i]
+                                .nodo
+                                .hojas()
+                                .iter()
+                                .filter_map(|id| self.paneles.get(id))
+                                .map(|p| p.aviso_actividad)
+                                .max()
+                                .unwrap_or_default();
+                            let punto = match mayor {
+                                Actividad::Ninguna => None,
+                                Actividad::Trabajando => Some(paleta.texto_tenue),
+                                Actividad::Lista => Some(paleta.exito),
+                                Actividad::Campana => Some(paleta.advertencia),
+                            };
+                            if let Some(color_punto) = punto {
+                                ui.painter().circle_filled(
+                                    egui::pos2(rect.max.x - 36.0, rect.center().y),
+                                    3.0,
+                                    color_punto,
+                                );
+                            }
+                            // Franja de color del perfil (por ejemplo rojo en producción).
+                            let color_perfil = self
+                                .paneles
+                                .get(&self.pestanas[i].enfocado)
+                                .and_then(|p| tema::color_de_texto(&p.perfil.color));
+                            if let Some(c) = color_perfil {
+                                let franja = egui::Rect::from_min_size(
+                                    rect.min,
+                                    egui::vec2(3.0, rect.height()),
+                                );
+                                ui.painter().rect_filled(franja, 1.5, c);
+                            }
+                            // El título no pasa del botón de cerrar, aunque la pestaña sea fija y estrecha.
+                            let zona_titulo = egui::Rect::from_min_max(
+                                rect.min,
+                                egui::pos2(rect.max.x - 44.0, rect.max.y),
+                            );
+                            ui.painter().with_clip_rect(zona_titulo).galley(
+                                egui::pos2(
+                                    rect.min.x + 8.0,
+                                    rect.center().y - galeria.size().y / 2.0,
+                                ),
+                                galeria,
+                                color,
+                            );
+                            if activa || resp.hovered() {
+                                let color_x = if resp_cerrar.hovered() {
+                                    paleta.peligro
+                                } else {
+                                    paleta.texto_tenue
+                                };
+                                ui.painter().text(
+                                    rect_cerrar.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    egui_phosphor::regular::X,
+                                    egui::FontId::proportional(12.0),
+                                    color_x,
+                                );
+                            }
 
-                    if resp_cerrar.clicked() || resp.middle_clicked() {
-                        accion = Some(Accion::Cerrar(i));
-                    } else if resp.double_clicked() {
-                        accion = Some(Accion::Renombrar(i));
-                    } else if resp.clicked() || resp.drag_started() {
-                        accion = Some(Accion::Elegir(i));
-                    }
-                }
+                            if resp_cerrar.clicked() || resp.middle_clicked() {
+                                accion = Some(Accion::Cerrar(i));
+                            } else if resp.double_clicked() {
+                                accion = Some(Accion::Renombrar(i));
+                            } else if resp.clicked() || resp.drag_started() {
+                                accion = Some(Accion::Elegir(i));
+                            }
+                        }
+                    });
                 // Al arrastrar una pestaña más allá del centro de su vecina, se intercambian.
                 if let (Some(i), Some(puntero)) = (arrastrada, ui.ctx().pointer_interact_pos()) {
                     if i > 0 && puntero.x < rects_pestanas[i - 1].center().x {
