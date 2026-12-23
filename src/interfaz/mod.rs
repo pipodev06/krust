@@ -633,6 +633,9 @@ impl AplicacionKrust {
             format!(" En marcha: {}.", self.programas_en_uso.join(", "))
         };
         let mensaje = match que {
+            Confirmacion::Ventana if self.paneles.len() == 1 => {
+                "La terminal tiene algo en uso. Se cerrará.".to_owned()
+            }
             Confirmacion::Ventana => format!(
                 "Hay {} terminales abiertas y alguna puede estar en uso. Se cerrarán todas.",
                 self.paneles.len()
