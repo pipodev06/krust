@@ -86,6 +86,11 @@ fn area_en_pantalla(info: &ViewportInfo) -> Option<(egui::Rect, f32)> {
     ))
 }
 
+/// La ventana se ve, o no se sabe.
+fn visible(ctx: &egui::Context, id: ViewportId) -> bool {
+    ctx.input(|i| i.raw.viewports.get(&id).and_then(ViewportInfo::visible)) != Some(false)
+}
+
 impl Ventanas {
     pub fn nueva(contexto: &egui::Context, mut inicio: Inicio) -> Self {
         let guardian = inicio.guardian.take();
@@ -106,12 +111,52 @@ impl Ventanas {
         let ctx = ui.ctx().clone();
         self.principal.hay_otras = !self.separadas.is_empty();
         self.principal.mostrar(ui);
+        self.atender_ocultas(&ctx);
         self.compartir_configuracion();
         self.compartir_agentes(&ctx);
         self.mudar_pestanas(&ctx);
         let cerrando = self.cerrar_ventanas(&ctx);
         self.mostrar_separadas(&ctx);
         self.guardar_sesion(&ctx, cerrando);
+    }
+
+    /// eframe no dibuja las ventanas minimizadas o tapadas. Sus shells se atienden desde aquí: si no,
+    /// se quedarían esperando y nadie avisaría de sus agentes.
+    fn atender_ocultas(&self, ctx: &egui::Context) {
+        for separada in &self.separadas {
+            let mut aplicacion = separada.abrir();
+            if visible(ctx, separada.id) || aplicacion.pestanas.is_empty() {
+                continue;
+            }
+            if !std::mem::replace(&mut aplicacion.oculta, true) {
+                aplicacion.despertar_a(ViewportId::ROOT);
+            }
+            aplicacion.atender(ctx, separada.id);
+        }
+        if !self.separadas.is_empty() {
+            // Nadie informa de que una ventana se minimizó: se mira de vez en cuando.
+            ctx.request_repaint_after(PAUSA_DE_GUARDADO);
+        }
+    }
+
+    /// Con todas las ventanas ocultas no hay cuadro: solo se atienden los shells.
+    fn sin_cuadro(&mut self, ctx: &egui::Context) {
+        let alguna =
+            visible(ctx, ViewportId::ROOT) || self.separadas.iter().any(|s| visible(ctx, s.id));
+        if alguna {
+            return;
+        }
+        if !self.principal.pestanas.is_empty() {
+            self.principal.atender(ctx, ViewportId::ROOT);
+        }
+        self.atender_ocultas(ctx);
+        self.compartir_agentes(ctx);
+        let vacia = |a: &AplicacionKrust| a.pestanas.is_empty();
+        let mut cerrando = false;
+        if vacia(&self.principal) || self.separadas.iter().any(|s| vacia(&s.abrir())) {
+            cerrando = self.cerrar_ventanas(ctx);
+        }
+        self.guardar_sesion(ctx, cerrando);
     }
 
     /// Lo que se cambió en los Ajustes de una ventana vale para todas.
@@ -154,9 +199,13 @@ impl Ventanas {
             let otras = todos.iter().enumerate().filter(|(i, _)| *i != n);
             otras.flat_map(|(_, f)| f.iter().cloned()).collect()
         };
-        self.principal.agentes_de_otras = menos(0);
+        if self.principal.tomar_agentes_de_otras(menos(0)) {
+            ctx.request_repaint_of(ViewportId::ROOT);
+        }
         for (n, separada) in self.separadas.iter().enumerate() {
-            separada.abrir().agentes_de_otras = menos(n + 1);
+            if separada.abrir().tomar_agentes_de_otras(menos(n + 1)) {
+                ctx.request_repaint_of(separada.id);
+            }
         }
         let Some(panel) = salto else {
             return;
@@ -361,8 +410,13 @@ impl Ventanas {
     fn mostrar_separadas(&self, ctx: &egui::Context) {
         for separada in &self.separadas {
             let aplicacion = Arc::clone(&separada.aplicacion);
+            let id = separada.id;
             ctx.show_viewport_deferred(separada.id, separada.inicial.clone(), move |ui, _| {
                 let mut aplicacion = aplicacion.lock().unwrap_or_else(PoisonError::into_inner);
+                if std::mem::take(&mut aplicacion.oculta) {
+                    aplicacion.despertar_a(id);
+                }
+                let antes = aplicacion.resumen_de_agentes();
                 aplicacion.mostrar(ui);
                 // La principal atiende lo que esta pida, y guarda la sesión de todas.
                 let ctx = ui.ctx();
@@ -370,6 +424,7 @@ impl Ventanas {
                     || aplicacion.mudanza.is_some()
                     || aplicacion.configuracion_cambiada
                     || aplicacion.salto.is_some()
+                    || aplicacion.resumen_de_agentes() != antes
                 {
                     ctx.request_repaint_of(ViewportId::ROOT);
                 } else {
@@ -464,6 +519,10 @@ impl Drop for Ventanas {
 }
 
 impl eframe::App for Ventanas {
+    fn logic(&mut self, ctx: &egui::Context, _marco: &mut eframe::Frame) {
+        self.sin_cuadro(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _marco: &mut eframe::Frame) {
         self.cuadro(ui);
     }

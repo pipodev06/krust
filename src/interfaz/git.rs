@@ -9,7 +9,10 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::time::SystemTime;
+
+use super::comparar;
 
 /// Máximo de archivos cambiados que se listan.
 const MAX_CAMBIOS: usize = 200;
@@ -146,6 +149,11 @@ pub fn clave_de(raiz: &Path) -> String {
     }
 }
 
+/// Dónde están los archivos del repositorio: `core.worktree` puede llevarlos a otra carpeta.
+fn carpeta_de_trabajo(directorio: &Path, raiz: &Path) -> Result<PathBuf, bool> {
+    git(directorio, raiz, &["rev-parse", "--show-toplevel"]).map(|t| PathBuf::from(t.trim()))
+}
+
 /// Consulta el estado del repositorio que contiene `directorio`, si está entre los `aprobados`
 /// (claves de `clave_de`).
 pub fn consultar(directorio: &str, aprobados: &HashSet<String>) -> Resultado {
@@ -169,8 +177,8 @@ pub fn consultar(directorio: &str, aprobados: &HashSet<String>) -> Resultado {
         return Resultado::CarpetaDeRed;
     }
     let git = |args: &[&str]| git(directorio, raiz, args);
-    let raiz = match git(&["rev-parse", "--show-toplevel"]) {
-        Ok(texto) => PathBuf::from(texto.trim()),
+    let raiz = match carpeta_de_trabajo(directorio, raiz) {
+        Ok(carpeta) => carpeta,
         Err(true) => return Resultado::SinGit,
         Err(false) => return Resultado::SinRepositorio,
     };
@@ -256,13 +264,36 @@ fn leer_inicio(ruta: &Path) -> Option<String> {
 }
 
 /// Cómo estaba un repositorio en un momento dado, para saber qué cambió después.
-#[derive(Clone)]
 pub struct Base {
     pub raiz: PathBuf,
     /// Último commit que había.
     hash: String,
-    /// Archivos que ya tenían cambios, con su fecha y tamaño (`None` si estaban borrados).
-    previos: HashMap<String, Option<(SystemTime, u64)>>,
+    /// Archivos que ya tenían cambios.
+    previos: HashMap<String, Previo>,
+}
+
+/// Un archivo que ya estaba distinto del último commit al tomar la base.
+struct Previo {
+    /// Fecha y tamaño; `None` si estaba borrado.
+    huella: Option<(SystemTime, u64)>,
+    /// Lo que contenía. `None` si es binario, muy grande o ya no cabía en la memoria reservada.
+    texto: Option<String>,
+}
+
+/// Lo que se guarda en memoria de los archivos que ya tenían cambios: por archivo y en total.
+const MAX_TEXTO: u64 = 1024 * 1024;
+const MAX_TEXTOS: usize = 16 * 1024 * 1024;
+
+/// Contenido de un archivo de texto normal; vacío si no existe.
+fn leer_texto(ruta: &Path) -> Option<String> {
+    match std::fs::symlink_metadata(ruta) {
+        Ok(datos) if datos.is_file() && datos.len() <= MAX_TEXTO => {
+            let texto = String::from_utf8(std::fs::read(ruta).ok()?).ok()?;
+            (!texto.contains('\0')).then_some(texto)
+        }
+        Ok(_) => None,
+        Err(error) => (error.kind() == std::io::ErrorKind::NotFound).then(String::new),
+    }
 }
 
 /// El árbol vacío de git: con qué comparar un repositorio sin commits.
@@ -290,13 +321,23 @@ pub fn tomar_base(directorio: &str, aprobados: &HashSet<String>) -> Option<Base>
     if !aprobado || remite_a_la_red(&raiz) {
         return None;
     }
+    let raiz = carpeta_de_trabajo(&raiz, &raiz).ok()?;
+    if super::enlaces::es_de_red(&raiz) {
+        return None;
+    }
     let hash = git(&raiz, &raiz, &["rev-parse", "--verify", "HEAD"])
         .map_or_else(|_| ARBOL_VACIO.to_owned(), |t| t.trim().to_owned());
+    let mut libre = MAX_TEXTOS;
     let previos = archivos_distintos(&raiz, &hash)?
         .into_iter()
         .map(|c| {
-            let huella = huella(&raiz.join(&c.ruta));
-            (c.ruta, huella)
+            let ruta = raiz.join(&c.ruta);
+            let huella = huella(&ruta);
+            let texto = Some(())
+                .filter(|()| huella.is_none_or(|(_, tam)| tam <= libre as u64))
+                .and_then(|()| leer_texto(&ruta));
+            libre = libre.saturating_sub(texto.as_ref().map_or(0, String::len));
+            (c.ruta, Previo { huella, texto })
         })
         .collect();
     Some(Base {
@@ -306,13 +347,40 @@ pub fn tomar_base(directorio: &str, aprobados: &HashSet<String>) -> Option<Base>
     })
 }
 
-/// Archivos que cambiaron después de tomar la base, estén en un commit o no.
+/// Archivos que cambiaron después de tomar la base, estén en un commit o no. Los que ya tenían
+/// cambios se comparan con lo que contenían entonces, así que también salen los que volvieron al
+/// último commit o se borraron.
 pub fn cambios_desde(base: &Base) -> Option<Vec<Cambio>> {
-    let mut cambios = archivos_distintos(&base.raiz, &base.hash)?;
-    cambios.retain(|c| match base.previos.get(&c.ruta) {
-        Some(antes) => *antes != huella(&base.raiz.join(&c.ruta)),
-        None => true,
-    });
+    let (antes, mut cambios): (Vec<Cambio>, Vec<Cambio>) =
+        archivos_distintos(&base.raiz, &base.hash)?
+            .into_iter()
+            .partition(|c| base.previos.contains_key(&c.ruta));
+    for (ruta, previo) in &base.previos {
+        let archivo = base.raiz.join(ruta);
+        let ahora = huella(&archivo);
+        if ahora == previo.huella {
+            continue;
+        }
+        let lineas = match (&previo.texto, leer_texto(&archivo)) {
+            // Se guardó de nuevo sin cambiar nada.
+            (Some(viejo), Some(nuevo)) if *viejo == nuevo && ahora.is_some() => continue,
+            (Some(viejo), Some(nuevo)) => Some(comparar::contar(viejo, &nuevo)),
+            _ => antes
+                .iter()
+                .find(|c| c.ruta == *ruta)
+                .and_then(|c| c.lineas),
+        };
+        cambios.push(Cambio {
+            estado: match (previo.huella, ahora) {
+                (None, _) => 'A',
+                (_, None) => 'D',
+                _ => 'M',
+            },
+            ruta: ruta.clone(),
+            lineas,
+        });
+    }
+    cambios.sort_by(|a, b| a.ruta.cmp(&b.ruta));
     cambios.truncate(MAX_CAMBIOS);
     Some(cambios)
 }
@@ -363,7 +431,7 @@ pub enum Contra {
     /// Lo que hizo un commit.
     Commit(String),
     /// Todo lo que cambió desde una base.
-    Desde(Base),
+    Desde(Arc<Base>),
 }
 
 /// Autor, mensaje completo y archivos de un commit. En una unión, respecto a su primer padre.
@@ -383,6 +451,13 @@ pub fn detalle(raiz: &Path, hash: &str) -> Option<DetalleCommit> {
 
 /// Diferencias de un archivo, en líneas.
 pub fn diferencia(raiz: &Path, contra: &Contra, ruta: &str) -> Option<Vec<String>> {
+    // Lo que el archivo ya tenía cambiado antes de la base no está en ningún commit.
+    if let Contra::Desde(base) = contra
+        && let Some(viejo) = base.previos.get(ruta).and_then(|p| p.texto.as_ref())
+        && let Some(nuevo) = leer_texto(&raiz.join(ruta))
+    {
+        return Some(recortar(comparar::diferencias(viejo, &nuevo).into_iter()));
+    }
     let (mut argumentos, hash) = match contra {
         Contra::Pendiente => (vec!["diff"], "HEAD"),
         Contra::Commit(hash) => (
@@ -395,16 +470,24 @@ pub fn diferencia(raiz: &Path, contra: &Contra, ruta: &str) -> Option<Vec<String
     argumentos.extend([hash, "--", ruta]);
     let texto = git(raiz, raiz, &argumentos).ok()?;
     // La cabecera (`diff --git`, `index`, `---`, `+++`) repite el nombre del archivo.
-    let mut lineas: Vec<String> = texto
-        .lines()
-        .skip_while(|l| !l.starts_with("@@") && !l.starts_with("Binary"))
+    Some(recortar(
+        texto
+            .lines()
+            .skip_while(|l| !l.starts_with("@@") && !l.starts_with("Binary"))
+            .map(str::to_owned),
+    ))
+}
+
+/// Deja las diferencias en un tamaño que se pueda mostrar.
+fn recortar(lineas: impl Iterator<Item = String>) -> Vec<String> {
+    let mut lineas: Vec<String> = lineas
         .take(MAX_LINEAS)
         .map(|l| l.replace('\t', "    ").chars().take(MAX_ANCHO).collect())
         .collect();
     if lineas.len() == MAX_LINEAS {
         lineas.push(format!("… se muestran las primeras {MAX_LINEAS} líneas"));
     }
-    Some(lineas)
+    lineas
 }
 
 /// Líneas de `--numstat`: agregadas, quitadas y ruta, separadas por tabuladores.
@@ -655,16 +738,20 @@ mod pruebas {
         escribir("a", "uno\nantes\n");
         escribir("b", "uno\nantes\n");
         escribir("nuevo_de_antes", "x\n");
+        escribir("d", "uno\nantes\n");
+        escribir("notas", "mías\n");
 
         let texto = carpeta.to_string_lossy().into_owned();
         let aprobados = HashSet::from([clave_de(&carpeta)]);
         assert!(tomar_base(&texto, &HashSet::new()).is_none());
-        let base = tomar_base(&texto, &aprobados).unwrap();
+        let base = Arc::new(tomar_base(&texto, &aprobados).unwrap());
         assert!(cambios_desde(&base).unwrap().is_empty());
 
         escribir("b", "uno\nantes\ndespués\n");
         escribir("c", "dos\n");
-        std::fs::remove_file(carpeta.join("d")).unwrap();
+        // El agente descarta lo que estaba sin commit y borra un archivo sin seguimiento.
+        orden(&["checkout", "-q", "--", "d"]).unwrap();
+        std::fs::remove_file(carpeta.join("notas")).unwrap();
         escribir("nuevo", "x\n");
         let ver = || {
             let mut vistos: Vec<(char, String)> = cambios_desde(&base)
@@ -675,13 +762,23 @@ mod pruebas {
             vistos.sort_by(|a, b| a.1.cmp(&b.1));
             vistos
         };
-        let esperados = [('M', "b"), ('M', "c"), ('D', "d"), ('?', "nuevo")];
+        let esperados = [
+            ('M', "b"),
+            ('M', "c"),
+            ('M', "d"),
+            ('D', "notas"),
+            ('?', "nuevo"),
+        ];
         assert_eq!(ver(), esperados.map(|(e, r)| (e, r.to_owned())));
         // Aunque el agente haga commit, sus cambios siguen a la vista.
         confirmar();
         assert!(ver().contains(&('A', "nuevo".to_owned())));
-        let lineas = diferencia(&base.raiz, &Contra::Desde(base.clone()), "c").unwrap();
+        let lineas = diferencia(&base.raiz, &Contra::Desde(Arc::clone(&base)), "c").unwrap();
         assert!(lineas.contains(&"+dos".to_owned()));
+        // De lo que ya estaba cambiado solo sale lo posterior.
+        let contra = Contra::Desde(Arc::clone(&base));
+        let lineas = diferencia(&base.raiz, &contra, "b").unwrap();
+        assert_eq!(lineas[1..], [" uno", " antes", "+después"]);
         std::fs::remove_dir_all(carpeta).ok();
     }
 

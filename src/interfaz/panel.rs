@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::agentes::{self, Agente};
+use super::agentes::{self, Agente, Cuenta};
 use super::busqueda::Busqueda;
 use super::enlaces;
 use super::entrada;
@@ -61,6 +61,10 @@ pub struct Panel {
     inicio_de_trabajo: Instant,
     /// Agente de IA que corre en el shell.
     pub agente: Option<Agente>,
+    /// Agente que acaba de salir: su última tanda de salida todavía no se avisó.
+    agente_anterior: Option<&'static str>,
+    /// Último aviso que pidió un programa del panel.
+    ultimo_mensaje: Option<(Instant, String)>,
     campana_avisada: bool,
     contexto: egui::Context,
     ventana: VentanaActual,
@@ -90,6 +94,14 @@ pub enum Actividad {
 
 /// Segundos de silencio tras los que una salida se considera terminada.
 const SILENCIO: Duration = Duration::from_secs(3);
+
+/// Lo que debe durar la salida de un agente para contar como trabajo: menos es que se redibujó, por
+/// ejemplo al perder el foco.
+const TRABAJO_MINIMO: Duration = Duration::from_millis(1500);
+
+/// Tiempo mínimo entre dos avisos pedidos por los programas de un panel, y entre dos iguales.
+const ENTRE_MENSAJES: Duration = Duration::from_secs(5);
+const ENTRE_MENSAJES_IGUALES: Duration = Duration::from_secs(60);
 
 impl Panel {
     /// Con `carpeta` se abre ahí en vez de en la carpeta del perfil.
@@ -158,6 +170,8 @@ impl Panel {
             ultima_salida: Instant::now(),
             inicio_de_trabajo: Instant::now(),
             agente: None,
+            agente_anterior: None,
+            ultimo_mensaje: None,
             campana_avisada: false,
             contexto: contexto.clone(),
             ventana: VentanaActual::new(Mutex::new(contexto.viewport_id())),
@@ -221,6 +235,7 @@ impl Panel {
                 }
                 EventoPty::Terminado(codigo) => {
                     self.sesion = None;
+                    self.agente = None;
                     // Un programa que falla nada más abrirse: si se cerrara el panel, el error no
                     // se llegaría a leer (y con un solo panel se cerraría la ventana).
                     let fallo_al_abrir = codigo.is_some_and(|c| c != 0)
@@ -262,6 +277,9 @@ impl Panel {
     pub fn actualizar_aviso(&mut self, visto: bool, pendiente: &mut Option<Duration>) -> bool {
         if visto {
             self.aviso_actividad = Actividad::Ninguna;
+            self.agente_anterior = None;
+            // Lo que se vio no cuenta: solo interesa el trabajo hecho sin que se mirara.
+            self.inicio_de_trabajo = Instant::now();
             return false;
         }
         match self.aviso_actividad {
@@ -269,6 +287,11 @@ impl Panel {
             Actividad::Trabajando => {
                 let silencio = self.ultima_salida.elapsed();
                 if silencio >= SILENCIO {
+                    let trabajo = self.ultima_salida.duration_since(self.inicio_de_trabajo);
+                    if self.nombre_de_agente().is_some() && trabajo < TRABAJO_MINIMO {
+                        self.aviso_actividad = Actividad::Ninguna;
+                        return false;
+                    }
                     self.aviso_actividad = Actividad::Lista;
                     true
                 } else {
@@ -331,25 +354,57 @@ impl Panel {
     /// Actualiza qué agente corre aquí según los `programas` que cuelgan del shell. Devuelve `true`
     /// si acaba de empezar uno.
     pub fn reconocer_agente(&mut self, programas: &[String]) -> bool {
-        let nombre =
-            agentes::reconocer(programas, self.perfil.es_ssh(), &self.grilla.titulo, || {
-                self.texto_de_filas(0..self.grilla.filas)
-            });
-        if self.agente.as_ref().map(|a| a.nombre) == nombre {
+        let actual = self.agente.as_ref().map(|a| a.nombre);
+        let nombre = self.sesion.as_ref().and_then(|_| {
+            agentes::reconocer(
+                programas,
+                actual,
+                self.perfil.es_ssh(),
+                &self.grilla.titulo,
+                || self.texto_de_filas(0..self.grilla.filas),
+            )
+        });
+        if actual == nombre {
             return false;
         }
+        self.agente_anterior = actual.filter(|_| self.aviso_actividad == Actividad::Trabajando);
         self.agente = nombre.map(|nombre| Agente {
             nombre,
             desde: Instant::now(),
-            revisado: false,
+            cuenta: Cuenta::Inicio,
             base: None,
         });
         self.agente.is_some()
     }
 
-    /// Cuánto duró la última tanda de salida, sin contar silencios largos.
-    pub fn duracion_de_trabajo(&self) -> Duration {
-        self.ultima_salida.duration_since(self.inicio_de_trabajo)
+    /// El agente que corre aquí, o el que acaba de salir y aún no se avisó.
+    fn nombre_de_agente(&self) -> Option<&'static str> {
+        let actual = self.agente.as_ref().map(|a| a.nombre);
+        actual.or(self.agente_anterior)
+    }
+
+    /// Agente al que se debe la señal que acaba de dar `actualizar_aviso`.
+    pub fn agente_a_avisar(&mut self) -> Option<&'static str> {
+        let nombre = self.nombre_de_agente();
+        self.agente_anterior = None;
+        nombre
+    }
+
+    /// Aviso que pidió un programa (OSC 9 y 777), salvo que esté repitiéndolos sin parar.
+    pub fn tomar_mensaje(&mut self) -> Option<String> {
+        let mensaje = self.grilla.mensaje.take()?;
+        if let Some((cuando, ultimo)) = &self.ultimo_mensaje {
+            let espera = if *ultimo == mensaje {
+                ENTRE_MENSAJES_IGUALES
+            } else {
+                ENTRE_MENSAJES
+            };
+            if cuando.elapsed() < espera {
+                return None;
+            }
+        }
+        self.ultimo_mensaje = Some((Instant::now(), mensaje.clone()));
+        Some(mensaje)
     }
 
     /// Un agente muestra una pregunta de permiso en las últimas filas de la pantalla.

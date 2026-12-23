@@ -40,6 +40,7 @@ pub fn terminar() {
 mod sistema {
     //! Con `Shell_NotifyIconW`: un icono en la bandeja que dura lo que el aviso.
 
+    use std::collections::BTreeSet;
     use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
     use std::sync::{Mutex, PoisonError};
 
@@ -147,9 +148,9 @@ mod sistema {
     static COLA: Mutex<Vec<Aviso>> = Mutex::new(Vec::new());
     static VENTANA: AtomicIsize = AtomicIsize::new(0);
     static INICIADO: AtomicBool = AtomicBool::new(false);
-    static CON_ICONO: AtomicBool = AtomicBool::new(false);
-    /// Panel del aviso que está a la vista.
-    static A_LA_VISTA: Mutex<Option<usize>> = Mutex::new(None);
+    /// Paneles con un icono en la bandeja. Cada uno tiene el suyo: así se sabe de cuál es el aviso en
+    /// el que se hizo clic, aunque haya varios esperando turno.
+    static CON_ICONO: Mutex<BTreeSet<usize>> = Mutex::new(BTreeSet::new());
 
     pub fn enviar(aviso: Aviso) {
         COLA.lock()
@@ -169,16 +170,23 @@ mod sistema {
 
     pub fn terminar() {
         let ventana = VENTANA.load(Ordering::SeqCst);
-        if ventana != 0 {
-            quitar_icono(ventana);
+        if ventana == 0 {
+            return;
+        }
+        let paneles = CON_ICONO
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        for panel in paneles {
+            quitar_icono(ventana, panel);
         }
     }
 
-    fn datos(ventana: Ventana) -> Datos {
+    fn datos(ventana: Ventana, panel: usize) -> Datos {
         Datos {
             tamano: size_of::<Datos>() as u32,
             ventana,
-            id: 1,
+            id: panel as u32,
             campos: 0,
             mensaje: DESDE_EL_ICONO,
             icono: 0,
@@ -210,10 +218,11 @@ mod sistema {
         destino
     }
 
-    fn quitar_icono(ventana: Ventana) {
-        if CON_ICONO.swap(false, Ordering::SeqCst) {
+    fn quitar_icono(ventana: Ventana, panel: usize) {
+        let mut con_icono = CON_ICONO.lock().unwrap_or_else(PoisonError::into_inner);
+        if con_icono.remove(&panel) {
             // SAFETY: `Datos` tiene la disposición de `NOTIFYICONDATAW` y lleva su tamaño.
-            unsafe { Shell_NotifyIconW(QUITAR, &datos(ventana)) };
+            unsafe { Shell_NotifyIconW(QUITAR, &datos(ventana, panel)) };
         }
     }
 
@@ -221,7 +230,7 @@ mod sistema {
     fn vaciar_cola(ventana: Ventana) {
         let avisos = std::mem::take(&mut *COLA.lock().unwrap_or_else(PoisonError::into_inner));
         for aviso in avisos {
-            let mut datos = datos(ventana);
+            let mut datos = datos(ventana, aviso.panel);
             datos.campos = TODOS_LOS_CAMPOS;
             datos.ayuda = copiar("Krust");
             datos.titulo = copiar(&aviso.titulo);
@@ -234,16 +243,16 @@ mod sistema {
                     datos.icono = LoadIconW(0, ICONO_GENERICO);
                 }
                 datos.icono_del_aviso = datos.icono;
-                let orden = if CON_ICONO.load(Ordering::SeqCst) {
-                    CAMBIAR
-                } else {
-                    AGREGAR
-                };
-                if Shell_NotifyIconW(orden, &datos) != 0 {
-                    CON_ICONO.store(true, Ordering::SeqCst);
+                // Se prueban las dos: si el Explorador se reinició, el icono anterior ya no existe.
+                if Shell_NotifyIconW(CAMBIAR, &datos) != 0
+                    || Shell_NotifyIconW(AGREGAR, &datos) != 0
+                {
+                    CON_ICONO
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert(aviso.panel);
                 }
             }
-            *A_LA_VISTA.lock().unwrap_or_else(PoisonError::into_inner) = Some(aviso.panel);
         }
     }
 
@@ -257,17 +266,14 @@ mod sistema {
             HAY_AVISOS => vaciar_cola(ventana),
             DESDE_EL_ICONO => match l as u32 & 0xffff {
                 CLIC_EN_AVISO | CLIC_IZQUIERDO => {
-                    let panel = A_LA_VISTA
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .take();
-                    *CLIC.lock().unwrap_or_else(PoisonError::into_inner) = panel;
+                    // `w` es el identificador del icono, que es el del panel.
+                    *CLIC.lock().unwrap_or_else(PoisonError::into_inner) = Some(w);
                     if let Some(ctx) = CONTEXTO.get() {
                         ctx.request_repaint_of(egui::ViewportId::ROOT);
                     }
-                    quitar_icono(ventana);
+                    quitar_icono(ventana, w);
                 }
-                AVISO_CERRADO => quitar_icono(ventana),
+                AVISO_CERRADO => quitar_icono(ventana, w),
                 _ => {}
             },
             // SAFETY: se le pasan los mismos datos que dio el sistema.
@@ -346,7 +352,18 @@ mod sistema {
             orden.args(["--app-name=Krust", "--"]);
             orden
         };
-        orden.arg(aviso.titulo).arg(aviso.texto);
+        // Muchos escritorios de Linux interpretan etiquetas (enlaces, imágenes) en el texto, que puede
+        // venir de un programa remoto.
+        let texto = if cfg!(target_os = "macos") {
+            aviso.texto
+        } else {
+            aviso
+                .texto
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+        };
+        orden.arg(aviso.titulo).arg(texto);
         let _ = aviso.panel;
         std::thread::spawn(move || {
             // Sin ese programa no hay avisos, y no es un fallo.

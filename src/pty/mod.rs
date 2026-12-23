@@ -46,21 +46,23 @@ pub fn programas_hijos(pids: &[u32]) -> HashMap<u32, Vec<String>> {
     programas_entre(&procesos_del_sistema(), pids)
 }
 
-/// Todos los programas que cuelgan de cada shell, a cualquier profundidad y del más cercano al más
-/// lejano: un agente suele correr dentro de `node` o de otro lanzador.
+/// El programa de cada panel y todos los que cuelgan de él, del más cercano al más lejano: un agente
+/// suele correr dentro de `node` o de otro lanzador, o ser el programa del perfil. No incluye los
+/// que ya no existen; si la consulta falla, devuelve vacío.
 pub fn programas_dentro(pids: &[u32]) -> HashMap<u32, Vec<String>> {
     if pids.is_empty() {
         return HashMap::new();
     }
     let procesos = procesos_del_sistema();
     pids.iter()
-        .map(|&pid| (pid, descendientes(&procesos, pid)))
+        .filter_map(|&pid| Some((pid, programa_y_descendientes(&procesos, pid)?)))
         .collect()
 }
 
-fn descendientes(procesos: &[Proceso], pid: u32) -> Vec<String> {
+fn programa_y_descendientes(procesos: &[Proceso], pid: u32) -> Option<Vec<String>> {
+    let propio = procesos.iter().find(|p| p.pid == pid)?;
     let mut vistos = vec![pid];
-    let mut nombres = Vec::new();
+    let mut nombres = vec![propio.nombre.clone()];
     let mut n = 0;
     while n < vistos.len() {
         for p in procesos {
@@ -72,7 +74,7 @@ fn descendientes(procesos: &[Proceso], pid: u32) -> Vec<String> {
         }
         n += 1;
     }
-    nombres
+    Some(nombres)
 }
 
 /// Un proceso del sistema.

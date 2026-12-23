@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 
-use super::agentes::Agente;
+use super::agentes::{Agente, Cuenta};
 use super::arbol_git::{self, recortado};
 use super::consulta::Consulta;
 use super::enlaces::{self, Destino, Objetivo};
@@ -103,8 +103,8 @@ impl FilaSesion {
 /// Lo que cambió en el repositorio desde que empezó un agente.
 struct Revision {
     panel: usize,
-    /// Cuándo se pidió y la consulta en marcha.
-    pedida: Instant,
+    /// Cuándo se pidió la última vez y la consulta en marcha.
+    pedida: Option<Instant>,
     consulta: Option<Consulta<Vec<git::Cambio>>>,
     cambios: Option<Vec<git::Cambio>>,
 }
@@ -809,10 +809,10 @@ impl Lateral {
         carpeta: &str,
     ) -> Option<Salida> {
         const CADA: Duration = Duration::from_secs(3);
-        let titulo = if agente.revisado {
-            "Cambios desde tu revisión".to_owned()
-        } else {
-            format!("Cambios desde que empezó {}", agente.nombre)
+        let titulo = match agente.cuenta {
+            Cuenta::Inicio => format!("Cambios desde que empezó {}", agente.nombre),
+            Cuenta::Revision => "Cambios desde tu revisión".to_owned(),
+            Cuenta::Seguimiento => "Cambios desde que los sigues".to_owned(),
         };
         ui.add_space(6.0);
         ui.label(egui::RichText::new(titulo).color(paleta.texto))
@@ -827,7 +827,7 @@ impl Lateral {
         });
         ui.add_space(6.0);
         let base = match agente.base.as_mut().map(Consulta::revisar) {
-            Some(Some(Some(base))) => base.clone(),
+            Some(Some(Some(base))) => Arc::clone(base),
             Some(None) => {
                 ui.weak("Consultando git…");
                 return None;
@@ -856,20 +856,20 @@ impl Lateral {
             Some(r) if r.panel == panel => r,
             otra => otra.insert(Revision {
                 panel,
-                pedida: Instant::now(),
+                pedida: None,
                 consulta: None,
                 cambios: None,
             }),
         };
-        if let Some(Some(cambios)) = revision.consulta.as_mut().and_then(Consulta::tomar) {
-            revision.cambios = Some(cambios);
+        if let Some(cambios) = revision.consulta.as_mut().and_then(Consulta::tomar) {
+            // Si falló, se queda lo anterior y se vuelve a intentar.
+            revision.cambios = cambios.or(revision.cambios.take());
             revision.consulta = None;
         }
-        if revision.cambios.is_none() && revision.consulta.is_none()
-            || revision.pedida.elapsed() >= CADA
-        {
-            let base = base.clone();
-            revision.pedida = Instant::now();
+        // En un repositorio grande una consulta puede tardar más que la pausa: no se pisa.
+        if revision.consulta.is_none() && revision.pedida.is_none_or(|p| p.elapsed() >= CADA) {
+            let base = Arc::clone(&base);
+            revision.pedida = Some(Instant::now());
             revision.consulta = Some(Consulta::nueva(ui.ctx(), move || git::cambios_desde(&base)));
         }
         let Some(cambios) = revision.cambios.take() else {
@@ -891,7 +891,7 @@ impl Lateral {
             ui.weak(format!("{archivos} · +{mas} −{menos}"));
             ui.add_space(4.0);
             if let Some(cambio) = lista_de_cambios(ui, paleta, &cambios) {
-                let contra = git::Contra::Desde(base.clone());
+                let contra = git::Contra::Desde(Arc::clone(&base));
                 salida = self.abrir_cambio(ui.ctx(), &base.raiz, contra, cambio);
             }
             ui.add_space(8.0);
