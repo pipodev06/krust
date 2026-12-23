@@ -1245,6 +1245,7 @@ dependencies = [
  "egui-phosphor",
  "portable-pty",
  "serde",
+ "skrifa",
  "toml",
  "unicode-width",
  "vte",

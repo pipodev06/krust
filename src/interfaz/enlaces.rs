@@ -311,13 +311,38 @@ pub fn argumentos_de_editor(
     linea: Option<u32>,
     columna: Option<u32>,
 ) -> Vec<String> {
-    plantilla
-        .split_whitespace()
+    // Las comillas agrupan una ruta con espacios: "C:/Program Files/editor.exe" {archivo}
+    let mut palabras: Vec<String> = Vec::new();
+    let (mut entre_comillas, mut en_palabra) = (false, false);
+    for c in plantilla.chars() {
+        if c == '"' {
+            entre_comillas = !entre_comillas;
+            if !en_palabra {
+                palabras.push(String::new());
+            }
+            en_palabra = true;
+        } else if c.is_whitespace() && !entre_comillas {
+            en_palabra = false;
+        } else {
+            if !en_palabra {
+                palabras.push(String::new());
+            }
+            en_palabra = true;
+            if let Some(palabra) = palabras.last_mut() {
+                palabra.push(c);
+            }
+        }
+    }
+    if !palabras.is_empty() && !plantilla.contains("{archivo}") {
+        palabras.push("{archivo}".to_owned());
+    }
+    palabras
+        .into_iter()
         .map(|palabra| {
             palabra
-                .replace("{archivo}", &ruta.to_string_lossy())
                 .replace("{linea}", &linea.unwrap_or(1).to_string())
                 .replace("{columna}", &columna.unwrap_or(1).to_string())
+                .replace("{archivo}", &ruta.to_string_lossy())
         })
         .collect()
 }
@@ -553,6 +578,16 @@ mod pruebas {
                 "{ruta}"
             );
         }
+    }
+
+    #[test]
+    fn la_plantilla_admite_comillas_y_no_olvida_el_archivo() {
+        let ruta = Path::new("a b.rs");
+        assert_eq!(
+            argumentos_de_editor(r#""C:/Mis programas/ed.exe" -n"#, ruta, None, None),
+            ["C:/Mis programas/ed.exe", "-n", "a b.rs"]
+        );
+        assert!(argumentos_de_editor("  ", ruta, None, None).is_empty());
     }
 
     #[test]

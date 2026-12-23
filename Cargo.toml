@@ -12,6 +12,8 @@ eframe = { version = "0.38.0", default-features = false, features = ["clipboard"
 egui-phosphor = "0.15"
 portable-pty = "0.9.0"
 serde = { version = "1.0.230", features = ["derive"] }
+# Ya la trae egui: sirve para reconocer y validar fuentes.
+skrifa = { version = "0.49.0", default-features = false, features = ["std"] }
 toml = "1.2.3"
 unicode-width = "0.2.3"
 vte = "0.15.0"

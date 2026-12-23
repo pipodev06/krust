@@ -207,7 +207,8 @@ impl Default for Configuracion {
 }
 
 const PLANTILLA: &str = "\
-# Configuración de Krust. Los cambios se aplican al volver a abrir la aplicación.
+# Configuración de Krust. Los cambios se aplican al volver a abrir la aplicación, o enseguida
+# si está abierta la pestaña de Ajustes.
 
 # \"sistema\", \"oscuro\" o \"claro\"
 tema = \"sistema\"

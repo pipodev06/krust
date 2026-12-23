@@ -7,6 +7,7 @@ mod comandos;
 mod disposicion;
 mod enlaces;
 mod entrada;
+mod fuentes;
 mod git;
 mod lateral;
 mod panel;
@@ -231,6 +232,7 @@ impl AplicacionKrust {
             revisada_en: Instant::now(),
             revision_pedida: false,
         };
+        aplicacion.ajustes.archivo_leido();
         if let Some(sesion) = anterior {
             aplicacion.recuperar(contexto, sesion);
         }
@@ -1004,11 +1006,9 @@ impl AplicacionKrust {
     /// Aplica en vivo la configuración guardada desde los ajustes.
     fn aplicar_configuracion(&mut self, ctx: &egui::Context, nueva: Configuracion) {
         tema::aplicar(ctx, &nueva);
-        self.aviso = if nueva.fuente != self.configuracion.fuente {
-            cargar_fuente(ctx, &nueva.fuente)
-        } else {
-            None
-        };
+        if nueva.fuente != self.configuracion.fuente {
+            self.aviso = cargar_fuente(ctx, &nueva.fuente);
+        }
         self.atajos = Tabla::nueva(&nueva.atajos);
         self.configuracion = nueva;
         self.perfiles = None;
@@ -1484,9 +1484,12 @@ impl AplicacionKrust {
             Some(ajustes::Resultado::Guardada(nueva)) => self.aplicar_configuracion(&ctx, *nueva),
             Some(ajustes::Resultado::Recargar) => {
                 let (nueva, aviso) = Configuracion::cargar();
-                self.aplicar_configuracion(&ctx, nueva);
-                self.ajustes.abrir(&self.configuracion);
-                self.aviso = aviso.or(self.aviso.take());
+                // Con un error en el archivo se sigue como estaba, en vez de volver a los valores
+                // por defecto.
+                if aviso.is_none() {
+                    self.aplicar_configuracion(&ctx, nueva);
+                }
+                self.ajustes.recargar(&self.configuracion, aviso);
             }
             None => {}
         }
@@ -1649,7 +1652,15 @@ impl eframe::App for AplicacionKrust {
             || self.confirmacion.is_some()
             || self.paleta_comandos.is_some()
             || self.renombrando.is_some();
-        for orden in self.atajos.consumir(&ctx) {
+        // Mientras se graba un atajo en Ajustes, las teclas son para él.
+        let grabando = self.ajustes.grabando_atajo()
+            && self.pestanas.get(self.activa).is_some_and(|p| p.ajustes);
+        let ordenes = if grabando {
+            Vec::new()
+        } else {
+            self.atajos.consumir(&ctx)
+        };
+        for orden in ordenes {
             if ajustes_abiertos {
                 break;
             }
@@ -1829,12 +1840,12 @@ fn cargar_fuente(ctx: &egui::Context, ruta: &str) -> Option<String> {
         ctx.set_fonts(fuentes_base());
         return None;
     }
-    let bytes = match std::fs::read(ruta) {
+    let bytes = match fuentes::leer(std::path::Path::new(ruta)) {
         Ok(bytes) => bytes,
-        Err(e) => {
+        Err(error) => {
             // Sin la fuente del usuario siguen haciendo falta las de base, que traen los iconos.
             ctx.set_fonts(fuentes_base());
-            return Some(format!("No se pudo leer la fuente «{ruta}»: {e}"));
+            return Some(error);
         }
     };
     let mut fuentes = fuentes_base();

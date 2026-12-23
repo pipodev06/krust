@@ -44,7 +44,7 @@ pub struct Dimensiones {
 /// Colores del cubo de 6 × 6 × 6 de la paleta de 256 colores.
 const NIVELES_CUBO: [u8; 6] = [0, 95, 135, 175, 215, 255];
 
-fn indexado(indice: u8, paleta: &Paleta) -> Color32 {
+pub(super) fn indexado(indice: u8, paleta: &Paleta) -> Color32 {
     if let (Some(tabla), 0..=15) = (paleta.ansi16, indice) {
         return tabla[usize::from(indice)];
     }

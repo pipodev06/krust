@@ -128,7 +128,7 @@ Maqueta HTML aprobada el 2026-12-10 (ventana principal oscura y clara, paneles d
 - [x] Iconos Phosphor (`egui-phosphor`) en la barra de pestañas, el menú de perfiles y Ajustes, con tooltips.
 - [x] Confirmación al cerrar ventana, pestaña o panel con algo en uso (opción `confirmar_cierre`).
 - [x] Búsqueda en el historial (Ctrl+Mayús+F): resaltado, contador, Intro/Mayús+Intro, distinguir mayúsculas.
-- [x] Ajustes como pestaña con secciones (Apariencia, Terminal, Perfiles, Atajos, Avanzado), edición de perfiles y atajos, selector de fuentes (carpeta `fuentes` de la configuración y `recursos/fuentes`) y guía de Starship.
+- [x] Ajustes como pestaña con secciones (Apariencia, Terminal, Comportamiento, Perfiles, Atajos, Avanzado), con guardado automático, vista previa y avisos junto a cada campo. El selector de fuentes ofrece las monoespaciadas del sistema y las de la carpeta `fuentes` de la configuración, adonde se copian las que se añaden. Los atajos se graban pulsando las teclas. Con la pestaña abierta, los cambios hechos en `config.toml` con otro programa se aplican solos.
 - [x] Reajuste de líneas al cambiar el ancho (reflujo): las filas partidas por ancho se marcan y se recomponen; opción `reflujo_lineas`.
 - [x] Optimización: el redibujo se limita a ~30 cuadros/s durante ráfagas de salida (CPU bajo carga de 34 % a 12 % de un núcleo; reposo 0 %).
 - [x] Panel lateral (Ctrl+Mayús+B): sesiones de todas las pestañas con estado (trabajando, listo, aviso), detección de Claude Code y de preguntas de permiso, y archivos mencionados en la salida del panel con foco.

@@ -122,9 +122,52 @@ const DEFINICIONES: &[Definicion] = &[
     d("perfil_9", "ctrl+shift+9", Orden::PestanaConPerfil(8)),
 ];
 
-/// Nombre y atajo de fábrica de cada acción, para mostrarlos y editarlos en Ajustes.
-pub fn de_fabrica() -> Vec<(&'static str, &'static str)> {
-    DEFINICIONES.iter().map(|d| (d.nombre, d.atajo)).collect()
+/// Una acción con atajo, para mostrarla y editarla en Ajustes.
+pub struct Accion {
+    pub nombre: &'static str,
+    pub etiqueta: String,
+    pub de_fabrica: &'static str,
+}
+
+pub fn acciones() -> Vec<Accion> {
+    DEFINICIONES
+        .iter()
+        .map(|d| Accion {
+            nombre: d.nombre,
+            etiqueta: match d.orden {
+                Orden::PestanaConPerfil(n) => format!("Nueva pestaña con el perfil {}", n + 1),
+                Orden::Paleta => "Abrir la paleta de comandos".to_owned(),
+                orden => {
+                    let texto = etiqueta(orden).unwrap_or(d.nombre);
+                    if d.nombre.ends_with("_alterno") {
+                        format!("{texto} (alternativo)")
+                    } else {
+                        texto.to_owned()
+                    }
+                }
+            },
+            de_fabrica: d.atajo,
+        })
+        .collect()
+}
+
+/// Atajo vigente de una acción, como se escribe en la configuración; vacío si no tiene.
+pub fn vigente<'a>(personalizados: &'a BTreeMap<String, String>, accion: &Accion) -> &'a str {
+    personalizados
+        .get(accion.nombre)
+        .map_or(accion.de_fabrica, String::as_str)
+        .trim()
+}
+
+/// Escribe una combinación de teclas como la entiende `parsear`.
+pub fn escribir(m: Modifiers, tecla: Key) -> String {
+    let mut texto = String::new();
+    for (activo, nombre) in [(m.ctrl, "ctrl+"), (m.alt, "alt+"), (m.shift, "shift+")] {
+        if activo {
+            texto.push_str(nombre);
+        }
+    }
+    texto + &tecla.name().to_lowercase()
 }
 
 /// Nombre legible de una orden para la paleta de comandos. `None` si no se ofrece allí.
@@ -158,13 +201,26 @@ fn etiqueta(orden: Orden) -> Option<&'static str> {
 }
 
 /// Atajo escrito como en la configuración, mostrado a la manera de Windows: `Ctrl+Mayús+T`.
-fn mostrar_atajo(texto: &str) -> String {
+pub fn mostrar_atajo(texto: &str) -> String {
     texto
         .split('+')
         .map(|parte| match parte.trim().to_lowercase().as_str() {
             "ctrl" | "control" => "Ctrl".to_owned(),
             "shift" | "mayus" | "mayús" => "Mayús".to_owned(),
             "alt" => "Alt".to_owned(),
+            "pageup" | "repag" => "RePág".to_owned(),
+            "pagedown" | "avpag" => "AvPág".to_owned(),
+            "mas" | "plus" => "Más".to_owned(),
+            "minus" => "Menos".to_owned(),
+            "equals" => "Igual".to_owned(),
+            "comma" => "Coma".to_owned(),
+            "period" => "Punto".to_owned(),
+            "left" => "Izquierda".to_owned(),
+            "right" => "Derecha".to_owned(),
+            "up" => "Arriba".to_owned(),
+            "down" => "Abajo".to_owned(),
+            "space" => "Espacio".to_owned(),
+            "enter" => "Intro".to_owned(),
             otra => {
                 let mut letras = otra.chars();
                 letras
@@ -329,6 +385,33 @@ impl Tabla {
 #[cfg(test)]
 mod pruebas {
     use super::*;
+
+    #[test]
+    fn una_combinacion_pulsada_se_escribe_y_se_vuelve_a_leer() {
+        let m = Modifiers::CTRL | Modifiers::SHIFT;
+        for &tecla in Key::ALL {
+            let texto = escribir(m, tecla);
+            // Una tecla sin nombre utilizable debe rechazarse, nunca confundirse con otra.
+            if let Ok(leido) = parsear(&texto) {
+                assert_eq!(
+                    (leido.0.ctrl, leido.0.shift, leido.1),
+                    (true, true, tecla),
+                    "{texto}"
+                );
+            }
+        }
+        for tecla in [
+            Key::T,
+            Key::Num1,
+            Key::ArrowLeft,
+            Key::PageUp,
+            Key::Comma,
+            Key::F5,
+            Key::Tab,
+        ] {
+            assert!(parsear(&escribir(m, tecla)).is_ok(), "{tecla:?}");
+        }
+    }
 
     #[test]
     fn todos_los_atajos_de_fabrica_son_validos_y_distintos() {
