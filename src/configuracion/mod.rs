@@ -151,6 +151,8 @@ pub struct Configuracion {
     pub confirmar_cierre: bool,
     /// Deja que los programas copien al portapapeles con OSC 52 (útil por SSH y en tmux).
     pub permitir_osc52: bool,
+    /// Al abrir, recupera las pestañas, paneles y carpetas de la vez anterior.
+    pub restaurar_sesion: bool,
     /// Muestra el panel lateral (sesiones y archivos) al iniciar.
     pub panel_lateral: bool,
     /// Al cambiar el ancho de la ventana, vuelve a repartir las líneas largas.
@@ -185,6 +187,7 @@ impl Default for Configuracion {
             editor: String::new(),
             confirmar_cierre: true,
             permitir_osc52: true,
+            restaurar_sesion: true,
             panel_lateral: false,
             reflujo_lineas: true,
             ssh_desde_config: true,
@@ -229,6 +232,9 @@ confirmar_cierre = true
 
 # Dejar que los programas copien al portapapeles (OSC 52), por ejemplo desde tmux o por SSH
 permitir_osc52 = true
+
+# Al abrir, recuperar las pestañas, paneles y carpetas de la vez anterior (no la salida)
+restaurar_sesion = true
 
 # Mostrar al iniciar el panel lateral (sesiones y archivos); Ctrl+Mayús+B lo alterna
 panel_lateral = false

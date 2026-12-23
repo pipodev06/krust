@@ -17,11 +17,13 @@ pub use tema::es_color_valido;
 mod vista_terminal;
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 
 use crate::argumentos::Argumentos;
 use crate::configuracion::{AnchoPestanas, Configuracion, Perfil};
+use crate::sesion::{Guardian, NodoGuardado, PestanaGuardada, Sesion, Ventana};
 use atajos::{Orden, Tabla};
 use disposicion::{Eje, Nodo};
 use panel::Actividad;
@@ -43,6 +45,20 @@ struct Pestana {
 
 /// Identificador de hoja que no corresponde a ningún panel (la pestaña de ajustes).
 const SIN_PANEL: usize = usize::MAX;
+
+/// Cada cuánto se escribe la sesión, como mucho, mientras hay cambios.
+const PAUSA_DE_GUARDADO: Duration = Duration::from_secs(2);
+
+/// Todo lo que se decide antes de abrir la ventana.
+pub struct Inicio {
+    pub configuracion: Configuracion,
+    /// Problema al leer la configuración o la sesión.
+    pub aviso: Option<String>,
+    pub argumentos: Argumentos,
+    /// Solo lo tiene la ventana encargada de guardar la sesión.
+    pub guardian: Option<Guardian>,
+    pub anterior: Option<Sesion>,
+}
 
 /// Aplicación principal: pestañas con paneles, cada uno con su shell.
 pub struct AplicacionKrust {
@@ -71,6 +87,12 @@ pub struct AplicacionKrust {
     programas_en_uso: Vec<String>,
     /// Ya se confirmó (o no hacía falta): el siguiente cierre de ventana no se intercepta.
     cierre_confirmado: bool,
+    guardian: Option<Guardian>,
+    /// Última sesión escrita, para guardar solo cuando algo cambia.
+    sesion_guardada: Sesion,
+    revisada_en: Instant,
+    /// Ya se pidió un cuadro para cuando termine la pausa de guardado.
+    revision_pedida: bool,
 }
 
 /// Qué se quiere cerrar cuando se pide confirmación.
@@ -137,8 +159,14 @@ fn dibujar_control(
 }
 
 impl AplicacionKrust {
-    pub fn nueva(contexto: &egui::Context, argumentos: Argumentos) -> Self {
-        let (configuracion, mut aviso) = Configuracion::cargar();
+    pub fn nueva(contexto: &egui::Context, inicio: Inicio) -> Self {
+        let Inicio {
+            configuracion,
+            mut aviso,
+            argumentos,
+            guardian,
+            anterior,
+        } = inicio;
         tema::aplicar(contexto, &configuracion);
         // El zoom de la fuente lo manejamos nosotros; el de egui escalaría toda la interfaz.
         contexto.options_mut(|o| o.zoom_with_keyboard = false);
@@ -165,8 +193,17 @@ impl AplicacionKrust {
             renombrando: None,
             programas_en_uso: Vec::new(),
             cierre_confirmado: false,
+            guardian,
+            sesion_guardada: Sesion::default(),
+            revisada_en: Instant::now(),
+            revision_pedida: false,
         };
-        aplicacion.abrir_lo_pedido(contexto, argumentos);
+        if let Some(sesion) = anterior {
+            aplicacion.recuperar(contexto, sesion);
+        }
+        if aplicacion.pestanas.is_empty() {
+            aplicacion.abrir_lo_pedido(contexto, argumentos);
+        }
         aplicacion
     }
 
@@ -183,6 +220,183 @@ impl AplicacionKrust {
             }
         }
         self.agregar_pestana(ctx, perfil, argumentos.carpeta);
+    }
+
+    /// Vuelve a abrir las pestañas de la sesión anterior.
+    fn recuperar(&mut self, ctx: &egui::Context, sesion: Sesion) {
+        let perfiles = self.configuracion.perfiles_disponibles();
+        for guardada in &sesion.pestanas {
+            let nodo = self.recuperar_nodo(ctx, &guardada.contenido, &perfiles);
+            let hojas = nodo.hojas();
+            let id = self.nuevo_id();
+            self.pestanas.push(Pestana {
+                id,
+                enfocado: *hojas.get(guardada.enfocado).unwrap_or(&hojas[0]),
+                nodo,
+                ajustes: false,
+                ampliado: None,
+                nombre: guardada.nombre.clone(),
+            });
+        }
+        self.activa = sesion.activa.min(self.pestanas.len().saturating_sub(1));
+        self.sesion_guardada = sesion;
+    }
+
+    fn recuperar_nodo(
+        &mut self,
+        ctx: &egui::Context,
+        guardado: &NodoGuardado,
+        perfiles: &[Perfil],
+    ) -> Nodo {
+        match guardado {
+            NodoGuardado::Panel { perfil, carpeta } => {
+                let perfil = match perfiles.iter().find(|p| p.nombre == *perfil) {
+                    Some(encontrado) => encontrado.clone(),
+                    None => {
+                        self.aviso = Some(format!(
+                            "El perfil «{perfil}» ya no existe; se usó el predeterminado."
+                        ));
+                        self.configuracion.perfil_por_defecto()
+                    }
+                };
+                let panel = if perfil.es_ssh() {
+                    Panel::en_espera(ctx, &self.configuracion, perfil)
+                } else {
+                    let carpeta = (!carpeta.is_empty()).then(|| carpeta.clone());
+                    Panel::nuevo(ctx, &self.configuracion, perfil, carpeta)
+                };
+                let id = self.nuevo_id();
+                self.paneles.insert(id, panel);
+                Nodo::Hoja(id)
+            }
+            NodoGuardado::Division {
+                lado_a_lado,
+                proporcion,
+                primero,
+                segundo,
+            } => {
+                let mut nodo = Nodo::Division {
+                    eje: if *lado_a_lado {
+                        Eje::Horizontal
+                    } else {
+                        Eje::Vertical
+                    },
+                    proporcion: 0.5,
+                    primero: Box::new(self.recuperar_nodo(ctx, primero, perfiles)),
+                    segundo: Box::new(self.recuperar_nodo(ctx, segundo, perfiles)),
+                };
+                // Pasa por el mismo límite que al arrastrar la barra.
+                nodo.fijar_proporcion(&[], *proporcion);
+                nodo
+            }
+        }
+    }
+
+    /// Estado actual tal como se guardaría.
+    fn sesion_actual(&self, ctx: &egui::Context) -> Sesion {
+        let mut activa = 0;
+        let mut pestanas = Vec::new();
+        for (indice, pestana) in self.pestanas.iter().enumerate() {
+            if indice == self.activa {
+                activa = pestanas.len();
+            }
+            if pestana.ajustes {
+                continue;
+            }
+            let hojas = pestana.nodo.hojas();
+            pestanas.push(PestanaGuardada {
+                nombre: pestana.nombre.clone(),
+                enfocado: hojas
+                    .iter()
+                    .position(|id| *id == pestana.enfocado)
+                    .unwrap_or(0),
+                contenido: self.guardar_nodo(&pestana.nodo),
+            });
+        }
+        Sesion {
+            activa: activa.min(pestanas.len().saturating_sub(1)),
+            ventana: self.ventana_actual(ctx),
+            pestanas,
+        }
+    }
+
+    fn guardar_nodo(&self, nodo: &Nodo) -> NodoGuardado {
+        match nodo {
+            Nodo::Hoja(id) => {
+                let panel = self.paneles.get(id);
+                NodoGuardado::Panel {
+                    perfil: panel.map(|p| p.perfil.nombre.clone()).unwrap_or_default(),
+                    carpeta: panel.and_then(Panel::carpeta).unwrap_or_default(),
+                }
+            }
+            Nodo::Division {
+                eje,
+                proporcion,
+                primero,
+                segundo,
+            } => NodoGuardado::Division {
+                lado_a_lado: *eje == Eje::Horizontal,
+                proporcion: *proporcion,
+                primero: Box::new(self.guardar_nodo(primero)),
+                segundo: Box::new(self.guardar_nodo(segundo)),
+            },
+        }
+    }
+
+    /// Tamaño de la ventana. Maximizada o minimizada conserva el último tamaño normal.
+    fn ventana_actual(&self, ctx: &egui::Context) -> Ventana {
+        let anterior = &self.sesion_guardada.ventana;
+        let (minimizada, maximizada, rect) = ctx.input(|i| {
+            let v = i.viewport();
+            (
+                v.minimized.unwrap_or(false),
+                v.maximized.unwrap_or(false),
+                v.inner_rect,
+            )
+        });
+        match rect {
+            _ if minimizada => anterior.clone(),
+            Some(r) if !maximizada && r.width() >= 480.0 && r.height() >= 240.0 => Ventana {
+                ancho: r.width().round(),
+                alto: r.height().round(),
+                maximizada: false,
+            },
+            _ => Ventana {
+                maximizada,
+                ..anterior.clone()
+            },
+        }
+    }
+
+    /// Guarda la sesión si cambió. Sin `ya` espera a que pase la pausa desde la última vez.
+    fn guardar_sesion(&mut self, ctx: &egui::Context, ya: bool) {
+        let Some(guardian) = &self.guardian else {
+            return;
+        };
+        // Sin terminales (se cerró la última) se conserva lo último guardado.
+        if !self.configuracion.restaurar_sesion || self.pestanas.iter().all(|p| p.ajustes) {
+            return;
+        }
+        let pasado = self.revisada_en.elapsed();
+        if !ya && pasado < PAUSA_DE_GUARDADO {
+            // Se mira de nuevo al terminar la pausa, por si este era el último cuadro.
+            if !self.revision_pedida {
+                self.revision_pedida = true;
+                // El margen evita que el cuadro llegue un poco antes de tiempo y no sirva.
+                ctx.request_repaint_after(PAUSA_DE_GUARDADO - pasado + Duration::from_millis(50));
+            }
+            return;
+        }
+        self.revision_pedida = false;
+        self.revisada_en = Instant::now();
+        let actual = self.sesion_actual(ctx);
+        if actual == self.sesion_guardada {
+            return;
+        }
+        if let Err(error) = guardian.guardar(&actual) {
+            self.aviso = Some(error);
+        }
+        self.sesion_guardada = actual;
     }
 
     /// Identificador sin usar, para un panel o una pestaña.
@@ -1411,6 +1625,9 @@ impl eframe::App for AplicacionKrust {
         if !self.pestanas.is_empty() {
             self.actualizar_titulo(&ctx);
         }
+        // Al cerrar la ventana no habrá otro cuadro: se guarda sin esperar.
+        let cerrando = ctx.input(|i| i.viewport().close_requested());
+        self.guardar_sesion(&ctx, cerrando);
     }
 }
 

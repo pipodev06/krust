@@ -468,6 +468,13 @@ impl Ajustes {
                 );
                 ui.end_row();
 
+                ui.label("Al abrir");
+                ui.checkbox(
+                    &mut self.borrador.restaurar_sesion,
+                    "Recuperar las pestañas y carpetas de la vez anterior",
+                );
+                ui.end_row();
+
                 ui.label("Portapapeles");
                 ui.checkbox(
                     &mut self.borrador.permitir_osc52,

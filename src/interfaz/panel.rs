@@ -95,6 +95,24 @@ impl Panel {
             Ok(sesion) => (Some(sesion), None),
             Err(error) => (None, Some(error)),
         };
+        Self::con_sesion(
+            contexto,
+            configuracion,
+            perfil,
+            carpeta_inicial,
+            sesion,
+            aviso,
+        )
+    }
+
+    fn con_sesion(
+        contexto: &egui::Context,
+        configuracion: &Configuracion,
+        perfil: Perfil,
+        carpeta_inicial: String,
+        sesion: Option<SesionPty>,
+        aviso: Option<String>,
+    ) -> Self {
         Self {
             grilla: Grilla::con_limite(
                 COLUMNAS_INICIALES,
@@ -115,6 +133,25 @@ impl Panel {
             integracion: configuracion.integracion_shell,
             esperando_reconexion: false,
         }
+    }
+
+    /// Panel de una sesión SSH recuperada: no se conecta hasta que el usuario pulse Intro.
+    pub fn en_espera(
+        contexto: &egui::Context,
+        configuracion: &Configuracion,
+        perfil: Perfil,
+    ) -> Self {
+        let carpeta = perfil.directorio.clone();
+        let mut panel = Self::con_sesion(contexto, configuracion, perfil, carpeta, None, None);
+        let mensaje = format!(
+            "\x1b[33m{}: sesión de la vez anterior. Intro para conectar, Ctrl+Mayús+W para cerrar.\x1b[0m\r\n",
+            panel.perfil.nombre
+        );
+        panel
+            .emulador
+            .procesar(&mut panel.grilla, mensaje.as_bytes());
+        panel.esperando_reconexion = true;
+        panel
     }
 
     /// Vuelca en la grilla lo que el shell ha escrito desde el cuadro anterior.

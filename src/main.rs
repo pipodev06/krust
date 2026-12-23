@@ -6,6 +6,7 @@ mod configuracion;
 mod interfaz;
 mod pty;
 mod registro;
+mod sesion;
 mod terminal;
 
 use argumentos::Peticion;
@@ -27,6 +28,33 @@ fn main() -> eframe::Result {
             return Ok(());
         }
     };
+    let (configuracion, mut aviso) = configuracion::Configuracion::cargar();
+    // Con una carpeta o un perfil concretos se abre solo eso, sin tocar la sesión guardada.
+    let guardian = if argumentos.explicito {
+        None
+    } else {
+        sesion::Guardian::tomar()
+    };
+    let mut anterior = None;
+    if configuracion.restaurar_sesion
+        && let Some(guardian) = &guardian
+    {
+        match guardian.leer() {
+            Ok(sesion) => anterior = sesion,
+            Err(error) => aviso = aviso.or(Some(error)),
+        }
+    }
+    let ventana = anterior
+        .as_ref()
+        .map(|s| s.ventana.clone())
+        .unwrap_or_default();
+    let inicio = interfaz::Inicio {
+        configuracion,
+        aviso,
+        argumentos,
+        guardian,
+        anterior,
+    };
     let opciones = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Krust")
@@ -35,7 +63,8 @@ fn main() -> eframe::Result {
                 width: 256,
                 height: 256,
             })
-            .with_inner_size([1200.0, 720.0])
+            .with_inner_size([ventana.ancho, ventana.alto])
+            .with_maximized(ventana.maximizada)
             .with_min_inner_size([480.0, 240.0])
             // La barra de pestañas hace de barra de título.
             .with_decorations(false),
@@ -47,7 +76,7 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             Ok(Box::new(interfaz::AplicacionKrust::nueva(
                 &cc.egui_ctx,
-                argumentos,
+                inicio,
             )))
         }),
     )
