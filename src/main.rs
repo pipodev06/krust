@@ -1,9 +1,14 @@
+// Sin esto, al abrir Krust desde el Explorador aparece además una ventana de consola.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod configuracion;
 mod interfaz;
 mod pty;
+mod registro;
 mod terminal;
 
 fn main() -> eframe::Result {
+    registro::activar();
     let opciones = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Krust")

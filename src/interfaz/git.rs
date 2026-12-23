@@ -47,11 +47,7 @@ fn git(directorio: &str, args: &[&str]) -> Result<String, bool> {
         .args(args)
         .current_dir(directorio)
         .env("GIT_OPTIONAL_LOCKS", "0");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        orden.creation_flags(0x0800_0000);
-    }
+    crate::pty::sin_ventana(&mut orden);
     match orden.output() {
         Ok(salida) if salida.status.success() => {
             Ok(String::from_utf8_lossy(&salida.stdout).into_owned())

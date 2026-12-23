@@ -2,3 +2,5 @@
 
 # Fuentes descargadas (licencia OFL); no se versionan por su peso
 recursos/fuentes/*.ttf
+# La incluida en el ejecutable sí se versiona: sin ella no compila
+!recursos/fuentes/JetBrainsMonoNerdFontMono-Regular.ttf

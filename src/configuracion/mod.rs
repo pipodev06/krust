@@ -364,6 +364,7 @@ impl Configuracion {
         let mut orden = if cfg!(windows) {
             let mut o = std::process::Command::new("cmd");
             o.args(["/C", "start", ""]);
+            crate::pty::sin_ventana(&mut o);
             o
         } else if cfg!(target_os = "macos") {
             std::process::Command::new("open")

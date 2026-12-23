@@ -1376,9 +1376,21 @@ impl eframe::App for AplicacionKrust {
     }
 }
 
-/// Fuentes de egui más la de iconos Phosphor, disponible dentro de cualquier texto.
+/// Fuentes de egui más JetBrains Mono, que es la de la terminal si el usuario no elige otra, y
+/// los iconos Phosphor, disponibles dentro de cualquier texto.
 fn fuentes_base() -> egui::FontDefinitions {
     let mut fuentes = egui::FontDefinitions::default();
+    fuentes.font_data.insert(
+        "incluida".to_owned(),
+        std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
+            "../../recursos/fuentes/JetBrainsMonoNerdFontMono-Regular.ttf"
+        ))),
+    );
+    fuentes
+        .families
+        .entry(egui::FontFamily::Monospace)
+        .or_default()
+        .insert(0, "incluida".to_owned());
     egui_phosphor::add_to_fonts(&mut fuentes, egui_phosphor::Variant::Regular);
     agregar_fuente_de_simbolos(&mut fuentes);
     fuentes
@@ -1423,7 +1435,7 @@ fn icono_de(perfil: &Perfil) -> &'static str {
     }
 }
 
-/// Usa la fuente monoespaciada indicada en la configuración en lugar de la de egui.
+/// Usa la fuente monoespaciada indicada en la configuración en lugar de la incluida.
 /// Devuelve un mensaje si no se pudo cargar.
 fn cargar_fuente(ctx: &egui::Context, ruta: &str) -> Option<String> {
     let ruta = ruta.trim();

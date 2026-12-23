@@ -201,7 +201,14 @@ pub fn abrir(destino: &Destino, editor: &str) -> Result<(), String> {
             if !editor.trim().is_empty() {
                 let mut partes = argumentos_de_editor(editor, ruta, *linea, *columna).into_iter();
                 let programa = partes.next().ok_or("El editor configurado está vacío.")?;
-                return Command::new(&programa)
+                let mut orden = Command::new(&programa);
+                // Un lanzador como `code.cmd` mostraría una consola; un editor de consola
+                // como `vim` sí necesita la suya.
+                let minuscula = programa.to_lowercase();
+                if minuscula.ends_with(".cmd") || minuscula.ends_with(".bat") {
+                    crate::pty::sin_ventana(&mut orden);
+                }
+                return orden
                     .args(partes)
                     .spawn()
                     .map(|_| ())

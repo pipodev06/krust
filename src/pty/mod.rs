@@ -54,19 +54,31 @@ pub fn programas_hijos(pids: &[u32]) -> HashMap<u32, Vec<String>> {
     resultado
 }
 
+/// Evita que un programa auxiliar abra una ventana de consola en Windows; en el resto no hace nada.
+pub fn sin_ventana(orden: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        orden.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = orden;
+}
+
 /// Todos los pares (proceso padre, nombre del programa) del sistema.
 fn pares_padre_nombre() -> Vec<(u32, String)> {
     #[cfg(windows)]
     let salida = {
-        use std::os::windows::process::CommandExt;
-        std::process::Command::new("powershell.exe")
+        let mut orden = std::process::Command::new("powershell.exe");
+        sin_ventana(&mut orden);
+        orden
             .args([
                 "-NoProfile",
                 "-NonInteractive",
                 "-Command",
                 "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ParentProcessId)`t$($_.Name)\" }",
             ])
-            .creation_flags(0x0800_0000)
             .output()
     };
     #[cfg(not(windows))]
