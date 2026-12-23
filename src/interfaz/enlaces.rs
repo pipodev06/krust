@@ -1,7 +1,7 @@
 //! Enlaces en la salida de la terminal: URLs y rutas de archivo (`src/main.rs:12:5`) que se
 //! abren con Ctrl+clic.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 /// Lo que parece ser el texto bajo el puntero, antes de comprobar que exista.
@@ -127,10 +127,66 @@ fn separar_posicion(texto: &str) -> (&str, Option<u32>, Option<u32>) {
 /// La ruta apunta a otro equipo (`\\equipo\carpeta`). Las rutas salen de lo que escriben los
 /// programas, y en Windows con solo comprobar si una existe se envían las credenciales del
 /// usuario a ese equipo: hay que descartarlas antes de tocar el disco.
+///
+/// También lo es una ruta local que pasa por un enlace simbólico hacia otro equipo.
 pub fn es_de_red(ruta: &Path) -> bool {
     if !cfg!(windows) {
         return false;
     }
+    if nombra_otro_equipo(ruta) {
+        return true;
+    }
+    let Ok(absoluta) = std::path::absolute(ruta) else {
+        return true;
+    };
+    // `symlink_metadata` y `read_link` miran el enlace en sí, sin visitar su destino.
+    enlaza_a_la_red(&absoluta, |parte| {
+        std::fs::symlink_metadata(parte)
+            .is_ok_and(|m| m.is_symlink())
+            .then(|| std::fs::read_link(parte).ok())
+    })
+}
+
+/// Recorre la ruta desde la raíz y sigue sus enlaces hasta saber si alguno sale del equipo.
+/// `leer` devuelve `None` si no es un enlace, y `Some(None)` si lo es pero no se pudo leer.
+fn enlaza_a_la_red(ruta: &Path, leer: impl Fn(&Path) -> Option<Option<PathBuf>>) -> bool {
+    /// Enlaces que se siguen como mucho: los que forman un ciclo no terminan nunca.
+    const MAXIMO: usize = 40;
+    let mut pendiente = ruta.to_owned();
+    for _ in 0..MAXIMO {
+        let mut recorrido = PathBuf::new();
+        let mut partes = pendiente.components();
+        let destino = loop {
+            match partes.next() {
+                None => return false,
+                Some(Component::ParentDir) => {
+                    recorrido.pop();
+                    continue;
+                }
+                Some(parte) => recorrido.push(parte),
+            }
+            if let Some(destino) = leer(&recorrido) {
+                break destino;
+            }
+        };
+        let Some(destino) = destino else {
+            return true;
+        };
+        // Windows entrega los destinos locales como `\\?\C:\...` y los de red como `\\?\UNC\...`.
+        let texto = destino.to_string_lossy();
+        let local = texto
+            .strip_prefix(r"\\?\")
+            .filter(|resto| !resto.to_lowercase().starts_with("unc"));
+        if local.is_none() && nombra_otro_equipo(&destino) {
+            return true;
+        }
+        recorrido.pop();
+        pendiente = recorrido.join(&destino).join(partes.as_path());
+    }
+    true
+}
+
+fn nombra_otro_equipo(ruta: &Path) -> bool {
     let texto = ruta.to_string_lossy().replace('/', "\\");
     // `\\` incluye también `\\?\UNC\`; `\??\` es la forma interna de lo mismo.
     texto.starts_with(r"\\") || texto.starts_with(r"\??\")
@@ -440,6 +496,35 @@ mod pruebas {
         assert!(resolver(&ruta("Windows"), r"\\localhost\c$").is_none());
         assert!(resolver(&ruta(r"~/\\localhost\c$\Windows"), r"C:\").is_none());
         assert!(resolver(&ruta("Windows"), r"C:\").is_some());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn un_enlace_simbolico_hacia_la_red_cuenta_como_red() {
+        let leer = |parte: &Path| {
+            let destino = match parte.to_str()? {
+                r"C:\a\red" => r"\\?\UNC\equipo\c$",
+                r"C:\a\red2" => r"\\equipo\c$",
+                r"C:\a\doble" => r"b\..\red",
+                r"C:\a\local" => r"\\?\D:\datos",
+                r"C:\a\ciclo" => "ciclo",
+                r"C:\a\ilegible" => return Some(None),
+                _ => return None,
+            };
+            Some(Some(PathBuf::from(destino)))
+        };
+        for ruta in ["red", r"red\x.txt", "red2", r"doble\x", "ciclo", "ilegible"] {
+            assert!(
+                enlaza_a_la_red(&Path::new(r"C:\a").join(ruta), leer),
+                "{ruta}"
+            );
+        }
+        for ruta in ["nota.txt", r"local\x.txt", r"local\..\y"] {
+            assert!(
+                !enlaza_a_la_red(&Path::new(r"C:\a").join(ruta), leer),
+                "{ruta}"
+            );
+        }
     }
 
     #[test]

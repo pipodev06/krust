@@ -76,7 +76,10 @@ fn git(directorio: &Path, raiz: &Path, args: &[&str]) -> Result<String, bool> {
 
 /// Carpeta principal del repositorio que contiene `directorio`, sin ejecutar `git`.
 fn buscar_raiz(directorio: &Path) -> Option<&Path> {
-    directorio.ancestors().find(|c| c.join(".git").exists())
+    directorio.ancestors().find(|c| {
+        let git = c.join(".git");
+        !super::enlaces::es_de_red(&git) && git.exists()
+    })
 }
 
 /// El `.git` es un archivo que remite a otro equipo (`gitdir: //equipo/carpeta`).
