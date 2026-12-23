@@ -298,7 +298,7 @@ pub fn dibujar(
         }
     }
 
-    // Una barrita en el margen marca dónde empieza cada prompt: verde si el comando salió bien,
+    // Una barrita en el margen marca dónde se escribió cada comando: verde si el comando salió bien,
     // roja si falló y gris si aún no se sabe.
     if !grilla.marcas.is_empty() && apariencia.margen >= 6.0 {
         for fila in 0..filas {

@@ -1178,13 +1178,18 @@ impl Grilla {
         }
     }
 
-    /// La marca cuyo prompt empieza en la fila visible indicada.
+    /// La marca del comando que se escribe en la fila visible indicada. Un prompt puede ocupar varias
+    /// líneas (Starship empieza con una en blanco): cuenta la última.
     pub fn marca_en_fila_visible(&self, fila: usize) -> Option<Marca> {
         if self.en_alterna() {
             return None;
         }
         let absoluta = self.linea_absoluta(fila);
-        self.marcas.iter().find(|m| m.inicio == absoluta).copied()
+        self.marcas
+            .iter()
+            .rev()
+            .find(|m| m.comando.unwrap_or(m.inicio) == absoluta)
+            .copied()
     }
 
     /// Lleva el prompt anterior (o el siguiente) a la primera fila de la vista.

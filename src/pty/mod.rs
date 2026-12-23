@@ -221,7 +221,7 @@ impl SesionPty {
         programa: &str,
         argumentos: &[String],
         directorio: &str,
-        integracion: bool,
+        integracion: Integracion,
         columnas: u16,
         filas: u16,
         al_recibir: impl Fn(bool) + Send + Sync + 'static,
@@ -378,7 +378,7 @@ fn comando_shell(
     elegido: &str,
     argumentos: &[String],
     directorio: &str,
-    integracion: bool,
+    integracion: Integracion,
 ) -> CommandBuilder {
     let programa: PathBuf = if !elegido.trim().is_empty() {
         PathBuf::from(elegido.trim())
@@ -398,9 +398,7 @@ fn comando_shell(
         .unwrap_or_default();
     let mut comando = CommandBuilder::new(&programa);
     if argumentos.is_empty() {
-        if integracion {
-            integrar_shell(&mut comando, &nombre);
-        }
+        integrar_shell(&mut comando, &nombre, integracion);
     } else {
         // Con argumentos propios no se inyecta nada: el usuario manda.
         comando.args(argumentos);
@@ -415,6 +413,25 @@ fn comando_shell(
     }
     comando
 }
+
+/// Qué se le agrega al shell al abrirlo, sin modificar ningún archivo.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Integracion {
+    /// Anuncia la carpeta actual y dónde empieza y termina cada comando.
+    pub avisar: bool,
+    /// Respeta el prompt de Starship si el perfil del usuario lo activa.
+    pub starship: bool,
+}
+
+/// Script de PowerShell que devuelve el prompt normal si el perfil activó Starship. Va antes de
+/// `SCRIPT_POWERSHELL`, que envuelve el prompt que encuentre.
+const SCRIPT_SIN_STARSHIP: &str = "\
+if ($function:prompt.Module.Name -eq 'starship') { \
+function global:prompt { \
+'PS ' + $executionContext.SessionState.Path.CurrentLocation + ('>' * ($nestedPromptLevel + 1)) + ' ' }; \
+Remove-Item Env:VIRTUAL_ENV_DISABLE_PROMPT -ErrorAction Ignore; \
+if (Get-Module PSReadLine) { \
+Set-PSReadLineOption -ContinuationPrompt '>> ' -ExtraPromptLineCount 0 } }; ";
 
 /// Script de PowerShell que envuelve el `prompt` del usuario para anunciar la carpeta
 /// actual (OSC 9;9) y las marcas de prompt (OSC 133) antes de cada línea de comandos. No modifica ningún archivo.
@@ -434,13 +451,22 @@ $m += $e + ']9;9;' + $q + $l.ProviderPath + $q + $st \
 return ($m + $r + $e + ']133;B' + $st) }";
 
 /// Activa el aviso de carpeta actual en los shells que lo permiten sin tocar archivos del usuario.
-fn integrar_shell(comando: &mut CommandBuilder, nombre: &str) {
+fn integrar_shell(comando: &mut CommandBuilder, nombre: &str, integracion: Integracion) {
     match nombre {
         "pwsh" | "powershell" => {
-            comando.args(["-NoLogo", "-NoExit", "-Command", SCRIPT_POWERSHELL]);
+            let mut guion = String::new();
+            if !integracion.starship {
+                guion.push_str(SCRIPT_SIN_STARSHIP);
+            }
+            if integracion.avisar {
+                guion.push_str(SCRIPT_POWERSHELL);
+            }
+            if !guion.is_empty() {
+                comando.args(["-NoLogo", "-NoExit", "-Command", &guion]);
+            }
         }
         // `PROMPT` admite secuencias de escape; solo se define si el usuario no tiene la suya.
-        "cmd" if std::env::var_os("PROMPT").is_none() => {
+        "cmd" if integracion.avisar && std::env::var_os("PROMPT").is_none() => {
             comando.env("PROMPT", "$E]133;A$E\\$E]9;9;$P$E\\$P$G$E]133;B$E\\");
         }
         _ => {}
@@ -449,6 +475,11 @@ fn integrar_shell(comando: &mut CommandBuilder, nombre: &str) {
 
 #[cfg(test)]
 mod pruebas {
+    const TODO: Integracion = Integracion {
+        avisar: true,
+        starship: true,
+    };
+
     #[test]
     fn el_envoltorio_de_git_bash_no_cuenta_como_programa() {
         let p = |pid, padre, nombre: &str| Proceso {
@@ -540,7 +571,7 @@ mod pruebas {
             return;
         }
         let mut sesion =
-            SesionPty::iniciar(shell, &[], "", true, 100, 30, |_| {}).expect("debe iniciar");
+            SesionPty::iniciar(shell, &[], "", TODO, 100, 30, |_| {}).expect("debe iniciar");
         let limite = Instant::now() + Duration::from_secs(20);
         let mut salida = Vec::new();
         let mut respondido = false;

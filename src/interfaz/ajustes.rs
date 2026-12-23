@@ -232,6 +232,12 @@ fn guia_de_starship(sistema: &str, shell: &str) -> [(String, String); 3] {
     ]
 }
 
+/// Archivo con el estilo de Starship.
+fn estilo_de_starship() -> Option<PathBuf> {
+    let casa = dirs::home_dir().filter(|c| !enlaces::es_de_red(c))?;
+    Some(casa.join(".config").join("starship.toml"))
+}
+
 fn pasos_de_starship() -> [bool; 3] {
     let perfiles: Vec<PathBuf> = if cfg!(windows) {
         dirs::document_dir()
@@ -258,9 +264,7 @@ fn pasos_de_starship() -> [bool; 3] {
                 .lines()
                 .any(|l| !l.trim_start().starts_with('#') && l.contains("starship init"))
         });
-    let estilo = dirs::home_dir()
-        .filter(|c| !enlaces::es_de_red(c))
-        .is_some_and(|c| c.join(".config").join("starship.toml").is_file());
+    let estilo = estilo_de_starship().is_some_and(|ruta| ruta.is_file());
     // Recién instalado no está en el PATH con el que se abrió Krust, pero las pestañas nuevas ya lo
     // encuentran.
     let recien_instalado = std::env::var_os("ProgramFiles")
@@ -1397,6 +1401,28 @@ impl Ajustes {
             "Starship da un prompt tipo Powerlevel10k en PowerShell, cmd, bash y zsh. \
              Usa una Nerd Font (la incluida lo es) y ejecuta los pasos que falten, en orden:",
         );
+        ui.add_space(8.0);
+        ui.checkbox(
+            &mut self.borrador.usar_starship,
+            "Usar Starship en las terminales de PowerShell",
+        );
+        ui.weak(
+            "Sin marcar, Krust muestra el prompt normal de PowerShell aunque Starship esté \
+             instalado. Vale para las pestañas nuevas; otras terminales no cambian.",
+        );
+        if let Some(ruta) = estilo_de_starship().filter(|r| r.is_file()) {
+            ui.add_space(6.0);
+            if ui.button("Personalizar starship.toml").clicked() {
+                let destino = enlaces::Destino::Archivo {
+                    ruta,
+                    linea: None,
+                    columna: None,
+                };
+                if let Err(error) = enlaces::abrir(&destino, &self.borrador.editor) {
+                    self.mensaje = Some(error);
+                }
+            }
+        }
         let shell = std::env::var("SHELL").unwrap_or_default();
         let pasos = guia_de_starship(std::env::consts::OS, &shell);
         for ((que, orden), hecho) in pasos.into_iter().zip(self.starship) {

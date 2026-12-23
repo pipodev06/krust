@@ -11,7 +11,7 @@ use super::enlaces;
 use super::entrada;
 use super::vista_terminal::EstadoVista;
 use crate::configuracion::{Configuracion, Perfil};
-use crate::pty::{EventoPty, SesionPty};
+use crate::pty::{EventoPty, Integracion, SesionPty};
 use crate::terminal::grilla::Grilla;
 use crate::terminal::parser::{Emulador, Rgb};
 
@@ -34,6 +34,13 @@ fn pedir_redibujo(contexto: &egui::Context, ventana: &VentanaActual, rafaga: boo
 
 /// Ventana en la que está un panel. La consulta también el hilo que lee del shell.
 type VentanaActual = Arc<Mutex<egui::ViewportId>>;
+
+fn integracion_de(configuracion: &Configuracion) -> Integracion {
+    Integracion {
+        avisar: configuracion.integracion_shell,
+        starship: configuracion.usar_starship,
+    }
+}
 
 /// La carpeta existe y está en este equipo o en una unidad asignada.
 fn es_carpeta_local(ruta: &str) -> bool {
@@ -68,7 +75,7 @@ pub struct Panel {
     campana_avisada: bool,
     contexto: egui::Context,
     ventana: VentanaActual,
-    integracion: bool,
+    integracion: Integracion,
     /// La conexión SSH se cayó o el programa falló al abrirse: Intro vuelve a lanzarlo.
     esperando_reconexion: bool,
     /// Cuándo se lanzó el programa y si el usuario ya le escribió algo.
@@ -119,7 +126,7 @@ impl Panel {
             &perfil.programa,
             &perfil.argumentos,
             &carpeta_inicial,
-            configuracion.integracion_shell,
+            integracion_de(configuracion),
             COLUMNAS_INICIALES as u16,
             FILAS_INICIALES as u16,
             move |rafaga| pedir_redibujo(&para_redibujar, &donde, rafaga),
@@ -175,7 +182,7 @@ impl Panel {
             campana_avisada: false,
             contexto: contexto.clone(),
             ventana: VentanaActual::new(Mutex::new(contexto.viewport_id())),
-            integracion: configuracion.integracion_shell,
+            integracion: integracion_de(configuracion),
             esperando_reconexion: false,
             iniciada: Instant::now(),
             hubo_entrada: false,
@@ -374,6 +381,10 @@ impl Panel {
             cuenta: Cuenta::Inicio,
             base: None,
         });
+        if self.agente.is_some() {
+            // Lo que salió antes es del arranque del shell, no trabajo suyo.
+            self.inicio_de_trabajo = Instant::now();
+        }
         self.agente.is_some()
     }
 

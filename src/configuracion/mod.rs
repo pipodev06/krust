@@ -174,6 +174,8 @@ pub struct Configuracion {
     pub atajos: BTreeMap<String, String>,
     /// Hace que PowerShell y cmd avisen de la carpeta actual (se ve en el nombre de la pestaña).
     pub integracion_shell: bool,
+    /// Deja el prompt de Starship en PowerShell, si el perfil del usuario lo activa.
+    pub usar_starship: bool,
     /// Líneas que se conservan en el historial.
     pub lineas_historial: usize,
 }
@@ -205,6 +207,7 @@ impl Default for Configuracion {
             ssh_desde_config: true,
             atajos: BTreeMap::new(),
             integracion_shell: true,
+            usar_starship: true,
             lineas_historial: crate::terminal::grilla::LIMITE_HISTORIAL,
         }
     }
@@ -288,6 +291,9 @@ shell = \"\"
 
 # PowerShell y cmd avisan de la carpeta actual para mostrarla en la pestaña.
 integracion_shell = true
+
+# Con false, PowerShell usa su prompt normal en Krust aunque tu perfil active Starship
+usar_starship = true
 
 # Líneas de historial que se conservan
 lineas_historial = 10000

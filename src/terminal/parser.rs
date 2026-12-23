@@ -742,6 +742,17 @@ mod pruebas {
     }
 
     #[test]
+    fn la_marca_se_ve_en_la_linea_del_comando_aunque_el_prompt_ocupe_varias() {
+        let mut g = Grilla::nueva(20, 6);
+        let mut e = Emulador::nuevo();
+        e.procesar(&mut g, b"\x1b]133;A\x1b\\\r\n~\r\n> \x1b]133;B\x1b\\ls");
+        let filas: Vec<usize> = (0..6)
+            .filter(|f| g.marca_en_fila_visible(*f).is_some())
+            .collect();
+        assert_eq!(filas, [2]);
+    }
+
+    #[test]
     fn las_marcas_se_ignoran_en_la_pantalla_alterna() {
         let mut g = Grilla::nueva(20, 4);
         let mut e = Emulador::nuevo();
