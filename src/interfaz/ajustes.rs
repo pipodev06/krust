@@ -1322,7 +1322,7 @@ impl Ajustes {
             ),
             (
                 "Elegir un estilo con iconos (opcional)",
-                "starship preset nerd-font-symbols -o ~/.config/starship.toml",
+                "mkdir -Force $HOME/.config | Out-Null; starship preset nerd-font-symbols -o $HOME/.config/starship.toml",
             ),
         ];
         for ((que, orden), hecho) in pasos.into_iter().zip(self.starship) {
