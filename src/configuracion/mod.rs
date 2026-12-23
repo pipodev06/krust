@@ -55,6 +55,14 @@ fn perfiles_ssh(existentes: &[Perfil]) -> Vec<Perfil> {
         .collect()
 }
 
+/// Orden que instala PowerShell 7 en Windows.
+pub const INSTALAR_POWERSHELL: &str = "winget install Microsoft.PowerShell";
+
+/// Es Windows y no está PowerShell 7, el shell recomendado.
+pub fn falta_powershell_7() -> bool {
+    cfg!(windows) && crate::pty::buscar_en_path("pwsh.exe").is_none()
+}
+
 /// Perfiles que existen en este equipo, buscados en el PATH y en sitios conocidos.
 fn perfiles_detectados() -> Vec<Perfil> {
     use crate::pty::buscar_en_path;

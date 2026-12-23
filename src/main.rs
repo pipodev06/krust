@@ -28,6 +28,7 @@ fn main() -> eframe::Result {
             return Ok(());
         }
     };
+    let primera_vez = configuracion::Configuracion::ruta().is_some_and(|r| !r.exists());
     let (configuracion, mut aviso) = configuracion::Configuracion::cargar();
     // Con una carpeta o un perfil concretos se abre solo eso, sin tocar la sesión guardada.
     let guardian = if argumentos.explicito {
@@ -54,6 +55,7 @@ fn main() -> eframe::Result {
         argumentos,
         guardian,
         anterior,
+        primera_vez,
     };
     let opciones = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()

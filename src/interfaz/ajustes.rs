@@ -6,7 +6,9 @@ use std::path::PathBuf;
 use eframe::egui;
 
 use super::atajos;
-use crate::configuracion::{AnchoPestanas, Configuracion, Perfil, Tema};
+use crate::configuracion::{
+    AnchoPestanas, Configuracion, INSTALAR_POWERSHELL, Perfil, Tema, falta_powershell_7,
+};
 use crate::terminal::grilla::FormaCursor;
 
 /// Lo que el usuario pidió en la pestaña de ajustes.
@@ -46,6 +48,8 @@ pub struct Ajustes {
     seccion: Seccion,
     /// Fuentes `.ttf`/`.otf` encontradas: (nombre, ruta).
     fuentes: Vec<(String, String)>,
+    /// Recomendar que se instale PowerShell 7.
+    falta_powershell: bool,
 }
 
 /// Carpetas donde se buscan fuentes propias, además de la ruta escrita a mano.
@@ -124,6 +128,7 @@ impl Ajustes {
         self.borrador = actual.clone();
         self.mensaje = None;
         self.fuentes = buscar_fuentes();
+        self.falta_powershell = falta_powershell_7();
     }
 
     /// Dibuja la pestaña de ajustes dentro de `ui`.
@@ -514,6 +519,19 @@ impl Ajustes {
             });
         ui.add_space(12.0);
         ui.weak("El perfil, la integración y el historial se aplican a los paneles nuevos.");
+        if self.falta_powershell {
+            ui.add_space(16.0);
+            ui.heading("Se recomienda PowerShell 7");
+            ui.add_space(4.0);
+            ui.label("No está instalado en este equipo. Ejecuta esta orden y reinicia Krust:");
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.monospace(INSTALAR_POWERSHELL);
+                if ui.button("Copiar").clicked() {
+                    ui.ctx().copy_text(INSTALAR_POWERSHELL.to_owned());
+                }
+            });
+        }
     }
 
     fn perfiles(&mut self, ui: &mut egui::Ui) {

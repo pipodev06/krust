@@ -8,6 +8,8 @@ Ejecuta `krust-X.Y.Z-instalador.exe`. Se instala solo para tu usuario, sin permi
 
 El instalador no está firmado: si lo descargas de internet, SmartScreen puede advertirlo. Compara su SHA-256 con el publicado antes de continuar.
 
+Se recomienda [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows): `winget install Microsoft.PowerShell`. Sin él, Krust usa Windows PowerShell. El shell se cambia en Ajustes, sección Terminal, «Perfil predeterminado».
+
 ## Usar
 
 ```

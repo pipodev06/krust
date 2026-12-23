@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 
 use crate::argumentos::Argumentos;
-use crate::configuracion::{AnchoPestanas, Configuracion, Perfil};
+use crate::configuracion::{AnchoPestanas, Configuracion, Perfil, falta_powershell_7};
 use crate::sesion::{Guardian, NodoGuardado, PestanaGuardada, Sesion, Ventana};
 use atajos::{Orden, Tabla};
 use disposicion::{Eje, Nodo};
@@ -62,6 +62,7 @@ const VIGENCIA_DE_PERFILES: Duration = Duration::from_secs(5);
 
 /// Cuánto se ve una nota en la barra de estado.
 const DURACION_DE_NOTA: Duration = Duration::from_secs(6);
+const NOTA_INICIAL: Duration = Duration::from_secs(20);
 
 /// Todo lo que se decide antes de abrir la ventana.
 pub struct Inicio {
@@ -72,6 +73,8 @@ pub struct Inicio {
     /// Solo lo tiene la ventana encargada de guardar la sesión.
     pub guardian: Option<Guardian>,
     pub anterior: Option<Sesion>,
+    /// Todavía no había configuración: es la primera vez que se abre.
+    pub primera_vez: bool,
 }
 
 /// Aplicación principal: pestañas con paneles, cada uno con su shell.
@@ -87,7 +90,7 @@ pub struct AplicacionKrust {
     pestana_mostrada: Option<usize>,
     /// Perfiles disponibles y cuándo se consultaron: leerlos recorre el PATH y `~/.ssh`.
     perfiles: Option<(Instant, Rc<[Perfil]>)>,
-    /// Información pasajera para la barra de estado y desde cuándo se ve.
+    /// Información pasajera para la barra de estado y hasta cuándo se ve.
     nota: Option<(String, Instant)>,
     titulo_aplicado: String,
     ajustes: ajustes::Ajustes,
@@ -186,6 +189,7 @@ impl AplicacionKrust {
             argumentos,
             guardian,
             anterior,
+            primera_vez,
         } = inicio;
         tema::aplicar(contexto, &configuracion);
         // El zoom de la fuente lo manejamos nosotros; el de egui escalaría toda la interfaz.
@@ -204,7 +208,13 @@ impl AplicacionKrust {
             aviso,
             pestana_mostrada: None,
             perfiles: None,
-            nota: None,
+            nota: (primera_vez && falta_powershell_7()).then(|| {
+                contexto.request_repaint_after(NOTA_INICIAL);
+                (
+                    "Se recomienda PowerShell 7: en Ajustes, sección Terminal, está cómo instalarlo.".to_owned(),
+                    Instant::now() + NOTA_INICIAL,
+                )
+            }),
             titulo_aplicado: String::new(),
             ajustes: Default::default(),
             foco_reportado: None,
@@ -1422,7 +1432,7 @@ impl AplicacionKrust {
                 let nota = self
                     .nota
                     .as_ref()
-                    .filter(|(_, desde)| desde.elapsed() < DURACION_DE_NOTA)
+                    .filter(|(_, hasta)| Instant::now() < *hasta)
                     .map(|(texto, _)| texto.as_str());
                 let (texto, color) = match (nota, aviso) {
                     (Some(nota), _) => (nota, paleta.advertencia),
@@ -1667,7 +1677,7 @@ impl eframe::App for AplicacionKrust {
                         "Un programa copió {} caracteres al portapapeles.",
                         texto.chars().count()
                     ),
-                    Instant::now(),
+                    Instant::now() + DURACION_DE_NOTA,
                 ));
                 ctx.request_repaint_after(DURACION_DE_NOTA);
                 ctx.copy_text(texto);
