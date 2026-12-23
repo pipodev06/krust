@@ -35,6 +35,8 @@ pub enum Resultado {
     Repositorio(Estado),
     /// La carpeta no pertenece a ningún repositorio.
     SinRepositorio,
+    /// La carpeta está en otro equipo y no se consulta (ver `enlaces::es_de_red`).
+    CarpetaDeRed,
     /// No se encontró el programa `git`.
     SinGit,
 }
@@ -59,6 +61,9 @@ fn git(directorio: &str, args: &[&str]) -> Result<String, bool> {
 
 /// Consulta el estado del repositorio que contiene `directorio`.
 pub fn consultar(directorio: &str) -> Resultado {
+    if super::enlaces::es_de_red(std::path::Path::new(directorio)) {
+        return Resultado::CarpetaDeRed;
+    }
     if directorio.trim().is_empty() || !std::path::Path::new(directorio).is_dir() {
         return Resultado::SinRepositorio;
     }
@@ -208,6 +213,16 @@ mod pruebas {
         match consultar(env!("CARGO_MANIFEST_DIR")) {
             Resultado::Repositorio(e) => assert!(!e.rama.is_empty()),
             Resultado::SinGit | Resultado::SinRepositorio => {}
+            Resultado::CarpetaDeRed => panic!("la carpeta del proyecto es local"),
         }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn no_consulta_carpetas_de_red() {
+        assert!(matches!(
+            consultar(r"\\localhost\c$"),
+            Resultado::CarpetaDeRed
+        ));
     }
 }

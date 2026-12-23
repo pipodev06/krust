@@ -1,9 +1,11 @@
 //! Un panel: un shell con su grilla, su emulador y su estado de vista.
 
 use eframe::egui;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::busqueda::Busqueda;
+use super::enlaces;
 use super::entrada;
 use super::vista_terminal::EstadoVista;
 use crate::configuracion::{Configuracion, Perfil};
@@ -18,12 +20,10 @@ fn leer_portapapeles() -> Option<String> {
     arboard::Clipboard::new().ok()?.get_text().ok()
 }
 
-/// La carpeta existe en este equipo. Las rutas de red (`\\equipo\...`) se descartan sin tocarlas:
-/// la carpeta la anuncia la salida del programa, y con solo consultarla Windows enviaría las
-/// credenciales del usuario a ese equipo.
+/// La carpeta existe y está en este equipo o en una unidad asignada.
 fn es_carpeta_local(ruta: &str) -> bool {
-    let de_red = ruta.starts_with(['\\', '/']) && ruta[1..].starts_with(['\\', '/']);
-    !ruta.trim().is_empty() && !de_red && std::path::Path::new(ruta).is_dir()
+    let carpeta = Path::new(ruta);
+    !ruta.trim().is_empty() && !enlaces::es_de_red(carpeta) && carpeta.is_dir()
 }
 
 pub struct Panel {
@@ -392,24 +392,5 @@ impl Panel {
                 sesion.escribir(&bytes);
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod pruebas {
-    use super::es_carpeta_local;
-
-    #[test]
-    fn las_rutas_de_red_no_se_heredan() {
-        for ruta in [
-            r"\\127.0.0.1\C$",
-            "//127.0.0.1/C$",
-            r"\/127.0.0.1\C$",
-            "",
-            "  ",
-        ] {
-            assert!(!es_carpeta_local(ruta), "{ruta}");
-        }
-        assert!(es_carpeta_local(env!("CARGO_MANIFEST_DIR")));
     }
 }

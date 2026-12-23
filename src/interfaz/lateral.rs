@@ -324,6 +324,10 @@ impl Lateral {
                 ui.weak("La carpeta de este panel no es un repositorio git.");
                 return None;
             }
+            git::Resultado::CarpetaDeRed => {
+                ui.weak("Por seguridad no se consultan carpetas de red. Asígnale una letra de unidad para ver su estado.");
+                return None;
+            }
             git::Resultado::Repositorio(estado) => estado,
         };
         let mut salida = None;

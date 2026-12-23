@@ -142,6 +142,7 @@ Maqueta HTML aprobada el 2026-12-10 (ventana principal oscura y clara, paneles d
 - [x] Vista «Git» del panel lateral (solo lectura): rama, adelante/atrás, archivos cambiados y últimos commits de la carpeta del panel con foco.
 - [x] Zoom de panel (Ctrl+Mayús+Z): el panel enfocado ocupa toda la pestaña; los demás siguen vivos. Se restaura al repetirlo, al mover el foco, dividir o cerrar.
 - [x] Fase 10: sin ventana de consola en release y `errores.log` con los cierres inesperados; `krust <carpeta>`, `--perfil` y `--version`; pestañas y paneles heredan la carpeta (nunca rutas de red anunciadas por la salida); sesión en `sesion.toml` (la gestiona una sola ventana, SSH espera a Intro, opción `restaurar_sesion`); instalador por usuario con Inno Setup (`instalador/crear.py`). Límites: Git Bash y WSL no anuncian su carpeta; en Windows 11 el menú sale en «Mostrar más opciones»; sin firma digital.
+- [x] Seguridad: las rutas de red (`\\equipo\...`) que salen de la terminal no se comprueban ni se abren en enlaces, panel lateral, vista Git ni carpetas heredadas; en Windows bastaría consultarlas para enviar las credenciales del usuario. Las unidades de red con letra sí funcionan.
 
 Requisito descubierto: ConPTY consulta la posición del cursor (`ESC[6n`) y no continúa hasta recibir `ESC[fila;colR`. El parser de la fase 3 debe seguir respondiendo esa consulta. Además, en Windows la lectura del PTY no termina al salir el shell: el fin se detecta esperando al proceso hijo.
 

@@ -124,8 +124,21 @@ fn separar_posicion(texto: &str) -> (&str, Option<u32>, Option<u32>) {
     }
 }
 
+/// La ruta apunta a otro equipo (`\\equipo\carpeta`). Las rutas salen de lo que escriben los
+/// programas, y en Windows con solo comprobar si una existe se envían las credenciales del
+/// usuario a ese equipo: hay que descartarlas antes de tocar el disco.
+pub fn es_de_red(ruta: &Path) -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
+    let texto = ruta.to_string_lossy().replace('/', "\\");
+    // `\\` incluye también `\\?\UNC\`; `\??\` es la forma interna de lo mismo.
+    texto.starts_with(r"\\") || texto.starts_with(r"\??\")
+}
+
 /// Convierte lo detectado en algo abrible: las rutas deben existir (relativas a `directorio`,
-/// o a la carpeta personal si no se conoce), así no se subraya cualquier palabra con punto.
+/// o a la carpeta personal si no se conoce), así no se subraya cualquier palabra con punto. Las de red
+/// no se comprueban ni se abren.
 pub fn resolver(objetivo: &Objetivo, directorio: &str) -> Option<Destino> {
     match objetivo {
         Objetivo::Url(url) => Some(Destino::Url(url.clone())),
@@ -150,7 +163,7 @@ pub fn resolver(objetivo: &Objetivo, directorio: &str) -> Option<Destino> {
                 };
                 ruta = base.join(ruta);
             }
-            ruta.exists().then_some(Destino::Archivo {
+            (!es_de_red(&ruta) && ruta.exists()).then_some(Destino::Archivo {
                 ruta,
                 linea: *linea,
                 columna: *columna,
@@ -358,6 +371,33 @@ mod pruebas {
         };
         assert!(resolver(&no_existe, &carpeta.to_string_lossy()).is_none());
         std::fs::remove_file(archivo).ok();
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn las_rutas_de_red_se_descartan_sin_comprobarlas() {
+        for ruta in [
+            r"\\equipo\c$",
+            "//equipo/c$",
+            r"\/equipo\c$",
+            r"\\?\UNC\equipo\c$",
+            r"\??\UNC\equipo\c$",
+        ] {
+            assert!(es_de_red(Path::new(ruta)), "{ruta}");
+        }
+        assert!(!es_de_red(Path::new(r"C:\Windows")));
+        assert!(!es_de_red(Path::new(r"\Windows")));
+
+        // `\\localhost\c$` existe en Windows: si se comprobara, estos casos darían un destino.
+        let ruta = |texto: &str| Objetivo::Ruta {
+            texto: texto.to_owned(),
+            linea: None,
+            columna: None,
+        };
+        assert!(resolver(&ruta(r"\\localhost\c$\Windows"), r"C:\").is_none());
+        assert!(resolver(&ruta("Windows"), r"\\localhost\c$").is_none());
+        assert!(resolver(&ruta(r"~/\\localhost\c$\Windows"), r"C:\").is_none());
+        assert!(resolver(&ruta("Windows"), r"C:\").is_some());
     }
 
     #[test]
