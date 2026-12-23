@@ -49,6 +49,9 @@ const SIN_PANEL: usize = usize::MAX;
 /// Cada cuánto se escribe la sesión, como mucho, mientras hay cambios.
 const PAUSA_DE_GUARDADO: Duration = Duration::from_secs(2);
 
+/// Cuánto se ve una nota en la barra de estado.
+const DURACION_DE_NOTA: Duration = Duration::from_secs(6);
+
 /// Todo lo que se decide antes de abrir la ventana.
 pub struct Inicio {
     pub configuracion: Configuracion,
@@ -69,6 +72,8 @@ pub struct AplicacionKrust {
     siguiente_id: usize,
     /// Mensaje de la configuración (error al leerla), para la barra de estado.
     aviso: Option<String>,
+    /// Información pasajera para la barra de estado y desde cuándo se ve.
+    nota: Option<(String, Instant)>,
     titulo_aplicado: String,
     ajustes: ajustes::Ajustes,
     /// Panel al que se avisó por última vez que tenía el foco (modo 1004).
@@ -182,6 +187,7 @@ impl AplicacionKrust {
             activa: 0,
             siguiente_id: 0,
             aviso,
+            nota: None,
             titulo_aplicado: String::new(),
             ajustes: Default::default(),
             foco_reportado: None,
@@ -1039,6 +1045,11 @@ impl AplicacionKrust {
                 self.pestanas[pestana].enfocado = panel;
             }
             Some(lateral::Salida::Copiar(texto)) => ctx.copy_text(texto),
+            Some(lateral::Salida::Confiar(raiz)) => {
+                if let Err(error) = self.lateral.confiar(&raiz) {
+                    self.aviso = Some(error);
+                }
+            }
             Some(lateral::Salida::NuevaPestana(perfil)) => self.nueva_pestana_con(&ctx, perfil),
             Some(lateral::Salida::Abrir(destino)) => {
                 if let Err(error) = enlaces::abrir(&destino, &self.configuracion.editor) {
@@ -1344,9 +1355,15 @@ impl AplicacionKrust {
             .or_else(|| enfocado.and_then(|p| p.aviso.as_deref()));
         egui::Panel::bottom("barra_estado").show(ui, |ui| {
             ui.horizontal(|ui| {
-                let (texto, color) = match aviso {
-                    Some(aviso) => (aviso, paleta.peligro),
-                    None => ("Krust", paleta.texto_tenue),
+                let nota = self
+                    .nota
+                    .as_ref()
+                    .filter(|(_, desde)| desde.elapsed() < DURACION_DE_NOTA)
+                    .map(|(texto, _)| texto.as_str());
+                let (texto, color) = match (nota, aviso) {
+                    (Some(nota), _) => (nota, paleta.advertencia),
+                    (None, Some(aviso)) => (aviso, paleta.peligro),
+                    (None, None) => ("Krust", paleta.texto_tenue),
                 };
                 ui.label(egui::RichText::new(texto).color(color));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1570,15 +1587,26 @@ impl eframe::App for AplicacionKrust {
         for id in terminados {
             self.cerrar_panel(&ctx, id);
         }
-        for panel in self.paneles.values_mut() {
-            if let Some(texto) = panel.grilla.portapapeles_osc52.take()
-                && self.configuracion.permitir_osc52
-            {
-                ctx.copy_text(texto);
-            }
-        }
         if self.pestanas.is_empty() {
             return;
+        }
+        // Solo copia el panel con foco: los demás podrían cambiar el portapapeles sin que se note.
+        let con_foco = self.pestanas[self.activa].enfocado;
+        for (id, panel) in &mut self.paneles {
+            if let Some(texto) = panel.grilla.portapapeles_osc52.take()
+                && self.configuracion.permitir_osc52
+                && *id == con_foco
+            {
+                self.nota = Some((
+                    format!(
+                        "Un programa copió {} caracteres al portapapeles.",
+                        texto.chars().count()
+                    ),
+                    Instant::now(),
+                ));
+                ctx.request_repaint_after(DURACION_DE_NOTA);
+                ctx.copy_text(texto);
+            }
         }
 
         self.revisar_avisos(&ctx);

@@ -172,10 +172,52 @@ pub fn resolver(objetivo: &Objetivo, directorio: &str) -> Option<Destino> {
     }
 }
 
-/// Extensiones que no se abren con el programa asociado: ejecutarían código.
-const EJECUTABLES: [&str; 14] = [
-    "exe", "bat", "cmd", "com", "msi", "scr", "ps1", "vbs", "vbe", "js", "jse", "wsf", "lnk", "jar",
+/// Extensiones que se abren con el programa asociado. Es una lista de lo permitido porque la de
+/// lo que ejecuta código (`.exe`, `.hta`, `.msc`, `.py`...) nunca estaría completa.
+const ABRIBLES: [&str; 62] = [
+    "txt", "md", "markdown", "rst", "adoc", "log", "csv", "tsv", "json", "jsonc", "jsonl", "toml",
+    "yaml", "yml", "xml", "ini", "cfg", "conf", "lock", "diff", "patch", "sql", "rs", "go", "ts",
+    "tsx", "jsx", "c", "h", "cpp", "hpp", "cs", "java", "kt", "swift", "css", "scss", "less",
+    "vue", "svelte", "astro", "html", "htm", "pdf", "png", "jpg", "jpeg", "gif", "webp", "svg",
+    "bmp", "ico", "avif", "mp3", "wav", "mp4", "webm", "mkv", "docx", "xlsx", "pptx", "odt",
 ];
+
+/// El archivo es de un tipo que se puede abrir sin riesgo de que se ejecute.
+fn es_abrible(ruta: &Path) -> bool {
+    let Some(nombre) = ruta.file_name().map(|n| n.to_string_lossy()) else {
+        return false;
+    };
+    // Windows ignora los puntos y espacios finales: `a.exe ` abre `a.exe`.
+    let nombre = nombre.trim_end_matches(['.', ' ']);
+    // `a.txt:b` es un flujo alternativo de NTFS, no un archivo de texto.
+    !nombre.contains(':')
+        && nombre
+            .rsplit_once('.')
+            .is_some_and(|(_, e)| ABRIBLES.contains(&e.to_lowercase().as_str()))
+}
+
+/// Muestra el archivo en el explorador del sistema, sin abrirlo.
+fn mostrar_en_carpeta(ruta: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    let resultado = {
+        use std::os::windows::process::CommandExt;
+        // El Explorador exige las comillas solo alrededor de la ruta, que en Windows no puede
+        // contenerlas, y no entiende `/`.
+        let texto = ruta.to_string_lossy().replace('/', "\\");
+        Command::new("explorer.exe")
+            .raw_arg(format!("/select,\"{texto}\""))
+            .spawn()
+    };
+    #[cfg(target_os = "macos")]
+    let resultado = Command::new("open").arg("-R").arg(ruta).spawn();
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let resultado = Command::new("xdg-open")
+        .arg(ruta.parent().unwrap_or(ruta))
+        .spawn();
+    resultado
+        .map(|_| ())
+        .map_err(|e| format!("No se pudo mostrar «{}»: {e}", ruta.display()))
+}
 
 /// Argumentos del editor del usuario: cada palabra de la plantilla, con `{archivo}`,
 /// `{linea}` y `{columna}` ya sustituidos. No pasa por ningún shell.
@@ -197,7 +239,8 @@ pub fn argumentos_de_editor(
 }
 
 /// Abre el enlace: las URLs en el navegador, los archivos en el editor configurado o, si no
-/// hay, con el programa que el sistema asocie.
+/// hay, con el programa que el sistema asocie. Los tipos de archivo desconocidos solo se muestran
+/// en su carpeta.
 pub fn abrir(destino: &Destino, editor: &str) -> Result<(), String> {
     match destino {
         Destino::Url(url) => {
@@ -211,6 +254,9 @@ pub fn abrir(destino: &Destino, editor: &str) -> Result<(), String> {
             linea,
             columna,
         } => {
+            if es_de_red(ruta) {
+                return Err("Por seguridad no se abren rutas de red.".to_owned());
+            }
             if !editor.trim().is_empty() {
                 let mut partes = argumentos_de_editor(editor, ruta, *linea, *columna).into_iter();
                 let programa = partes.next().ok_or("El editor configurado está vacío.")?;
@@ -227,14 +273,10 @@ pub fn abrir(destino: &Destino, editor: &str) -> Result<(), String> {
                     .map(|_| ())
                     .map_err(|e| format!("No se pudo abrir el editor «{programa}»: {e}"));
             }
-            let extension = ruta
-                .extension()
-                .map(|e| e.to_string_lossy().to_lowercase())
-                .unwrap_or_default();
-            if ruta.is_file() && EJECUTABLES.contains(&extension.as_str()) {
-                return Err(format!(
-                    "No se abre un archivo .{extension} para no ejecutarlo; configura `editor` en config.toml."
-                ));
+            // Una carpeta con extensión puede ser una aplicación (`.app` en macOS).
+            let carpeta_comun = ruta.is_dir() && ruta.extension().is_none();
+            if !carpeta_comun && !es_abrible(ruta) {
+                return mostrar_en_carpeta(ruta);
             }
             abrir_con_el_sistema(&ruta.to_string_lossy())
         }
@@ -398,6 +440,34 @@ mod pruebas {
         assert!(resolver(&ruta("Windows"), r"\\localhost\c$").is_none());
         assert!(resolver(&ruta(r"~/\\localhost\c$\Windows"), r"C:\").is_none());
         assert!(resolver(&ruta("Windows"), r"C:\").is_some());
+    }
+
+    #[test]
+    fn solo_se_abren_tipos_conocidos() {
+        for nombre in [
+            "LEEME.md",
+            "src/main.rs",
+            "Foto.PNG",
+            "nota.txt ",
+            "a.b.json",
+        ] {
+            assert!(es_abrible(Path::new(nombre)), "{nombre}");
+        }
+        for nombre in [
+            "a.exe",
+            "a.exe ",
+            "a.exe.",
+            "a.exe. .",
+            "a.hta",
+            "a.txt.lnk",
+            "a.py",
+            "a.exe:b.txt",
+            "a.cmd::$DATA",
+            "Makefile",
+            "..",
+        ] {
+            assert!(!es_abrible(Path::new(nombre)), "{nombre}");
+        }
     }
 
     #[test]

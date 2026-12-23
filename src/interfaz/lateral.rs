@@ -1,9 +1,9 @@
 //! Panel lateral: lista de sesiones (con el estado de los agentes que corren en ellas) y las
 //! rutas de archivo que han aparecido en la salida del panel con foco.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -13,7 +13,7 @@ use eframe::egui;
 use super::enlaces::{self, Destino, Objetivo};
 use super::git;
 use super::tema::Paleta;
-use crate::configuracion::{Perfil, ssh};
+use crate::configuracion::{Configuracion, Perfil, ssh};
 use crate::terminal::grilla::Grilla;
 
 /// Cuántas líneas hacia atrás se examinan en busca de rutas.
@@ -77,6 +77,8 @@ pub enum Salida {
     NuevaPestana(Perfil),
     /// Texto para el portapapeles (el hash de un commit).
     Copiar(String),
+    /// Aprobar que se consulte git en ese repositorio.
+    Confiar(PathBuf),
 }
 
 /// Un archivo mencionado en la salida.
@@ -101,6 +103,32 @@ pub struct Lateral {
     git: Arc<Mutex<Option<git::Resultado>>>,
     git_ocupado: Arc<AtomicBool>,
     git_consultado: Option<(String, Instant)>,
+    /// Repositorios que el usuario aprobó consultar (`git::clave_de`).
+    aprobados: HashSet<String>,
+}
+
+/// Archivo con los repositorios aprobados, uno por línea, junto a `config.toml`.
+fn ruta_de_aprobados() -> Option<PathBuf> {
+    Some(
+        Configuracion::ruta()?
+            .parent()?
+            .join("repositorios-de-confianza.txt"),
+    )
+}
+
+fn leer_aprobados() -> HashSet<String> {
+    ruta_de_aprobados()
+        .and_then(|ruta| std::fs::read_to_string(ruta).ok())
+        .map(|texto| texto.lines().map(str::to_owned).collect())
+        .unwrap_or_default()
+}
+
+fn guardar_aprobados(aprobados: &HashSet<String>) -> Result<(), String> {
+    let ruta = ruta_de_aprobados().ok_or("No se encontró la carpeta de configuración.")?;
+    let mut lineas: Vec<&str> = aprobados.iter().map(String::as_str).collect();
+    lineas.sort_unstable();
+    std::fs::write(ruta, lineas.join("\n"))
+        .map_err(|e| format!("No se pudo recordar el repositorio aprobado: {e}"))
 }
 
 impl Lateral {
@@ -116,6 +144,7 @@ impl Lateral {
             git: Arc::new(Mutex::new(None)),
             git_ocupado: Arc::new(AtomicBool::new(false)),
             git_consultado: None,
+            aprobados: leer_aprobados(),
         }
     }
 
@@ -296,17 +325,25 @@ impl Lateral {
             *actual = None;
         }
         let directorio = directorio.to_owned();
+        let aprobados = self.aprobados.clone();
         let destino = Arc::clone(&self.git);
         let ocupado = Arc::clone(&self.git_ocupado);
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let resultado = git::consultar(&directorio);
+            let resultado = git::consultar(&directorio, &aprobados);
             if let Ok(mut actual) = destino.lock() {
                 *actual = Some(resultado);
             }
             ocupado.store(false, Ordering::SeqCst);
             ctx.request_repaint();
         });
+    }
+
+    /// Anota que el usuario aprobó el repositorio y lo consulta enseguida.
+    pub fn confiar(&mut self, raiz: &Path) -> Result<(), String> {
+        self.aprobados.insert(git::clave_de(raiz));
+        self.git_consultado = None;
+        guardar_aprobados(&self.aprobados)
     }
 
     fn vista_git(&self, ui: &mut egui::Ui, paleta: &Paleta) -> Option<Salida> {
@@ -327,6 +364,17 @@ impl Lateral {
             git::Resultado::CarpetaDeRed => {
                 ui.weak("Por seguridad no se consultan carpetas de red. Asígnale una letra de unidad para ver su estado.");
                 return None;
+            }
+            git::Resultado::SinConfianza(raiz) => {
+                ui.label("¿Confías en este repositorio?");
+                ui.weak(raiz.to_string_lossy());
+                ui.add_space(4.0);
+                ui.weak("Su configuración puede ejecutar programas cuando se consulta con git. Aprueba solo los tuyos o los que conozcas.");
+                ui.add_space(4.0);
+                return ui
+                    .button("Confiar y mostrar")
+                    .clicked()
+                    .then(|| Salida::Confiar(raiz.clone()));
             }
             git::Resultado::Repositorio(estado) => estado,
         };
@@ -369,7 +417,7 @@ impl Lateral {
                     let fila = ui
                         .selectable_label(false, &cambio.ruta)
                         .on_hover_text(ruta.to_string_lossy());
-                    if fila.clicked() && ruta.is_file() {
+                    if fila.clicked() && !enlaces::es_de_red(&ruta) && ruta.is_file() {
                         salida = Some(Salida::Abrir(Destino::Archivo {
                             ruta,
                             linea: None,

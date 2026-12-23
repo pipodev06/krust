@@ -1,7 +1,12 @@
 //! Estado de git de una carpeta, solo de lectura: rama, archivos cambiados y últimos commits.
 //! Ejecuta `git` sin pasar por ningún shell y sin tomar bloqueos del repositorio.
+//!
+//! La configuración de un repositorio puede ordenar a `git` que ejecute programas (filtros,
+//! `core.fsmonitor`), y la carpeta la anuncia la salida de la terminal: solo se consultan los
+//! repositorios que el usuario aprobó.
 
-use std::path::PathBuf;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Máximo de archivos cambiados que se listan.
@@ -37,18 +42,28 @@ pub enum Resultado {
     SinRepositorio,
     /// La carpeta está en otro equipo y no se consulta (ver `enlaces::es_de_red`).
     CarpetaDeRed,
+    /// El usuario todavía no aprobó este repositorio; trae su carpeta principal.
+    SinConfianza(PathBuf),
     /// No se encontró el programa `git`.
     SinGit,
 }
 
 /// Ejecuta `git` en `directorio`; `Err(true)` si `git` no existe, `Err(false)` si falló.
-fn git(directorio: &str, args: &[&str]) -> Result<String, bool> {
+fn git(directorio: &Path, raiz: &Path, args: &[&str]) -> Result<String, bool> {
     let mut orden = Command::new("git");
     orden
         .args(["-c", "core.quotepath=false"])
+        // Defensa adicional a la aprobación del usuario.
+        .args(["-c", "core.fsmonitor=false"])
+        .args(["-c", "log.showSignature=false"])
+        .args(["-c", "safe.bareRepository=explicit"])
         .args(args)
         .current_dir(directorio)
         .env("GIT_OPTIONAL_LOCKS", "0");
+    // Que no use un repositorio de más arriba, distinto del aprobado.
+    if let Some(padre) = raiz.parent() {
+        orden.env("GIT_CEILING_DIRECTORIES", padre);
+    }
     crate::pty::sin_ventana(&mut orden);
     match orden.output() {
         Ok(salida) if salida.status.success() => {
@@ -59,29 +74,69 @@ fn git(directorio: &str, args: &[&str]) -> Result<String, bool> {
     }
 }
 
-/// Consulta el estado del repositorio que contiene `directorio`.
-pub fn consultar(directorio: &str) -> Resultado {
-    if super::enlaces::es_de_red(std::path::Path::new(directorio)) {
+/// Carpeta principal del repositorio que contiene `directorio`, sin ejecutar `git`.
+fn buscar_raiz(directorio: &Path) -> Option<&Path> {
+    directorio.ancestors().find(|c| c.join(".git").exists())
+}
+
+/// El `.git` es un archivo que remite a otro equipo (`gitdir: //equipo/carpeta`).
+fn remite_a_la_red(raiz: &Path) -> bool {
+    let puntero = raiz.join(".git");
+    puntero.is_file()
+        && std::fs::read_to_string(puntero).is_ok_and(|texto| {
+            texto
+                .strip_prefix("gitdir:")
+                .is_some_and(|destino| super::enlaces::es_de_red(Path::new(destino.trim())))
+        })
+}
+
+/// Forma en que se anota un repositorio aprobado: la misma carpeta da siempre el mismo texto.
+pub fn clave_de(raiz: &Path) -> String {
+    let texto = raiz.to_string_lossy();
+    if cfg!(windows) {
+        texto.replace('/', "\\").to_lowercase()
+    } else {
+        texto.into_owned()
+    }
+}
+
+/// Consulta el estado del repositorio que contiene `directorio`, si está entre los `aprobados`
+/// (claves de `clave_de`).
+pub fn consultar(directorio: &str, aprobados: &HashSet<String>) -> Resultado {
+    if super::enlaces::es_de_red(Path::new(directorio)) {
         return Resultado::CarpetaDeRed;
     }
-    if directorio.trim().is_empty() || !std::path::Path::new(directorio).is_dir() {
+    let Ok(directorio) = std::path::absolute(directorio) else {
         return Resultado::SinRepositorio;
+    };
+    let directorio = directorio.as_path();
+    let Some(raiz) = buscar_raiz(directorio).filter(|_| directorio.is_dir()) else {
+        return Resultado::SinRepositorio;
+    };
+    if !aprobados.contains(&clave_de(raiz)) {
+        return Resultado::SinConfianza(raiz.to_owned());
     }
-    let raiz = match git(directorio, &["rev-parse", "--show-toplevel"]) {
+    if remite_a_la_red(raiz) {
+        return Resultado::CarpetaDeRed;
+    }
+    let git = |args: &[&str]| git(directorio, raiz, args);
+    let raiz = match git(&["rev-parse", "--show-toplevel"]) {
         Ok(texto) => PathBuf::from(texto.trim()),
         Err(true) => return Resultado::SinGit,
         Err(false) => return Resultado::SinRepositorio,
     };
-    let (rama, adelante, atras, cambios) = git(directorio, &["status", "--porcelain=v1", "-b"])
-        .map(|t| parsear_estado(&t))
-        .unwrap_or_default();
+    // `core.worktree` puede llevar la carpeta de trabajo a otro equipo.
+    if super::enlaces::es_de_red(&raiz) {
+        return Resultado::CarpetaDeRed;
+    }
+    let (rama, adelante, atras, cambios) =
+        git(&["status", "--porcelain=v1", "-b", "--ignore-submodules=all"])
+            .map(|t| parsear_estado(&t))
+            .unwrap_or_default();
     let formato = "--pretty=format:%h%x1f%s%x1f%cr";
-    let commits = git(
-        directorio,
-        &["log", "-n", &MAX_COMMITS.to_string(), formato],
-    )
-    .map(|t| parsear_log(&t))
-    .unwrap_or_default();
+    let commits = git(&["log", "-n", &MAX_COMMITS.to_string(), formato])
+        .map(|t| parsear_log(&t))
+        .unwrap_or_default();
     Resultado::Repositorio(Estado {
         raiz,
         rama,
@@ -210,18 +265,46 @@ mod pruebas {
     #[test]
     fn consulta_este_mismo_repositorio() {
         // El proyecto vive en un repositorio git; si el entorno no tiene `git`, no se comprueba.
-        match consultar(env!("CARGO_MANIFEST_DIR")) {
+        let proyecto = env!("CARGO_MANIFEST_DIR");
+        let aprobados = HashSet::from([clave_de(Path::new(proyecto))]);
+        let subcarpeta = format!("{proyecto}/src");
+        match consultar(&subcarpeta, &aprobados) {
             Resultado::Repositorio(e) => assert!(!e.rama.is_empty()),
             Resultado::SinGit | Resultado::SinRepositorio => {}
-            Resultado::CarpetaDeRed => panic!("la carpeta del proyecto es local"),
+            Resultado::CarpetaDeRed | Resultado::SinConfianza(_) => {
+                panic!("la carpeta del proyecto es local y está aprobada")
+            }
         }
+    }
+
+    #[test]
+    fn sin_aprobacion_no_se_ejecuta_nada_del_repositorio() {
+        let carpeta = std::env::temp_dir().join(format!("krust_git_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&carpeta);
+        std::fs::create_dir_all(carpeta.join(".git")).unwrap();
+        let texto = carpeta.to_string_lossy();
+        assert!(matches!(
+            consultar(&texto, &HashSet::new()),
+            Resultado::SinConfianza(raiz) if raiz == carpeta
+        ));
+        // Aprobado, pero su `.git` remite a otro equipo.
+        std::fs::remove_dir(carpeta.join(".git")).unwrap();
+        std::fs::write(carpeta.join(".git"), "gitdir: //localhost/c$/x\n").unwrap();
+        if cfg!(windows) {
+            let aprobados = HashSet::from([clave_de(&carpeta)]);
+            assert!(matches!(
+                consultar(&texto, &aprobados),
+                Resultado::CarpetaDeRed
+            ));
+        }
+        std::fs::remove_dir_all(carpeta).ok();
     }
 
     #[test]
     #[cfg(windows)]
     fn no_consulta_carpetas_de_red() {
         assert!(matches!(
-            consultar(r"\\localhost\c$"),
+            consultar(r"\\localhost\c$", &HashSet::new()),
             Resultado::CarpetaDeRed
         ));
     }
