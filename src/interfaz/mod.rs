@@ -1,6 +1,7 @@
 //! Ventana: pestañas, paneles divididos, barra de estado y atajos.
 
 mod ajustes;
+mod arbol_git;
 mod atajos;
 mod busqueda;
 mod comandos;
@@ -1112,10 +1113,22 @@ impl AplicacionKrust {
                         _ => lateral::Estado::Quieta,
                     }
                 };
+                let titulo = titulo_panel(panel);
+                let carpeta = panel.carpeta().unwrap_or_default();
+                let rama = self.lateral.rama_de(&carpeta);
                 filas.push(lateral::FilaSesion {
+                    en_rama: rama.is_some(),
+                    lugar: rama.unwrap_or(if panel.perfil.es_ssh() {
+                        "SSH".to_owned()
+                    } else if carpeta == titulo {
+                        String::new()
+                    } else {
+                        carpeta
+                    }),
+                    inactiva: panel.inactiva(),
                     pestana: indice,
                     panel: id,
-                    titulo: titulo_panel(panel),
+                    titulo,
                     icono: icono_de(&panel.perfil),
                     agente,
                     estado,
@@ -1124,7 +1137,9 @@ impl AplicacionKrust {
             }
         }
         if let Some(panel) = self.paneles.get(&enfocado) {
-            self.lateral.refrescar(&ctx, enfocado, &panel.grilla);
+            let inicial = panel.carpeta().unwrap_or_default();
+            self.lateral
+                .refrescar(&ctx, enfocado, &panel.grilla, &inicial);
         }
         let perfiles = self.perfiles();
         let mut salida = None;
@@ -1637,6 +1652,7 @@ impl AplicacionKrust {
                 && self.menu_perfiles.is_none()
                 && self.paleta_comandos.is_none()
                 && self.renombrando.is_none()
+                && !self.lateral.hay_diferencia()
                 && panel.busqueda.is_none()
             {
                 // Tab y las flechas son del shell, no de la navegación de egui.
@@ -1738,7 +1754,8 @@ impl AplicacionKrust {
         let ajustes_abiertos = self.menu_perfiles.is_some()
             || self.confirmacion.is_some()
             || self.paleta_comandos.is_some()
-            || self.renombrando.is_some();
+            || self.renombrando.is_some()
+            || self.lateral.hay_diferencia();
         // Mientras se graba un atajo en Ajustes, las teclas son para él.
         let grabando = self.ajustes.grabando_atajo()
             && self.pestanas.get(self.activa).is_some_and(|p| p.ajustes);
@@ -1847,6 +1864,7 @@ impl AplicacionKrust {
         self.mostrar_confirmacion(&ctx);
         self.mostrar_paleta(&ctx);
         self.mostrar_renombrar(&ctx);
+        self.lateral.mostrar_diferencia(&ctx, paleta);
         bordes_de_ventana(ui, paleta);
         if !self.pestanas.is_empty() {
             self.actualizar_titulo(&ctx);

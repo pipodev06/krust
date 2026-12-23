@@ -82,6 +82,8 @@ pub struct Ajustes {
     error_de_fuente: Option<String>,
     /// Recomendar que se instale PowerShell 7.
     falta_powershell: bool,
+    /// Pasos de Starship ya hechos: instalado, activado en PowerShell 7 y con un estilo.
+    starship: [bool; 3],
     /// Perfiles que se ofrecerían con el borrador, y la revisión de los propios. Se calculan al
     /// cambiar algo, porque consultan el disco.
     disponibles: Vec<Perfil>,
@@ -169,6 +171,29 @@ fn existe_programa(programa: &str) -> bool {
     })
 }
 
+fn pasos_de_starship() -> [bool; 3] {
+    let documentos = dirs::document_dir().filter(|d| !enlaces::es_de_red(d));
+    let activado = documentos.is_some_and(|documentos| {
+        ["Microsoft.PowerShell_profile.ps1", "profile.ps1"]
+            .iter()
+            .filter_map(|n| std::fs::read_to_string(documentos.join("PowerShell").join(n)).ok())
+            .any(|texto| {
+                texto
+                    .lines()
+                    .any(|l| !l.trim_start().starts_with('#') && l.contains("starship init"))
+            })
+    });
+    let estilo = dirs::home_dir()
+        .filter(|c| !enlaces::es_de_red(c))
+        .is_some_and(|c| c.join(".config").join("starship.toml").is_file());
+    // Recién instalado no está en el PATH con el que se abrió Krust, pero las pestañas nuevas ya lo
+    // encuentran.
+    let recien_instalado = std::env::var_os("ProgramFiles")
+        .is_some_and(|c| Path::new(&c).join("starship/bin/starship.exe").is_file());
+    let instalado = recien_instalado || existe_programa("starship");
+    [instalado, activado, estilo]
+}
+
 fn revisar(perfiles: &[Perfil]) -> Vec<Revision> {
     perfiles
         .iter()
@@ -227,6 +252,7 @@ impl Ajustes {
         self.mensaje = None;
         self.tomar(actual);
         self.falta_powershell = falta_powershell_7();
+        self.starship = pasos_de_starship();
         self.grabando = None;
         self.error_de_fuente = None;
         self.buscar_fuentes();
@@ -359,6 +385,9 @@ impl Ajustes {
             return None;
         }
         self.mirado = Some(Instant::now());
+        if self.seccion == Seccion::Avanzado {
+            self.starship = pasos_de_starship();
+        }
         let fecha = fecha_del_archivo();
         (fecha.is_some() && fecha != self.fecha).then_some(Resultado::Recargar)
     }
@@ -1283,18 +1312,33 @@ impl Ajustes {
         ui.add_space(4.0);
         ui.label(
             "Starship da un prompt tipo Powerlevel10k en PowerShell, cmd, bash y zsh. \
-             Instálalo y usa una Nerd Font (la incluida lo es):",
+             Usa una Nerd Font (la incluida lo es) y ejecuta los pasos que falten, en orden:",
         );
-        ui.add_space(4.0);
-        for linea in [
-            "winget install Starship.Starship",
-            "Add-Content $PROFILE 'Invoke-Expression (&starship init powershell)'",
-            "starship preset nerd-font-symbols -o ~/.config/starship.toml",
-        ] {
-            orden_copiable(ui, linea);
+        let pasos = [
+            ("Instalarlo", "winget install Starship.Starship"),
+            (
+                "Activarlo en PowerShell 7",
+                "Add-Content $PROFILE 'Invoke-Expression (&starship init powershell)'",
+            ),
+            (
+                "Elegir un estilo con iconos (opcional)",
+                "starship preset nerd-font-symbols -o ~/.config/starship.toml",
+            ),
+        ];
+        for ((que, orden), hecho) in pasos.into_iter().zip(self.starship) {
+            ui.add_space(8.0);
+            if hecho {
+                ui.colored_label(
+                    ui.visuals().text_color(),
+                    format!("{}  {que}: hecho", egui_phosphor::regular::CHECK_CIRCLE),
+                );
+            } else {
+                ui.label(format!("{}  {que}", egui_phosphor::regular::CIRCLE));
+                orden_copiable(ui, orden);
+            }
         }
-        ui.add_space(4.0);
-        ui.weak("Krust no toca tu $PROFILE: esas líneas las ejecutas tú.");
+        ui.add_space(8.0);
+        ui.weak("Krust no toca tu $PROFILE: esas líneas las ejecutas tú. El cambio se ve en las pestañas nuevas.");
         resultado
     }
 }

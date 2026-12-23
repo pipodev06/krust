@@ -5,11 +5,13 @@ use std::collections::{HashMap, HashSet};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
 
+use super::arbol_git::{self, recortado};
 use super::enlaces::{self, Destino, Objetivo};
 use super::git;
 use super::tema::Paleta;
@@ -65,6 +67,51 @@ pub struct FilaSesion {
     pub agente: bool,
     pub estado: Estado,
     pub activa: bool,
+    /// Rama de git; si no hay, la carpeta o el servidor.
+    pub lugar: String,
+    pub en_rama: bool,
+    /// Tiempo sin escribir nada.
+    pub inactiva: Duration,
+}
+
+/// Un dato que se consulta en otro hilo.
+struct Consulta<T> {
+    receptor: Receiver<Option<T>>,
+    /// `Some(None)` si falló.
+    dato: Option<Option<T>>,
+}
+
+impl<T: Send + 'static> Consulta<T> {
+    fn nueva(ctx: &egui::Context, buscar: impl FnOnce() -> Option<T> + Send + 'static) -> Self {
+        let (emisor, receptor) = mpsc::channel();
+        let (ctx, ventana) = (ctx.clone(), ctx.viewport_id());
+        std::thread::spawn(move || {
+            // Si nadie espera ya la respuesta, no importa.
+            let _ = emisor.send(buscar());
+            ctx.request_repaint_of(ventana);
+        });
+        Self {
+            receptor,
+            dato: None,
+        }
+    }
+
+    fn revisar(&mut self) -> Option<&Option<T>> {
+        if self.dato.is_none() {
+            match self.receptor.try_recv() {
+                Ok(dato) => self.dato = Some(dato),
+                Err(TryRecvError::Disconnected) => self.dato = Some(None),
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        self.dato.as_ref()
+    }
+}
+
+/// Diferencias de un archivo, abiertas sobre la terminal.
+struct Diferencia {
+    titulo: String,
+    lineas: Consulta<Vec<String>>,
 }
 
 /// Lo que el usuario pidió en el panel lateral.
@@ -105,6 +152,11 @@ pub struct Lateral {
     git_consultado: Option<(String, Instant)>,
     /// Repositorios que el usuario aprobó consultar (`git::clave_de`).
     aprobados: HashSet<String>,
+    /// Commit desplegado en el árbol.
+    detalle: Option<(String, Consulta<git::DetalleCommit>)>,
+    diferencia: Option<Diferencia>,
+    /// Rama de cada carpeta y cuándo se leyó.
+    ramas: HashMap<String, (Instant, Option<String>)>,
 }
 
 /// Archivo con los repositorios aprobados, uno por línea, junto a `config.toml`.
@@ -145,13 +197,23 @@ impl Lateral {
             git_ocupado: Arc::new(AtomicBool::new(false)),
             git_consultado: None,
             aprobados: leer_aprobados(),
+            detalle: None,
+            diferencia: None,
+            ramas: HashMap::new(),
         }
     }
 
     /// Vuelve a buscar rutas en la salida del panel `id` si pasó el tiempo o cambió el panel.
-    pub fn refrescar(&mut self, ctx: &egui::Context, id: usize, grilla: &Grilla) {
+    /// `inicial` es la carpeta en la que se abrió: vale mientras el shell no anuncie otra.
+    pub fn refrescar(&mut self, ctx: &egui::Context, id: usize, grilla: &Grilla, inicial: &str) {
         if self.vista == Vista::Git {
-            self.consultar_git(ctx, &grilla.directorio);
+            let anunciada = grilla.directorio.as_str();
+            let carpeta = if anunciada.is_empty() {
+                inicial
+            } else {
+                anunciada
+            };
+            self.consultar_git(ctx, carpeta);
         }
         if self.vista != Vista::Archivos {
             return;
@@ -251,33 +313,10 @@ impl Lateral {
     ) -> Option<Salida> {
         let mut salida = None;
         ui.add_space(6.0);
-        ui.horizontal_wrapped(|ui| {
-            for (vista, texto) in [
-                (
-                    Vista::Sesiones,
-                    format!("{}  Sesiones", egui_phosphor::regular::TREE_STRUCTURE),
-                ),
-                (
-                    Vista::Archivos,
-                    format!("{}  Archivos", egui_phosphor::regular::FILE_CODE),
-                ),
-                (
-                    Vista::Git,
-                    format!("{}  Git", egui_phosphor::regular::GIT_BRANCH),
-                ),
-                (
-                    Vista::Perfiles,
-                    format!("{}  Perfiles", egui_phosphor::regular::GLOBE),
-                ),
-            ] {
-                if ui.selectable_label(self.vista == vista, texto).clicked() {
-                    self.vista = vista;
-                    self.calculado = None;
-                }
-            }
-        });
+        self.elegir_vista(ui, paleta);
         ui.separator();
         egui::ScrollArea::vertical()
+            .id_salt(self.vista as u8)
             .auto_shrink([false, false])
             .show(ui, |ui| match self.vista {
                 Vista::Sesiones => {
@@ -302,6 +341,162 @@ impl Lateral {
                 }
             });
         salida
+    }
+
+    /// Botones de las vistas, siempre en una fila: si no caben, solo la activa lleva texto.
+    fn elegir_vista(&mut self, ui: &mut egui::Ui, paleta: &Paleta) {
+        const ALTO: f32 = 28.0;
+        let vistas = [
+            (
+                Vista::Sesiones,
+                egui_phosphor::regular::TREE_STRUCTURE,
+                "Sesiones",
+            ),
+            (
+                Vista::Archivos,
+                egui_phosphor::regular::FILE_CODE,
+                "Archivos",
+            ),
+            (Vista::Git, egui_phosphor::regular::GIT_BRANCH, "Git"),
+            (Vista::Perfiles, egui_phosphor::regular::GLOBE, "Perfiles"),
+        ];
+        let anchos: Vec<f32> = vistas
+            .iter()
+            .map(|(_, _, nombre)| {
+                recortado(ui, nombre, 13.0, paleta.texto, f32::INFINITY)
+                    .size()
+                    .x
+                    + 42.0
+            })
+            .collect();
+        let todas = anchos.iter().sum::<f32>() + 12.0 <= ui.available_width();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for ((vista, icono, nombre), ancho) in vistas.into_iter().zip(anchos) {
+                let activa = self.vista == vista;
+                let con_texto = todas || activa;
+                let tam = egui::vec2(if con_texto { ancho } else { 34.0 }, ALTO);
+                let (rect, resp) = ui.allocate_exact_size(tam, egui::Sense::CLICK);
+                let color = if activa {
+                    paleta.primario
+                } else if resp.hovered() {
+                    paleta.texto
+                } else {
+                    paleta.texto_tenue
+                };
+                if activa || resp.hovered() {
+                    let fondo = if activa {
+                        paleta.primario_suave
+                    } else {
+                        paleta.superficie_2
+                    };
+                    ui.painter().rect_filled(rect, 6.0, fondo);
+                }
+                ui.painter().text(
+                    egui::pos2(rect.min.x + 17.0, rect.center().y),
+                    egui::Align2::CENTER_CENTER,
+                    icono,
+                    egui::FontId::proportional(16.0),
+                    color,
+                );
+                if con_texto {
+                    ui.painter().text(
+                        egui::pos2(rect.min.x + 30.0, rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        nombre,
+                        egui::FontId::proportional(13.0),
+                        color,
+                    );
+                }
+                let resp = if con_texto {
+                    resp
+                } else {
+                    resp.on_hover_text(nombre)
+                };
+                if resp.clicked() {
+                    self.vista = vista;
+                    self.calculado = None;
+                }
+            }
+        });
+    }
+
+    /// Rama de git de una carpeta, releída cada pocos segundos.
+    pub fn rama_de(&mut self, carpeta: &str) -> Option<String> {
+        const VIGENCIA: Duration = Duration::from_secs(3);
+        if let Some((cuando, rama)) = self.ramas.get(carpeta)
+            && cuando.elapsed() < VIGENCIA
+        {
+            return rama.clone();
+        }
+        if self.ramas.len() > 100 {
+            self.ramas.clear();
+        }
+        let rama = git::rama_de(Path::new(carpeta));
+        self.ramas
+            .insert(carpeta.to_owned(), (Instant::now(), rama.clone()));
+        rama
+    }
+
+    /// Hay una diferencia abierta: el teclado es para ella.
+    pub fn hay_diferencia(&self) -> bool {
+        self.diferencia.is_some()
+    }
+
+    /// Ventana con las diferencias del archivo elegido. Escape la cierra.
+    pub fn mostrar_diferencia(&mut self, ctx: &egui::Context, paleta: &Paleta) {
+        let Some(diferencia) = &mut self.diferencia else {
+            return;
+        };
+        let mut abierta = true;
+        let area = ctx.content_rect().size();
+        egui::Window::new(&diferencia.titulo)
+            .id(egui::Id::unique("diferencia_de_git"))
+            .open(&mut abierta)
+            .collapsible(false)
+            .default_size(egui::vec2(
+                (area.x * 0.7).max(400.0),
+                (area.y * 0.7).max(180.0),
+            ))
+            .max_size(area - egui::vec2(40.0, 80.0))
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center())
+            .show(ctx, |ui| {
+                let lineas = match diferencia.lineas.revisar() {
+                    None => {
+                        ui.weak("Consultando git…");
+                        return;
+                    }
+                    Some(None) => {
+                        ui.weak("No se pudieron leer las diferencias.");
+                        return;
+                    }
+                    Some(Some(lineas)) if lineas.is_empty() => {
+                        ui.weak("Sin diferencias de contenido.");
+                        return;
+                    }
+                    Some(Some(lineas)) => lineas,
+                };
+                ui.spacing_mut().item_spacing.y = 1.0;
+                let alto = ui.text_style_height(&egui::TextStyle::Monospace);
+                egui::ScrollArea::both()
+                    .auto_shrink([false, false])
+                    .show_rows(ui, alto, lineas.len(), |ui, rango| {
+                        for linea in &lineas[rango] {
+                            let color = match linea.as_bytes().first() {
+                                Some(b'+') => paleta.exito,
+                                Some(b'-') => paleta.peligro,
+                                Some(b'@') => paleta.info,
+                                _ => paleta.texto_tenue,
+                            };
+                            let texto = egui::RichText::new(linea).monospace().color(color);
+                            ui.add(egui::Label::new(texto).extend());
+                        }
+                    });
+            });
+        if !abierta || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.diferencia = None;
+        }
     }
 
     /// Consulta git en segundo plano cuando cambia la carpeta o pasan unos segundos.
@@ -346,10 +541,15 @@ impl Lateral {
         guardar_aprobados(&self.aprobados)
     }
 
-    fn vista_git(&self, ui: &mut egui::Ui, paleta: &Paleta) -> Option<Salida> {
-        let actual = self.git.lock().ok()?;
+    fn vista_git(&mut self, ui: &mut egui::Ui, paleta: &Paleta) -> Option<Salida> {
+        let git = Arc::clone(&self.git);
+        let actual = git.lock().ok()?;
         let Some(resultado) = actual.as_ref() else {
-            ui.weak("Consultando git…");
+            ui.weak(if self.git_consultado.is_some() {
+                "Consultando git…"
+            } else {
+                "Elige una terminal para ver su repositorio."
+            });
             return None;
         };
         let estado = match resultado {
@@ -379,74 +579,146 @@ impl Lateral {
             git::Resultado::Repositorio(estado) => estado,
         };
         let mut salida = None;
-        ui.horizontal_wrapped(|ui| {
-            ui.colored_label(
-                paleta.primario,
-                format!("{}  {}", egui_phosphor::regular::GIT_BRANCH, estado.rama),
-            );
-            if estado.adelante > 0 {
-                ui.weak(format!(
-                    "{}{}",
+        ui.horizontal(|ui| {
+            let rama = egui::RichText::new(format!(
+                "{}  {}",
+                egui_phosphor::regular::GIT_BRANCH,
+                estado.rama
+            ));
+            ui.add(egui::Label::new(rama.color(paleta.primario).strong()).truncate());
+            for (icono, cantidad, ayuda) in [
+                (
                     egui_phosphor::regular::ARROW_UP,
-                    estado.adelante
-                ));
-            }
-            if estado.atras > 0 {
-                ui.weak(format!(
-                    "{}{}",
+                    estado.adelante,
+                    "Commits sin subir",
+                ),
+                (
                     egui_phosphor::regular::ARROW_DOWN,
-                    estado.atras
-                ));
+                    estado.atras,
+                    "Commits sin bajar",
+                ),
+            ] {
+                if cantidad > 0 {
+                    ui.colored_label(paleta.advertencia, format!("{icono} {cantidad}"))
+                        .on_hover_text(ayuda);
+                }
             }
         });
         ui.add_space(8.0);
         if estado.cambios.is_empty() {
-            ui.weak("Sin cambios pendientes.");
+            ui.weak("Sin cambios pendientes");
         } else {
-            ui.weak(format!("Cambios ({})", estado.cambios.len()));
-            for cambio in &estado.cambios {
-                let color = match cambio.estado {
-                    'M' => paleta.advertencia,
-                    'A' | '?' => paleta.exito,
-                    'D' | 'U' => paleta.peligro,
-                    _ => paleta.info,
-                };
+            ui.weak(format!("Cambios pendientes ({})", estado.cambios.len()));
+        }
+        ui.spacing_mut().item_spacing.y = 2.0;
+        for cambio in &estado.cambios {
+            let (color, ayuda) = match cambio.estado {
+                'M' => (paleta.advertencia, "Modificado"),
+                'A' => (paleta.exito, "Agregado"),
+                '?' => (paleta.exito, "Nuevo, sin seguimiento"),
+                'D' => (paleta.peligro, "Borrado"),
+                'U' => (paleta.peligro, "En conflicto"),
+                'R' => (paleta.info, "Renombrado"),
+                _ => (paleta.info, "Cambiado"),
+            };
+            let resp = fila_de_archivo(
+                ui,
+                paleta,
+                Some((cambio.estado, color)),
+                &cambio.ruta,
+                cambio.lineas,
+            )
+            .on_hover_text(format!("{ayuda} · {}", cambio.ruta));
+            if !resp.clicked() {
+                continue;
+            }
+            if cambio.estado == '?' {
+                // Un archivo nuevo no tiene con qué compararse: se abre.
                 let ruta = estado.raiz.join(&cambio.ruta);
-                ui.horizontal(|ui| {
-                    ui.colored_label(color, cambio.estado.to_string());
-                    let fila = ui
-                        .selectable_label(false, &cambio.ruta)
-                        .on_hover_text(ruta.to_string_lossy());
-                    if fila.clicked() && !enlaces::es_de_red(&ruta) && ruta.is_file() {
-                        salida = Some(Salida::Abrir(Destino::Archivo {
-                            ruta,
-                            linea: None,
-                            columna: None,
-                        }));
-                    }
-                });
+                if !enlaces::es_de_red(&ruta) && ruta.is_file() {
+                    salida = Some(Salida::Abrir(Destino::Archivo {
+                        ruta,
+                        linea: None,
+                        columna: None,
+                    }));
+                }
+            } else {
+                self.abrir_diferencia(ui.ctx(), &estado.raiz, None, &cambio.ruta);
             }
         }
-        ui.add_space(12.0);
+        ui.add_space(8.0);
+        ui.separator();
         if estado.commits.is_empty() {
             ui.weak("Aún no hay commits.");
-        } else {
-            ui.weak("Últimos commits. Clic copia el hash.");
-            for commit in &estado.commits {
-                let fila = ui
-                    .selectable_label(
-                        false,
-                        format!("{}  {}", egui_phosphor::regular::GIT_COMMIT, commit.asunto),
-                    )
-                    .on_hover_text(format!("{} · {}", commit.hash, commit.hace));
-                if fila.clicked() {
-                    salida = Some(Salida::Copiar(commit.hash.clone()));
-                }
-                ui.weak(format!("{} · {}", commit.hash, commit.hace));
-                ui.add_space(2.0);
+            return salida;
+        }
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let filas = arbol_git::repartir(&estado.commits);
+        let ancho = arbol_git::ancho_del_arbol(&filas);
+        for (commit, fila) in estado.commits.iter().zip(&filas) {
+            let abierto = self
+                .detalle
+                .as_ref()
+                .is_some_and(|(h, _)| *h == commit.hash);
+            let resp = arbol_git::fila(ui, paleta, commit, fila, ancho, abierto)
+                .on_hover_text(&commit.asunto);
+            if resp.clicked() {
+                self.detalle = (!abierto).then(|| {
+                    let (raiz, hash) = (estado.raiz.clone(), commit.hash.clone());
+                    let consulta = Consulta::nueva(ui.ctx(), move || git::detalle(&raiz, &hash));
+                    (commit.hash.clone(), consulta)
+                });
+            }
+            if !abierto {
+                continue;
+            }
+            let mut elegido = None;
+            let zona = ui
+                .horizontal(|ui| {
+                    ui.add_space(ancho + 8.0);
+                    ui.vertical(|ui| {
+                        ui.add_space(4.0);
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        if let Some((_, consulta)) = &mut self.detalle {
+                            elegido = detalle_de_commit(ui, paleta, consulta.revisar());
+                        }
+                        if ui
+                            .button(format!("{}  Copiar hash", egui_phosphor::regular::COPY))
+                            .clicked()
+                        {
+                            salida = Some(Salida::Copiar(commit.hash.clone()));
+                        }
+                        ui.add_space(8.0);
+                    });
+                })
+                .response
+                .rect;
+            arbol_git::continuar(ui, paleta, fila, zona);
+            if let Some(ruta) = elegido {
+                self.abrir_diferencia(ui.ctx(), &estado.raiz, Some(&commit.hash), &ruta);
             }
         }
         salida
+    }
+
+    fn abrir_diferencia(
+        &mut self,
+        ctx: &egui::Context,
+        raiz: &Path,
+        commit: Option<&str>,
+        ruta: &str,
+    ) {
+        let origen = match commit {
+            Some(hash) => hash.chars().take(7).collect(),
+            None => "cambios pendientes".to_owned(),
+        };
+        let (raiz, commit, archivo) = (raiz.to_owned(), commit.map(str::to_owned), ruta.to_owned());
+        self.diferencia = Some(Diferencia {
+            titulo: format!("{ruta} · {origen}"),
+            lineas: Consulta::nueva(ctx, move || {
+                git::diferencia(&raiz, commit.as_deref(), &archivo)
+            }),
+        });
     }
 
     /// Prueba en segundo plano si el servidor del perfil acepta conexiones en su puerto.
@@ -570,43 +842,217 @@ impl Lateral {
     }
 }
 
+/// Autor, mensaje y archivos de un commit. Devuelve el archivo que se eligió.
+fn detalle_de_commit(
+    ui: &mut egui::Ui,
+    paleta: &Paleta,
+    detalle: Option<&Option<git::DetalleCommit>>,
+) -> Option<String> {
+    let detalle = match detalle {
+        None => {
+            ui.weak("Consultando git…");
+            return None;
+        }
+        Some(None) => {
+            ui.weak("No se pudo leer este commit.");
+            return None;
+        }
+        Some(Some(detalle)) => detalle,
+    };
+    ui.weak(&detalle.autor);
+    if !detalle.mensaje.is_empty() {
+        ui.add(egui::Label::new(&detalle.mensaje).wrap());
+    }
+    let mut elegido = None;
+    for archivo in &detalle.archivos {
+        let resp = fila_de_archivo(ui, paleta, None, &archivo.ruta, archivo.lineas)
+            .on_hover_text(&archivo.ruta);
+        if resp.clicked() {
+            elegido = Some(archivo.ruta.clone());
+        }
+    }
+    elegido
+}
+
+/// Fila clicable de un archivo: estado, nombre, carpeta y `+12 −3`.
+fn fila_de_archivo(
+    ui: &mut egui::Ui,
+    paleta: &Paleta,
+    estado: Option<(char, egui::Color32)>,
+    ruta: &str,
+    lineas: Option<(u32, u32)>,
+) -> egui::Response {
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), egui::Sense::CLICK);
+    let pintor = ui.painter_at(rect);
+    if resp.hovered() {
+        pintor.rect_filled(rect, 4.0, paleta.superficie_2);
+    }
+    let mut x = rect.min.x + 6.0;
+    if let Some((letra, color)) = estado {
+        pintor.text(
+            egui::pos2(x + 5.0, rect.center().y),
+            egui::Align2::CENTER_CENTER,
+            letra,
+            egui::FontId::monospace(12.0),
+            color,
+        );
+        x += 18.0;
+    }
+    let mut derecha = rect.max.x - 6.0;
+    if let Some((mas, menos)) = lineas {
+        for (texto, color) in [
+            (format!("−{menos}"), paleta.peligro),
+            (format!("+{mas}"), paleta.exito),
+        ] {
+            let zona = pintor.text(
+                egui::pos2(derecha, rect.center().y),
+                egui::Align2::RIGHT_CENTER,
+                texto,
+                egui::FontId::proportional(11.0),
+                color,
+            );
+            derecha = zona.min.x - 5.0;
+        }
+    }
+    let limpia = ruta.trim_end_matches('/');
+    let (carpeta, nombre) = limpia.rsplit_once('/').unwrap_or(("", limpia));
+    let nombre = recortado(ui, nombre, 13.0, paleta.texto, derecha - x);
+    let fin = x + nombre.size().x + 6.0;
+    let y = rect.center().y - nombre.size().y / 2.0;
+    pintor.galley(egui::pos2(x, y), nombre, paleta.texto);
+    if derecha - fin > 24.0 {
+        let carpeta = recortado(ui, carpeta, 11.0, paleta.texto_tenue, derecha - fin);
+        let y = rect.center().y - carpeta.size().y / 2.0;
+        pintor.galley(egui::pos2(fin, y), carpeta, paleta.texto_tenue);
+    }
+    resp
+}
+
+/// Una tarjeta por panel; las de una misma pestaña van juntas.
 fn sesiones(ui: &mut egui::Ui, paleta: &Paleta, filas: &[FilaSesion]) -> Option<Salida> {
     let mut salida = None;
-    let mut pestana_actual = None;
+    let mut anterior = None;
+    ui.spacing_mut().item_spacing.y = 0.0;
     for fila in filas {
-        if pestana_actual != Some(fila.pestana) {
-            pestana_actual = Some(fila.pestana);
-            ui.add_space(6.0);
-            ui.weak(format!("Pestaña {}", fila.pestana + 1));
+        if let Some(pestana) = anterior {
+            ui.add_space(if pestana == fila.pestana { 2.0 } else { 8.0 });
         }
-        ui.horizontal(|ui| {
-            let respuesta =
-                ui.selectable_label(fila.activa, format!("{}  {}", fila.icono, fila.titulo));
-            if respuesta.clicked() {
-                salida = Some(Salida::Ir {
-                    pestana: fila.pestana,
-                    panel: fila.panel,
-                });
-            }
-            if fila.agente {
-                ui.colored_label(
-                    paleta.primario,
-                    format!("{} Claude", egui_phosphor::regular::SPARKLE),
-                );
-            }
-            let (texto, color) = match fila.estado {
-                Estado::Quieta => ("", paleta.texto_tenue),
-                Estado::Escribiendo => ("trabajando", paleta.texto_tenue),
-                Estado::Lista => ("listo", paleta.exito),
-                Estado::Campana => ("aviso", paleta.advertencia),
-                Estado::PidePermiso => ("pide permiso", paleta.advertencia),
-            };
-            if !texto.is_empty() {
-                ui.colored_label(color, texto);
-            }
-        });
+        anterior = Some(fila.pestana);
+        if tarjeta(ui, paleta, fila).clicked() {
+            salida = Some(Salida::Ir {
+                pestana: fila.pestana,
+                panel: fila.panel,
+            });
+        }
     }
     salida
+}
+
+fn tarjeta(ui: &mut egui::Ui, paleta: &Paleta, fila: &FilaSesion) -> egui::Response {
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 48.0), egui::Sense::CLICK);
+    if !ui.is_rect_visible(rect) {
+        return resp;
+    }
+    let pintor = ui.painter_at(rect);
+    let (fondo, borde) = if fila.activa {
+        (paleta.primario_suave, paleta.primario)
+    } else if resp.hovered() {
+        (paleta.superficie_2, paleta.borde)
+    } else {
+        (egui::Color32::TRANSPARENT, paleta.borde)
+    };
+    pintor.rect(
+        rect,
+        6.0,
+        fondo,
+        egui::Stroke::new(1.0, borde),
+        egui::StrokeKind::Inside,
+    );
+    let (icono, color_icono) = if fila.agente {
+        (egui_phosphor::regular::SPARKLE, paleta.primario)
+    } else if fila.activa {
+        (fila.icono, paleta.primario)
+    } else {
+        (fila.icono, paleta.texto_tenue)
+    };
+    pintor.text(
+        egui::pos2(rect.min.x + 20.0, rect.center().y),
+        egui::Align2::CENTER_CENTER,
+        icono,
+        egui::FontId::proportional(20.0),
+        color_icono,
+    );
+
+    let (accion, color) = match fila.estado {
+        Estado::Quieta => ("", None),
+        Estado::Escribiendo => ("trabajando", Some(paleta.info)),
+        Estado::Lista => ("listo", Some(paleta.exito)),
+        Estado::Campana => ("aviso", Some(paleta.advertencia)),
+        Estado::PidePermiso => ("pide permiso", Some(paleta.advertencia)),
+    };
+    let izquierda = rect.min.x + 38.0;
+    let mut derecha = rect.max.x - 10.0;
+    // El tiempo solo dice algo cuando la sesión lleva un rato en silencio.
+    if fila.inactiva >= Duration::from_secs(60) && fila.estado != Estado::Escribiendo {
+        let zona = pintor.text(
+            egui::pos2(derecha, rect.min.y + 15.0),
+            egui::Align2::RIGHT_CENTER,
+            arbol_git::hace(fila.inactiva.as_secs()),
+            egui::FontId::proportional(11.0),
+            paleta.texto_tenue,
+        );
+        derecha = zona.min.x - 6.0;
+    }
+    if let Some(color) = color {
+        pintor.circle_filled(egui::pos2(derecha - 4.0, rect.min.y + 15.0), 4.0, color);
+        derecha -= 14.0;
+    }
+    let titulo = recortado(ui, &fila.titulo, 14.0, paleta.texto, derecha - izquierda);
+    pintor.galley(
+        egui::pos2(izquierda, rect.min.y + 15.0 - titulo.size().y / 2.0),
+        titulo,
+        paleta.texto,
+    );
+
+    let mut partes = Vec::new();
+    let quien = if fila.agente { "Claude" } else { "" };
+    let que = format!("{quien} {accion}");
+    if !que.trim().is_empty() {
+        partes.push(que.trim().to_owned());
+    }
+    if !fila.lugar.is_empty() {
+        partes.push(if fila.en_rama {
+            format!("{} {}", egui_phosphor::regular::GIT_BRANCH, fila.lugar)
+        } else {
+            fila.lugar.clone()
+        });
+    }
+    let color = color.unwrap_or(paleta.texto_tenue);
+    // El estado va primero para que, en un panel angosto, lo que se corte sea la rama.
+    let mut x = izquierda;
+    for (n, parte) in partes.iter().enumerate() {
+        let color = if n == 0 && !accion.is_empty() {
+            color
+        } else {
+            paleta.texto_tenue
+        };
+        let texto = if n == 0 {
+            parte.clone()
+        } else {
+            format!("·  {parte}")
+        };
+        let texto = recortado(ui, &texto, 12.0, color, rect.max.x - 10.0 - x);
+        let ancho = texto.size().x;
+        pintor.galley(
+            egui::pos2(x, rect.min.y + 33.0 - texto.size().y / 2.0),
+            texto,
+            color,
+        );
+        x += ancho + 6.0;
+    }
+    resp
 }
 
 #[cfg(test)]
@@ -635,7 +1081,7 @@ mod pruebas {
 
         let mut lateral = Lateral::nuevo(true);
         lateral.vista = Vista::Archivos;
-        lateral.refrescar(&egui::Context::default(), 1, &grilla);
+        lateral.refrescar(&egui::Context::default(), 1, &grilla, "");
         assert_eq!(
             lateral.archivos.len(),
             1,

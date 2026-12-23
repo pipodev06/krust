@@ -296,6 +296,11 @@ impl Panel {
             .cloned()
     }
 
+    /// Tiempo sin que salga nada.
+    pub fn inactiva(&self) -> Duration {
+        self.ultima_salida.elapsed()
+    }
+
     /// Salió texto en los últimos segundos.
     pub fn escribiendo(&self) -> bool {
         self.sesion.is_some() && self.ultima_salida.elapsed() < SILENCIO
