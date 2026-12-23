@@ -13,7 +13,7 @@ Estado: borrador v0.1 (2026-12-10). Nombre del proyecto: **krust**.
 | Parser | Crate `vte` con grilla propia |
 | PTY | Crate `portable-pty` (ConPTY en Windows, PTY Unix en el resto) |
 | Shell por defecto (Windows) | PowerShell 7 si está instalado; si no, `cmd` |
-| Licencia | MIT o Apache-2.0 (por confirmar) |
+| Licencia | MIT |
 | Versionado | SemVer, tags `vX.Y.Z`; mientras sea `0.x`, los cambios incompatibles suben MENOR |
 
 ## 2. Alcance
@@ -98,7 +98,11 @@ Solo para lógica crítica: el parser y la grilla (secuencias de escape a estado
 | 6 | Compatibilidad: `vim`, `less`, `htop` y `vttest` funcionan |
 | 7 | Configuración TOML, temas y fuentes |
 | 8 | Pestañas y paneles divididos |
-| 9 | Publicación: v0.1.0, licencia, CI e instalador |
+| 9 | Publicación: v0.1.0, licencia y CI (el instalador pasó a la fase 10) |
+| 10 | Uso diario: instalador, abrir en una carpeta y recuperar la sesión |
+| 11 | Proyectos: abrir un proyecto con sus paneles y comandos ya listos |
+| 12 | Centro de agentes: notificaciones de Claude Code, ir a la sesión que espera, sesión por `git worktree` |
+| 13 | Bloques de comandos: duración, plegar la salida, repetir, historial por proyecto |
 
 ## 9. Diseño aprobado
 
@@ -137,6 +141,7 @@ Maqueta HTML aprobada el 2026-12-10 (ventana principal oscura y clara, paneles d
 - [x] Hipervínculos OSC 8 (Ctrl+clic; solo http, https, mailto y file) y OSC 52 de escritura al portapapeles (opción `permitir_osc52`; nunca responde a la lectura).
 - [x] Vista «Git» del panel lateral (solo lectura): rama, adelante/atrás, archivos cambiados y últimos commits de la carpeta del panel con foco.
 - [x] Zoom de panel (Ctrl+Mayús+Z): el panel enfocado ocupa toda la pestaña; los demás siguen vivos. Se restaura al repetirlo, al mover el foco, dividir o cerrar.
+- [x] Fase 10: sin ventana de consola en release y `errores.log` con los cierres inesperados; `krust <carpeta>`, `--perfil` y `--version`; pestañas y paneles heredan la carpeta (nunca rutas de red anunciadas por la salida); sesión en `sesion.toml` (la gestiona una sola ventana, SSH espera a Intro, opción `restaurar_sesion`); instalador por usuario con Inno Setup (`instalador/crear.py`). Límites: Git Bash y WSL no anuncian su carpeta; en Windows 11 el menú sale en «Mostrar más opciones»; sin firma digital.
 
 Requisito descubierto: ConPTY consulta la posición del cursor (`ESC[6n`) y no continúa hasta recibir `ESC[fila;colR`. El parser de la fase 3 debe seguir respondiendo esa consulta. Además, en Windows la lectura del PTY no termina al salir el shell: el fin se detecta esperando al proceso hijo.
 
@@ -144,5 +149,6 @@ Requisito descubierto: ConPTY consulta la posición del cursor (`ESC[6n`) y no c
 
 - [x] Nombre del proyecto: krust.
 - [x] Licencia: MIT.
-- [ ] Fuente monoespaciada incluida por defecto.
+- [x] Fuente monoespaciada incluida por defecto: JetBrains Mono (Nerd Fonts, OFL).
+- [ ] Firma digital del ejecutable y el instalador, antes de publicarlo.
 - [x] Compartir la grilla entre hilos: no se comparte; el PTY envía bytes por un canal.

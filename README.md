@@ -1,0 +1,48 @@
+# Krust
+
+Emulador de terminal en Rust (egui) para Windows, con pestañas, paneles divididos y un panel lateral que muestra qué hace cada sesión, los archivos mencionados en la salida, el estado de git y los servidores SSH.
+
+## Instalar en Windows
+
+Ejecuta `krust-X.Y.Z-instalador.exe`. Se instala solo para tu usuario, sin permisos de administrador. Al desinstalar se conserva la configuración.
+
+El instalador no está firmado: si lo descargas de internet, SmartScreen puede advertirlo. Compara su SHA-256 con el publicado antes de continuar.
+
+## Usar
+
+```
+krust                     recupera la sesión anterior
+krust .                   abre una ventana en la carpeta actual
+krust D:\proyectos        abre una ventana en esa carpeta
+krust --perfil "Git Bash" usa ese perfil
+```
+
+En el Explorador: clic derecho en una carpeta, «Mostrar más opciones», «Abrir en Krust».
+
+| Atajo | Acción |
+|---|---|
+| Ctrl+Mayús+P | Paleta con todos los comandos |
+| Ctrl+Mayús+B | Panel lateral |
+| Ctrl+Mayús+T / +W | Nueva pestaña / cerrar panel |
+| Ctrl+Mayús+D / +E | Dividir a la derecha / abajo |
+| Ctrl+Mayús+F | Buscar en el historial |
+| Ctrl+, | Ajustes |
+
+## Archivos
+
+En `%APPDATA%\krust` (en Linux y macOS, la carpeta de configuración del sistema):
+
+- `config.toml`: configuración.
+- `sesion.toml`: pestañas, paneles y carpetas. No guarda la salida ni los comandos. Se desactiva con `restaurar_sesion = false`.
+- `errores.log`: cierres inesperados. Puede incluir fragmentos de lo que había en pantalla.
+
+## Desarrollar
+
+```
+cargo run
+cargo test
+cargo clippy --all-targets
+python instalador/crear.py    genera el instalador; requiere Inno Setup 6
+```
+
+Licencia MIT. Incluye JetBrains Mono (Nerd Fonts), con licencia OFL.

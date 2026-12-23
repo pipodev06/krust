@@ -4,3 +4,6 @@
 recursos/fuentes/*.ttf
 # La incluida en el ejecutable sí se versiona: sin ella no compila
 !recursos/fuentes/JetBrainsMonoNerdFontMono-Regular.ttf
+
+# Instalador generado
+instalador/salida/
