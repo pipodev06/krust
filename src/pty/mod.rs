@@ -416,6 +416,13 @@ fn comando_shell(
         // Con argumentos propios no se inyecta nada: el usuario manda.
         comando.args(argumentos);
     }
+    if std::env::var_os("CLAUDECODE").is_some() {
+        for (nombre, _) in std::env::vars_os() {
+            if es_de_un_agente(&nombre.to_string_lossy()) {
+                comando.env_remove(nombre);
+            }
+        }
+    }
     comando.env("TERM", "xterm-256color");
     comando.env("COLORTERM", "truecolor");
     let propio = std::path::Path::new(directorio.trim());
@@ -427,14 +434,43 @@ fn comando_shell(
     comando
 }
 
+/// Variables que Claude Code pone en los programas que lanza. Si Krust se abrió desde uno de ellos,
+/// sus terminales no deben heredarlas: quitan los colores y hacen creer que siguen dentro de él.
+fn es_de_un_agente(variable: &str) -> bool {
+    matches!(
+        variable,
+        "CLAUDECODE"
+            | "CLAUDE_PID"
+            | "CLAUDE_EFFORT"
+            | "CLAUDE_CODE_ENTRYPOINT"
+            | "CLAUDE_CODE_EXECPATH"
+            | "NO_COLOR"
+            | "GIT_EDITOR"
+            | "GIT_ASKPASS"
+            | "GIT_TERMINAL_PROMPT"
+    ) || ["SESSION", "CHILD", "MESSAGING", "STARTER"]
+        .iter()
+        .any(|p| {
+            variable
+                .strip_prefix("CLAUDE_CODE_")
+                .is_some_and(|resto| resto.starts_with(p))
+        })
+}
+
 /// Qué se le agrega al shell al abrirlo, sin modificar ningún archivo.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Integracion {
     /// Anuncia la carpeta actual y dónde empieza y termina cada comando.
     pub avisar: bool,
-    /// Respeta el prompt de Starship si el perfil del usuario lo activa.
+    /// Usa el prompt de Starship en PowerShell, lo active o no el perfil del usuario.
     pub starship: bool,
 }
+
+/// Script de PowerShell que activa Starship si está instalado y el perfil no lo hizo ya.
+const SCRIPT_CON_STARSHIP: &str = "\
+if ($function:prompt.Module.Name -ne 'starship') { \
+$s = Get-Command starship -CommandType Application -ErrorAction Ignore | Select-Object -First 1; \
+if ($s) { Invoke-Expression (& $s init powershell) } }; ";
 
 /// Script de PowerShell que devuelve el prompt normal si el perfil activó Starship. Va antes de
 /// `SCRIPT_POWERSHELL`, que envuelve el prompt que encuentre.
@@ -467,16 +503,15 @@ return ($m + $r + $e + ']133;B' + $st) }";
 fn integrar_shell(comando: &mut CommandBuilder, nombre: &str, integracion: Integracion) {
     match nombre {
         "pwsh" | "powershell" => {
-            let mut guion = String::new();
-            if !integracion.starship {
-                guion.push_str(SCRIPT_SIN_STARSHIP);
-            }
+            let mut guion = String::from(if integracion.starship {
+                SCRIPT_CON_STARSHIP
+            } else {
+                SCRIPT_SIN_STARSHIP
+            });
             if integracion.avisar {
                 guion.push_str(SCRIPT_POWERSHELL);
             }
-            if !guion.is_empty() {
-                comando.args(["-NoLogo", "-NoExit", "-Command", &guion]);
-            }
+            comando.args(["-NoLogo", "-NoExit", "-Command", &guion]);
         }
         // `PROMPT` admite secuencias de escape; solo se define si el usuario no tiene la suya.
         "cmd" if integracion.avisar && std::env::var_os("PROMPT").is_none() => {
@@ -493,6 +528,15 @@ mod pruebas {
         avisar: true,
         starship: true,
     };
+
+    #[test]
+    fn solo_se_quitan_las_variables_de_la_sesion_del_agente() {
+        assert!(es_de_un_agente("NO_COLOR"));
+        assert!(es_de_un_agente("CLAUDE_CODE_SESSION_ID"));
+        // Configuración del usuario.
+        assert!(!es_de_un_agente("CLAUDE_CODE_USE_BEDROCK"));
+        assert!(!es_de_un_agente("PATH"));
+    }
 
     #[test]
     fn el_envoltorio_de_git_bash_no_cuenta_como_programa() {

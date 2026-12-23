@@ -382,13 +382,28 @@ impl Lateral {
                     + 42.0
             })
             .collect();
-        let todas = anchos.iter().sum::<f32>() + 16.0 <= ui.available_width();
+        let ancho_total = ui.available_width();
+        let todas = anchos.iter().sum::<f32>() + 16.0 <= ancho_total;
+        // En un panel angosto los demás botones se estrechan, y si aun así no caben, ninguno lleva
+        // texto: si la fila midiera más que el panel, quedaría un hueco junto a la terminal.
+        let de_la_activa = vistas
+            .iter()
+            .zip(&anchos)
+            .find(|((vista, ..), _)| *vista == self.vista)
+            .map_or(0.0, |(_, ancho)| *ancho);
+        let resto = (ancho_total - de_la_activa - 16.0) / 4.0;
+        let texto_en_activa = resto >= 26.0;
+        let de_icono = if texto_en_activa {
+            resto.min(34.0)
+        } else {
+            ((ancho_total - 16.0) / 5.0).clamp(20.0, 34.0)
+        };
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             for ((vista, icono, nombre), ancho) in vistas.into_iter().zip(anchos) {
                 let activa = self.vista == vista;
-                let con_texto = todas || activa;
-                let tam = egui::vec2(if con_texto { ancho } else { 34.0 }, ALTO);
+                let con_texto = todas || (activa && texto_en_activa);
+                let tam = egui::vec2(if con_texto { ancho } else { de_icono }, ALTO);
                 let (rect, resp) = ui.allocate_exact_size(tam, egui::Sense::CLICK);
                 let color = if activa {
                     paleta.primario
@@ -405,8 +420,13 @@ impl Lateral {
                     };
                     ui.painter().rect_filled(rect, 6.0, fondo);
                 }
+                let x_icono = if con_texto {
+                    rect.min.x + 17.0
+                } else {
+                    rect.center().x
+                };
                 ui.painter().text(
-                    egui::pos2(rect.min.x + 17.0, rect.center().y),
+                    egui::pos2(x_icono, rect.center().y),
                     egui::Align2::CENTER_CENTER,
                     icono,
                     egui::FontId::proportional(16.0),
@@ -414,7 +434,7 @@ impl Lateral {
                 );
                 if vista == Vista::Agentes && esperan {
                     ui.painter().circle_filled(
-                        egui::pos2(rect.min.x + 26.0, rect.min.y + 7.0),
+                        egui::pos2(x_icono + 9.0, rect.min.y + 7.0),
                         3.5,
                         paleta.advertencia,
                     );

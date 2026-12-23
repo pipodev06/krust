@@ -196,7 +196,7 @@ fn guia_de_starship(sistema: &str, shell: &str) -> [(String, String); 3] {
                 "winget install Starship.Starship".to_owned(),
             ),
             (
-                "Activarlo en PowerShell 7".to_owned(),
+                ACTIVAR_FUERA.to_owned(),
                 "Add-Content $PROFILE 'Invoke-Expression (&starship init powershell)'".to_owned(),
             ),
             (
@@ -238,6 +238,13 @@ fn estilo_de_starship() -> Option<PathBuf> {
     let casa = dirs::home_dir().filter(|c| !enlaces::es_de_red(c))?;
     Some(casa.join(".config").join("starship.toml"))
 }
+
+/// Paso que, en Windows, solo hace falta fuera de Krust.
+const ACTIVAR_FUERA: &str = "Activarlo también fuera de Krust, en PowerShell 7 (opcional)";
+
+/// Quita del perfil de PowerShell 7 la línea que activa Starship.
+const DESACTIVAR_FUERA: &str =
+    "Set-Content $PROFILE (@(Get-Content $PROFILE) -notmatch 'starship init')";
 
 fn pasos_de_starship() -> [bool; 3] {
     let perfiles: Vec<PathBuf> = if cfg!(windows) {
@@ -1434,12 +1441,9 @@ impl Ajustes {
         ui.add_space(8.0);
         ui.checkbox(
             &mut self.borrador.usar_starship,
-            "Usar Starship en las terminales de PowerShell",
+            "Usar Starship en PowerShell dentro de Krust",
         );
-        ui.weak(
-            "Sin marcar, Krust muestra el prompt normal de PowerShell aunque Starship esté \
-             instalado. Vale para las pestañas nuevas; otras terminales no cambian.",
-        );
+        ui.weak("Solo cambia Krust, en las pestañas nuevas. Fuera de Krust manda tu $PROFILE.");
         if let Some(ruta) = estilo_de_starship().filter(|r| r.is_file()) {
             ui.add_space(6.0);
             if ui.button("Personalizar starship.toml").clicked() {
@@ -1462,6 +1466,10 @@ impl Ajustes {
                     ui.visuals().text_color(),
                     format!("{}  {que}: hecho", egui_phosphor::regular::CHECK_CIRCLE),
                 );
+                if que == ACTIVAR_FUERA {
+                    ui.weak("Para tenerlo solo en Krust, quítalo de tu perfil con esta orden:");
+                    orden_copiable(ui, DESACTIVAR_FUERA);
+                }
             } else {
                 ui.label(format!("{}  {que}", egui_phosphor::regular::CIRCLE));
                 orden_copiable(ui, &orden);

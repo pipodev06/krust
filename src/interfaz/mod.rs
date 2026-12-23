@@ -1338,9 +1338,14 @@ impl AplicacionKrust {
         let mut salida = None;
         egui::Panel::left("panel_lateral")
             .default_size(260.0)
-            .size_range(230.0..=520.0)
+            .size_range(180.0..=520.0)
             .resizable(true)
             .show(ui, |ui| {
+                // El contenido se ciñe al panel: si lo ensanchara, la terminal empezaría más allá
+                // de su borde y entre ambos quedaría una franja sin pintar.
+                let rect = ui.max_rect();
+                ui.allocate_rect(rect, egui::Sense::empty());
+                let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(rect));
                 let agente = self.paneles.get_mut(&enfocado).and_then(|p| {
                     let carpeta = p.carpeta().unwrap_or_default();
                     p.agente.as_mut().map(|a| (a, carpeta))
