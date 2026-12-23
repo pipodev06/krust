@@ -49,6 +49,9 @@ const SIN_PANEL: usize = usize::MAX;
 /// Cada cuánto se escribe la sesión, como mucho, mientras hay cambios.
 const PAUSA_DE_GUARDADO: Duration = Duration::from_secs(2);
 
+/// Tiempo que cada cuadro dedica, como mucho, a procesar la salida de los shells.
+const TIEMPO_DE_LECTURA: Duration = Duration::from_millis(12);
+
 /// Cuánto se ve una nota en la barra de estado.
 const DURACION_DE_NOTA: Duration = Duration::from_secs(6);
 
@@ -399,10 +402,14 @@ impl AplicacionKrust {
         if actual == self.sesion_guardada {
             return;
         }
-        if let Err(error) = guardian.guardar(&actual) {
-            self.aviso = Some(error);
+        match guardian.guardar(&actual) {
+            Ok(()) => self.sesion_guardada = actual,
+            // Queda pendiente: se reintenta después de la pausa.
+            Err(error) => {
+                self.aviso = Some(error);
+                ctx.request_repaint_after(PAUSA_DE_GUARDADO);
+            }
         }
-        self.sesion_guardada = actual;
     }
 
     /// Identificador sin usar, para un panel o una pestaña.
@@ -677,6 +684,9 @@ impl AplicacionKrust {
     }
 
     fn aplicar(&mut self, ctx: &egui::Context, orden: Orden) {
+        if self.pestanas.is_empty() {
+            return;
+        }
         match orden {
             Orden::NuevaPestana => self.nueva_pestana(ctx),
             Orden::PestanaConPerfil(n) => {
@@ -1579,10 +1589,11 @@ impl eframe::App for AplicacionKrust {
         }
 
         // Todos los shells se leen aunque su pestaña no se vea; los que terminan se cierran.
+        let limite = Instant::now() + TIEMPO_DE_LECTURA;
         let terminados: Vec<usize> = self
             .paneles
             .iter_mut()
-            .filter_map(|(id, panel)| panel.leer_salida().then_some(*id))
+            .filter_map(|(id, panel)| panel.leer_salida(limite).then_some(*id))
             .collect();
         for id in terminados {
             self.cerrar_panel(&ctx, id);
@@ -1619,8 +1630,16 @@ impl eframe::App for AplicacionKrust {
         {
             panel.enviar_entrada(&ctx);
         }
+        // Un clic derecho que no se atendió (búsqueda o diálogo abiertos) no debe pegar después.
+        for panel in self.paneles.values_mut() {
+            panel.vista.clic_derecho = false;
+        }
 
         self.dibujar_pestanas(ui, paleta);
+        // La acción pudo cerrar la última pestaña; la ventana se cierra al terminar este cuadro.
+        if self.pestanas.is_empty() {
+            return;
+        }
         self.dibujar_estado(ui, paleta);
         if self.lateral.visible {
             self.dibujar_lateral(ui, paleta);

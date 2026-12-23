@@ -14,7 +14,13 @@ pub struct Emulador {
     respuestas: Vec<u8>,
     /// Colores de texto y de fondo del tema, para contestar a las consultas OSC 10 y 11.
     pub colores_tema: (Rgb, Rgb),
+    /// Bytes recibidos desde la última secuencia completa.
+    pendientes: usize,
 }
+
+/// Máximo que puede ocupar una secuencia sin terminar. `vte` la guarda en memoria sin tope; esto
+/// deja pasar el mayor OSC 52 admitido (1 MiB, que en base64 son 1,4).
+const MAXIMO_PENDIENTE: usize = 2 << 20;
 
 impl Emulador {
     pub fn nuevo() -> Self {
@@ -22,6 +28,7 @@ impl Emulador {
             analizador: vte::Parser::new(),
             respuestas: Vec::new(),
             colores_tema: ((229, 231, 235), (17, 24, 39)),
+            pendientes: 0,
         }
     }
 
@@ -30,8 +37,17 @@ impl Emulador {
             grilla,
             respuestas: &mut self.respuestas,
             colores_tema: self.colores_tema,
+            hubo_evento: false,
         };
         self.analizador.advance(&mut manejador, bytes);
+        if manejador.hubo_evento {
+            self.pendientes = 0;
+        }
+        self.pendientes += bytes.len();
+        if self.pendientes > MAXIMO_PENDIENTE {
+            self.analizador = vte::Parser::new();
+            self.pendientes = 0;
+        }
     }
 
     /// Bytes que hay que enviar de vuelta al shell; vacía la lista.
@@ -44,6 +60,8 @@ struct Manejador<'a> {
     grilla: &'a mut Grilla,
     respuestas: &'a mut Vec<u8>,
     colores_tema: (Rgb, Rgb),
+    /// Se completó al menos un carácter o una secuencia.
+    hubo_evento: bool,
 }
 
 /// Ruta que contiene una URL `file://equipo/ruta`, sin codificación de porcentaje.
@@ -115,10 +133,12 @@ fn parametro(valores: &[u16], indice: usize, defecto: usize) -> usize {
 
 impl Perform for Manejador<'_> {
     fn print(&mut self, c: char) {
+        self.hubo_evento = true;
         self.grilla.poner_caracter(c);
     }
 
     fn execute(&mut self, byte: u8) {
+        self.hubo_evento = true;
         match byte {
             0x07 => self.grilla.campana = true,
             0x0a..=0x0c => self.grilla.salto_linea(),
@@ -134,6 +154,7 @@ impl Perform for Manejador<'_> {
     }
 
     fn osc_dispatch(&mut self, params: &[&[u8]], terminado_con_campana: bool) {
+        self.hubo_evento = true;
         // OSC 10 y 11 con «?» preguntan el color de texto y de fondo.
         if let [numero @ (b"10" | b"11"), b"?", ..] = params {
             let (texto, fondo) = self.colores_tema;
@@ -209,6 +230,7 @@ impl Perform for Manejador<'_> {
     }
 
     fn esc_dispatch(&mut self, intermedios: &[u8], _ignorar: bool, byte: u8) {
+        self.hubo_evento = true;
         if intermedios == b"(" {
             // Juego G0: `0` es el de dibujo de líneas; `B` y los demás, ASCII.
             self.grilla.juego_graficos = byte == b'0';
@@ -232,6 +254,7 @@ impl Perform for Manejador<'_> {
     }
 
     fn csi_dispatch(&mut self, params: &Params, intermedios: &[u8], _ignorar: bool, accion: char) {
+        self.hubo_evento = true;
         if intermedios == b"?" {
             self.modo_privado(params, accion);
             return;
@@ -288,8 +311,12 @@ impl Perform for Manejador<'_> {
             'P' => self.grilla.eliminar_caracteres(n),
             'X' => self.grilla.borrar_caracteres(n),
             '@' => self.grilla.insertar_blancos(n),
-            'S' => (0..n).for_each(|_| self.grilla.desplazar_arriba()),
-            'T' => (0..n).for_each(|_| self.grilla.desplazar_abajo()),
+            // Sin el límite, unos pocos bytes borrarían el historial y congelarían la ventana.
+            'S' => (0..n.min(self.grilla.alto_de_region()))
+                .for_each(|_| self.grilla.desplazar_arriba()),
+            'T' => {
+                (0..n.min(self.grilla.alto_de_region())).for_each(|_| self.grilla.desplazar_abajo())
+            }
             'r' => {
                 let abajo = parametro(&valores, 1, self.grilla.filas);
                 self.grilla
@@ -445,6 +472,28 @@ fn leer_color(sub: &[u16], siguientes: &[&[u16]]) -> (Option<Color>, usize) {
 #[cfg(test)]
 mod pruebas {
     use super::*;
+
+    #[test]
+    fn desplazar_de_mas_no_borra_el_historial() {
+        let mut g = Grilla::nueva(20, 5);
+        let mut e = Emulador::nuevo();
+        e.procesar(&mut g, "importante\r\n".repeat(50).as_bytes());
+        e.procesar(&mut g, &b"\x1b[65535S".repeat(100));
+        assert_eq!(g.buscar("importante", false).len(), 50);
+    }
+
+    #[test]
+    fn una_secuencia_sin_fin_no_crece_sin_limite() {
+        let mut g = Grilla::nueva(20, 5);
+        let mut e = Emulador::nuevo();
+        e.procesar(&mut g, b"\x1b]0;");
+        for _ in 0..40 {
+            e.procesar(&mut g, &[b'x'; 65_536]);
+        }
+        // Se abandonó la secuencia: lo siguiente vuelve a ser texto.
+        e.procesar(&mut g, b"\x1b[H\x1b[2Jhola");
+        assert_eq!(g.buscar("hola", false).len(), 1);
+    }
 
     fn escribir(grilla: &mut Grilla, texto: &str) -> Emulador {
         let mut emulador = Emulador::nuevo();

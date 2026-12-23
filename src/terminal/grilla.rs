@@ -494,22 +494,28 @@ impl Grilla {
 
     /// Cambia el tamaño. Al achicar la altura, lo que sobra arriba pasa al historial;
     /// al agrandarla, se recuperan líneas del historial. El ancho recorta o rellena
-    /// cada línea (no hay reflujo de líneas largas). En la pantalla alterna solo se
+    /// cada línea, o la recompone si `reflujo` está activo. La pantalla alterna solo se
     /// recorta o rellena: el programa se redibuja al recibir el aviso de tamaño.
     pub fn redimensionar(&mut self, columnas: usize, filas: usize) {
         let antes = (self.columnas, self.filas);
         let despues = (columnas, filas);
 
-        if let Some(principal) = &mut self.principal_guardada {
-            principal.celdas = ajustar_simple(&principal.celdas, antes, despues);
-            principal.cursor = (
-                principal.cursor.0.min(columnas.saturating_sub(1)),
-                principal.cursor.1.min(filas.saturating_sub(1)),
-            );
-            self.celdas = ajustar_simple(&self.celdas, antes, despues);
+        if let Some(principal) = self.principal_guardada.take() {
+            // La pantalla normal se ajusta como siempre, con su historial: lo que no cabe se
+            // conserva y sigue ahí al salir del programa.
+            let alterna = std::mem::replace(&mut self.celdas, principal.celdas);
+            let cursor = std::mem::replace(&mut self.cursor, principal.cursor);
+            self.redimensionar_con_historial(columnas, filas);
+            self.principal_guardada = Some(PrincipalGuardada {
+                celdas: std::mem::replace(
+                    &mut self.celdas,
+                    ajustar_simple(&alterna, antes, despues),
+                ),
+                cursor: self.cursor,
+            });
             self.cursor = (
-                self.cursor.0.min(columnas.saturating_sub(1)),
-                self.cursor.1.min(filas.saturating_sub(1)),
+                cursor.0.min(columnas.saturating_sub(1)),
+                cursor.1.min(filas.saturating_sub(1)),
             );
         } else {
             self.redimensionar_con_historial(columnas, filas);
@@ -811,6 +817,11 @@ impl Grilla {
         self.celdas[abajo * columnas..(abajo + 1) * columnas].fill(blanco);
     }
 
+    /// Filas de la región de desplazamiento: mover más que eso solo repetiría líneas vacías.
+    pub fn alto_de_region(&self) -> usize {
+        self.region.1 + 1 - self.region.0
+    }
+
     /// Baja el contenido de la región una línea.
     pub fn desplazar_abajo(&mut self) {
         let (arriba, abajo) = self.region;
@@ -935,9 +946,14 @@ impl Grilla {
 
     /// Vuelve al estado inicial (`ESC c`).
     pub fn reiniciar(&mut self) {
-        self.salir_alterna();
+        self.restablecer_modos();
         self.celdas.fill(Celda::VACIA);
         self.cursor = (0, 0);
+    }
+
+    /// Quita los modos que activó un programa, sin borrar el texto ni el historial.
+    pub fn restablecer_modos(&mut self) {
+        self.salir_alterna();
         self.cursor_visible = true;
         self.estilo_actual = Estilo::default();
         self.seleccion = None;
@@ -982,7 +998,11 @@ impl Grilla {
             self.estilo_actual.enlace = 0;
             return;
         }
-        let posicion = match self.enlaces.iter().rposition(|d| *d == direccion) {
+        // Los repetidos suelen ser seguidos; buscar en toda la lista la haría lenta al crecer.
+        const RECIENTES: usize = 256;
+        let desde = self.enlaces.len().saturating_sub(RECIENTES);
+        let repetido = self.enlaces[desde..].iter().rposition(|d| *d == direccion);
+        let posicion = match repetido.map(|p| desde + p) {
             Some(p) => Some(p),
             None if self.enlaces.len() < MAXIMO => {
                 self.enlaces.push(direccion);
@@ -1626,6 +1646,18 @@ mod pruebas {
         g.seleccionar_palabra(5, 1);
         g.seleccionar_linea(0);
         assert_eq!(g.texto_seleccionado().as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn achicar_en_pantalla_alterna_conserva_la_principal() {
+        let mut g = Grilla::nueva(6, 8);
+        escribir(&mut g, "f1\nf2\nf3\nf4\nf5\nf6\nf7\nf8");
+        g.entrar_alterna();
+        g.redimensionar(6, 3);
+        g.salir_alterna();
+        assert_eq!(texto_fila(&g, 2), "f8");
+        assert_eq!(g.cursor.1, 2);
+        assert_eq!(g.lineas_historial(), 5);
     }
 
     #[test]

@@ -276,6 +276,18 @@ integracion_shell = true
 lineas_historial = 10000
 ";
 
+/// Si el archivo actual tiene un error, lo que se va a guardar parte de los valores por defecto:
+/// se copia antes para que el usuario no pierda lo que había escrito.
+fn apartar_si_esta_danada(ruta: &std::path::Path) -> Result<(), String> {
+    let danada = std::fs::read_to_string(ruta)
+        .is_ok_and(|texto| Configuracion::desde_texto(&texto).is_err());
+    if danada {
+        std::fs::copy(ruta, ruta.with_file_name("config-danada.toml"))
+            .map_err(|e| format!("No se guardó: no se pudo copiar la configuración dañada: {e}"))?;
+    }
+    Ok(())
+}
+
 impl Configuracion {
     /// Perfiles que se ofrecen al abrir pestañas: los configurados o, si no hay, los detectados.
     /// Con un `shell` suelto y sin perfiles, ese shell va primero como «Personalizado».
@@ -356,9 +368,14 @@ impl Configuracion {
         let cuerpo = toml::to_string_pretty(self)
             .map_err(|e| format!("No se pudo preparar la configuración: {e}"))?;
         let texto = format!("# Configuración de Krust.\n\n{cuerpo}");
-        std::fs::write(&ruta, texto)
+        apartar_si_esta_danada(&ruta)?;
+        // Se escribe aparte y se cambia de nombre: un corte a medias no daña la anterior.
+        let temporal = ruta.with_extension("toml.tmp");
+        std::fs::write(&temporal, texto)
+            .and_then(|()| std::fs::rename(&temporal, &ruta))
             .map_err(|e| format!("No se pudo guardar la configuración: {e}"))
     }
+
     /// Ruta del archivo: `<carpeta de configuración>/krust/config.toml`.
     pub fn ruta() -> Option<PathBuf> {
         // Permite probar con otro archivo sin tocar el del usuario.
@@ -499,6 +516,21 @@ mod pruebas {
         assert_eq!(lista[0].nombre, "Personalizado");
         assert_eq!(lista[0].programa, "mi.exe");
         assert!(lista.len() > 1);
+    }
+
+    #[test]
+    fn una_configuracion_danada_se_copia_antes_de_sobrescribirla() {
+        let carpeta = std::env::temp_dir().join(format!("krust_config_{}", std::process::id()));
+        std::fs::create_dir_all(&carpeta).unwrap();
+        let ruta = carpeta.join("config.toml");
+        let copia = carpeta.join("config-danada.toml");
+        std::fs::write(&ruta, "tema = \"claro\"").unwrap();
+        apartar_si_esta_danada(&ruta).unwrap();
+        assert!(!copia.exists());
+        std::fs::write(&ruta, "tema = \"verde\"").unwrap();
+        apartar_si_esta_danada(&ruta).unwrap();
+        assert_eq!(std::fs::read_to_string(copia).unwrap(), "tema = \"verde\"");
+        std::fs::remove_dir_all(carpeta).ok();
     }
 
     #[test]

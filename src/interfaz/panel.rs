@@ -20,6 +20,15 @@ fn leer_portapapeles() -> Option<String> {
     arboard::Clipboard::new().ok()?.get_text().ok()
 }
 
+/// Con salida masiva se dibuja a unos 30 cuadros por segundo, no a cada trozo.
+fn pedir_redibujo(contexto: &egui::Context, rafaga: bool) {
+    if rafaga {
+        contexto.request_repaint_after(Duration::from_millis(33));
+    } else {
+        contexto.request_repaint();
+    }
+}
+
 /// La carpeta existe y está en este equipo o en una unidad asignada.
 fn es_carpeta_local(ruta: &str) -> bool {
     let carpeta = Path::new(ruta);
@@ -45,9 +54,15 @@ pub struct Panel {
     campana_avisada: bool,
     contexto: egui::Context,
     integracion: bool,
-    /// La conexión SSH se cayó: Intro vuelve a conectar.
+    /// La conexión SSH se cayó o el programa falló al abrirse: Intro vuelve a lanzarlo.
     esperando_reconexion: bool,
+    /// Cuándo se lanzó el programa y si el usuario ya le escribió algo.
+    iniciada: Instant,
+    hubo_entrada: bool,
 }
+
+/// Tiempo en el que un programa que termina con error se considera que falló al abrirse.
+const ARRANQUE: Duration = Duration::from_secs(10);
 
 /// Lo que pasó en un panel mientras no se miraba.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Debug)]
@@ -82,14 +97,7 @@ impl Panel {
             configuracion.integracion_shell,
             COLUMNAS_INICIALES as u16,
             FILAS_INICIALES as u16,
-            move |rafaga| {
-                if rafaga {
-                    // Con salida masiva se dibuja a unos 30 cuadros por segundo, no a cada trozo.
-                    para_redibujar.request_repaint_after(Duration::from_millis(33));
-                } else {
-                    para_redibujar.request_repaint();
-                }
-            },
+            move |rafaga| pedir_redibujo(&para_redibujar, rafaga),
         );
         let (sesion, aviso) = match resultado {
             Ok(sesion) => (Some(sesion), None),
@@ -132,6 +140,8 @@ impl Panel {
             contexto: contexto.clone(),
             integracion: configuracion.integracion_shell,
             esperando_reconexion: false,
+            iniciada: Instant::now(),
+            hubo_entrada: false,
         }
     }
 
@@ -155,8 +165,9 @@ impl Panel {
     }
 
     /// Vuelca en la grilla lo que el shell ha escrito desde el cuadro anterior.
-    /// Devuelve `true` si el shell terminó.
-    pub fn leer_salida(&mut self) -> bool {
+    /// Devuelve `true` si el shell terminó. Pasado `limite` deja el resto para el cuadro
+    /// siguiente, para que una salida continua no congele la ventana.
+    pub fn leer_salida(&mut self, limite: Instant) -> bool {
         let Some(sesion) = &mut self.sesion else {
             return false;
         };
@@ -176,16 +187,36 @@ impl Panel {
                         self.aviso_actividad = Actividad::Campana;
                         self.campana_avisada = false;
                     }
+                    if Instant::now() >= limite {
+                        self.contexto.request_repaint();
+                        return false;
+                    }
                 }
                 EventoPty::Terminado(codigo) => {
                     self.sesion = None;
-                    if self.perfil.es_ssh() && codigo != Some(0) {
+                    // Un programa que falla nada más abrirse: si se cerrara el panel, el error no
+                    // se llegaría a leer (y con un solo panel se cerraría la ventana).
+                    let fallo_al_abrir = codigo.is_some_and(|c| c != 0)
+                        && !self.hubo_entrada
+                        && self.iniciada.elapsed() < ARRANQUE;
+                    if fallo_al_abrir || (self.perfil.es_ssh() && codigo != Some(0)) {
                         let texto = match codigo {
-                            Some(c) => format!("(código {c})"),
+                            Some(c) => format!(" (código {c})"),
                             None => String::new(),
                         };
+                        let (que, accion) = if self.perfil.es_ssh() {
+                            ("Conexión cerrada", "reconectar")
+                        } else {
+                            ("El programa del perfil terminó con un error", "reintentar")
+                        };
+                        // Lo que el programa dejó a medias (pantalla alterna, ratón, una secuencia
+                        // cortada) no debe afectar al siguiente.
+                        self.grilla.restablecer_modos();
+                        let colores = self.emulador.colores_tema;
+                        self.emulador = Emulador::nuevo();
+                        self.emulador.colores_tema = colores;
                         let mensaje = format!(
-                            "\r\n\x1b[33mConexión cerrada {texto}. Intro para reconectar, Ctrl+Mayús+W para cerrar.\x1b[0m\r\n"
+                            "\r\n\x1b[33m{que}{texto}. Intro para {accion}, Ctrl+Mayús+W para cerrar.\x1b[0m\r\n"
                         );
                         self.emulador.procesar(&mut self.grilla, mensaje.as_bytes());
                         self.esperando_reconexion = true;
@@ -292,7 +323,7 @@ impl Panel {
             self.integracion,
             self.grilla.columnas as u16,
             self.grilla.filas as u16,
-            move |_| contexto.request_repaint(),
+            move |rafaga| pedir_redibujo(&contexto, rafaga),
         );
         self.esperando_reconexion = false;
         match resultado {
@@ -300,8 +331,13 @@ impl Panel {
                 self.grilla.limpiar_seleccion();
                 self.sesion = Some(sesion);
                 self.aviso = None;
+                self.iniciada = Instant::now();
+                self.hubo_entrada = false;
             }
-            Err(error) => self.aviso = Some(error),
+            Err(error) => {
+                self.aviso = Some(error);
+                self.esperando_reconexion = true;
+            }
         }
     }
 
@@ -389,6 +425,7 @@ impl Panel {
             self.grilla.ir_al_final();
             self.grilla.limpiar_seleccion();
             if let Some(sesion) = &mut self.sesion {
+                self.hubo_entrada = true;
                 sesion.escribir(&bytes);
             }
         }

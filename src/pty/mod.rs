@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -15,6 +16,9 @@ use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_s
 
 /// Tamaño de lectura desde el que se considera una ráfaga de salida (un `cat` grande).
 const RAFAGA: usize = 1_024;
+
+/// Trozos de salida que esperan a la interfaz, como mucho (de hasta 64 KiB cada uno).
+const COLA: usize = 64;
 
 /// Lo que el hilo lector le informa a la interfaz.
 pub enum EventoPty {
@@ -161,7 +165,13 @@ impl SesionPty {
         });
 
         let al_recibir = Arc::new(al_recibir);
-        let (emisor, receptor) = mpsc::channel();
+        // Con la cola llena el lector espera, y con él el programa: así una salida continua no
+        // llena la memoria.
+        let (emisor, receptor) = mpsc::sync_channel(COLA);
+        // Trozos leídos y trozos ya entregados, para saber si queda salida por entregar.
+        let leidos = Arc::new(AtomicUsize::new(0));
+        let entregados = Arc::new(AtomicUsize::new(0));
+        let (leidos_lector, entregados_lector) = (Arc::clone(&leidos), Arc::clone(&entregados));
 
         let emisor_datos = emisor.clone();
         let aviso_datos = Arc::clone(&al_recibir);
@@ -174,10 +184,12 @@ impl SesionPty {
                 if n == 0 {
                     break;
                 }
+                leidos_lector.fetch_add(1, Ordering::SeqCst);
                 let datos = EventoPty::Datos(bufer[..n].to_vec());
                 if emisor_datos.send(datos).is_err() {
                     break;
                 }
+                entregados_lector.fetch_add(1, Ordering::SeqCst);
                 // Trozos seguidos con pocos milisegundos de diferencia son una ráfaga aunque
                 // sean pequeños (ConPTY entrega la salida masiva en muchos trozos chicos).
                 let rafaga = n >= RAFAGA || ultimo_aviso.elapsed() < Duration::from_millis(20);
@@ -191,8 +203,17 @@ impl SesionPty {
         let matador = proceso.clone_killer();
         thread::spawn(move || {
             let codigo = proceso.wait().ok().map(|estado| estado.exit_code());
-            // Margen para que el lector entregue la última salida antes del aviso.
-            thread::sleep(Duration::from_millis(150));
+            // Margen para que el lector entregue la última salida antes del aviso. El tope evita
+            // esperar para siempre si el panel ya no existe.
+            for _ in 0..200 {
+                let antes = leidos.load(Ordering::SeqCst);
+                thread::sleep(Duration::from_millis(150));
+                if leidos.load(Ordering::SeqCst) == antes
+                    && entregados.load(Ordering::SeqCst) == antes
+                {
+                    break;
+                }
+            }
             let _ = emisor.send(EventoPty::Terminado(codigo));
             al_recibir(false);
         });
