@@ -25,7 +25,7 @@ pub fn activar() {
 }
 
 /// Agrega una entrada al registro. Si no se puede escribir, no hay a quién avisar: se ignora.
-fn anotar(mensaje: &str) {
+pub fn anotar(mensaje: &str) {
     let Some(ruta) = ruta() else {
         return;
     };

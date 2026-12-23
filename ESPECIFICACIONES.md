@@ -154,6 +154,8 @@ Maqueta HTML aprobada el 2026-12-10 (ventana principal oscura y clara, paneles d
 - [x] Avisos del sistema cuando un agente termina o pide permiso y Krust está detrás (opción `avisos`), y cuando un programa lo pide con OSC 9 u OSC 777. En Windows, el clic lleva al panel; en macOS y Linux usan `osascript` y `notify-send`.
 - [x] Starship se puede apagar solo en Krust (`usar_starship = false`, para PowerShell) sin tocar el perfil. La barrita del margen se alinea con la línea del comando aunque el prompt ocupe varias.
 - [x] Con la ventana minimizada o tapada se siguen leyendo los shells y avisando de los agentes.
+- [x] Actualizaciones: una vez al día se consulta la última release de `krust-descargas` con el `curl` del sistema (opción `buscar_actualizaciones`); el aviso sale en la barra de estado. El instalador se descarga y ejecuta solo si el usuario lo pide y si su firma (minisign) es de Krust y de esa versión. Falta crear la llave: sin ella solo se abre la página de la versión.
+- [x] CI en GitHub Actions: cada cambio en `main` pasa formato, clippy y pruebas en Windows y Linux; una etiqueta `vX.Y.Z` genera el instalador como artefacto. Ningún flujo publica releases.
 - [x] Compatibilidad: salto de línea pendiente en la última columna, `CSI b` (repetir), `CSI Z` (tabulador atrás) y SGR 58 (se ignora sin alterar otros atributos).
 
 Requisito descubierto: ConPTY consulta la posición del cursor (`ESC[6n`) y no continúa hasta recibir `ESC[fila;colR`. El parser de la fase 3 debe seguir respondiendo esa consulta. Además, en Windows la lectura del PTY no termina al salir el shell: el fin se detecta esperando al proceso hijo.

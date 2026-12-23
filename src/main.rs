@@ -1,6 +1,7 @@
 // Sin esto, al abrir Krust desde el Explorador aparece además una ventana de consola.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod actualizaciones;
 mod argumentos;
 mod configuracion;
 mod interfaz;

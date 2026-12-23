@@ -162,6 +162,8 @@ pub struct Configuracion {
     /// Avisa con una notificación del sistema cuando un agente termina o pide permiso y Krust no
     /// está en primer plano.
     pub avisos: bool,
+    /// Busca versiones nuevas en GitHub una vez al día. No descarga nada por su cuenta.
+    pub buscar_actualizaciones: bool,
     /// Al abrir, recupera las pestañas, paneles y carpetas de la vez anterior.
     pub restaurar_sesion: bool,
     /// Muestra el panel lateral (sesiones y archivos) al iniciar.
@@ -201,6 +203,7 @@ impl Default for Configuracion {
             confirmar_cierre: true,
             permitir_osc52: true,
             avisos: true,
+            buscar_actualizaciones: true,
             restaurar_sesion: true,
             panel_lateral: false,
             reflujo_lineas: true,
@@ -252,6 +255,9 @@ permitir_osc52 = true
 # Notificación del sistema cuando un agente (Claude, Codex…) termina o pide permiso y Krust no
 # está en primer plano
 avisos = true
+
+# Buscar versiones nuevas en GitHub una vez al día. No descarga nada sin preguntar
+buscar_actualizaciones = true
 
 # Al abrir, recuperar las pestañas, paneles y carpetas de la vez anterior (no la salida)
 restaurar_sesion = true

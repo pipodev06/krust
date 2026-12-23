@@ -10,6 +10,7 @@ arboard = { version = "3.7.0", default-features = false }
 dirs = "7.0.0"
 eframe = { version = "0.38.0", default-features = false, features = ["clipboard", "default_fonts", "glow", "links", "wayland", "x11"] }
 egui-phosphor = "0.15"
+minisign-verify = "0.3"
 portable-pty = "0.9.0"
 serde = { version = "1.0.230", features = ["derive"] }
 # Ya la trae egui: sirve para reconocer y validar fuentes.

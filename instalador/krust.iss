@@ -63,10 +63,17 @@ Name: "{autodesktop}\Krust"; Filename: "{app}\krust.exe"; Tasks: escritorio
 
 [Run]
 Filename: "{app}\krust.exe"; Description: "Abrir Krust"; Flags: nowait postinstall skipifsilent
+; Al actualizarse, Krust pide con /ABRIR=1 que se le vuelva a abrir.
+Filename: "{app}\krust.exe"; Flags: nowait; Check: DebeAbrirse
 
 [Code]
 const
   ClaveEntorno = 'Environment';
+
+function DebeAbrirse: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:ABRIR|0}') = '1');
+end;
 
 { Devuelve la lista sin la carpeta indicada; el resto queda como estaba. }
 function SinCarpeta(Lista, Carpeta: String): String;

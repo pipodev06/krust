@@ -1,5 +1,6 @@
 //! Ventana: pestañas, paneles divididos, barra de estado y atajos.
 
+mod actualizar;
 mod agentes;
 mod ajustes;
 mod arbol_git;
@@ -126,6 +127,9 @@ pub struct AplicacionKrust {
     lateral: lateral::Lateral,
     /// Cierre pendiente de que el usuario lo confirme.
     confirmacion: Option<Confirmacion>,
+    /// El diálogo de la versión nueva está abierto, y si se pidió instalarla.
+    ver_actualizacion: bool,
+    instalar_actualizacion: bool,
     /// Paleta de comandos abierta.
     paleta_comandos: Option<comandos::Paleta>,
     /// Identificador de la pestaña que se está renombrando y el texto escrito hasta ahora.
@@ -276,6 +280,8 @@ impl AplicacionKrust {
             foco_reportado: None,
             menu_perfiles: None,
             confirmacion: None,
+            ver_actualizacion: false,
+            instalar_actualizacion: false,
             paleta_comandos: None,
             renombrando: None,
             programas_en_uso: Vec::new(),
@@ -1748,9 +1754,9 @@ impl AplicacionKrust {
         }
     }
 
-    /// Barra de estado. Devuelve `true` si se hizo clic en el resumen de los agentes.
-    fn dibujar_estado(&self, ui: &mut egui::Ui, paleta: &tema::Paleta) -> bool {
-        let mut clic = false;
+    /// Barra de estado. Devuelve en qué se hizo clic.
+    fn dibujar_estado(&self, ui: &mut egui::Ui, paleta: &tema::Paleta) -> Option<ClicEnEstado> {
+        let mut clic = None;
         let agentes = || self.agentes.iter().chain(&self.agentes_de_otras);
         let esperan = agentes().filter(|f| f.te_espera()).count();
         let trabajan = agentes()
@@ -1785,6 +1791,12 @@ impl AplicacionKrust {
                             .color(paleta.texto_tenue),
                         );
                     }
+                    if let Some(texto) = actualizar::aviso() {
+                        let texto = format!("{}  {texto}", egui_phosphor::regular::DOWNLOAD_SIMPLE);
+                        if texto_pulsable(ui, texto, paleta.primario, "Ver la versión nueva") {
+                            clic = Some(ClicEnEstado::Actualizacion);
+                        }
+                    }
                     if total > 0 {
                         let cuenta = |n, uno: &str, varios: &str| {
                             (n > 0).then(|| format!("{n} {}", if n == 1 { uno } else { varios }))
@@ -1807,16 +1819,9 @@ impl AplicacionKrust {
                             paleta.texto_tenue
                         };
                         let texto = format!("{}  {texto}", egui_phosphor::regular::SPARKLE);
-                        ui.add_space(8.0);
-                        clic = ui
-                            .add(
-                                egui::Label::new(egui::RichText::new(texto).color(color))
-                                    .selectable(false)
-                                    .sense(egui::Sense::CLICK),
-                            )
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text("Agentes: ir al que te espera")
-                            .clicked();
+                        if texto_pulsable(ui, texto, color, "Agentes: ir al que te espera") {
+                            clic = Some(ClicEnEstado::Agentes);
+                        }
                     }
                 });
             });
@@ -2060,6 +2065,7 @@ impl AplicacionKrust {
         self.vigilar_cierre_de_ventana(&ctx);
         let ajustes_abiertos = self.menu_perfiles.is_some()
             || self.confirmacion.is_some()
+            || self.ver_actualizacion
             || self.paleta_comandos.is_some()
             || self.renombrando.is_some()
             || self.lateral.hay_diferencia();
@@ -2104,8 +2110,12 @@ impl AplicacionKrust {
         if self.pestanas.is_empty() {
             return;
         }
-        if self.dibujar_estado(ui, paleta) && !self.ir_al_siguiente_agente() {
-            self.lateral.ver_agentes();
+        match self.dibujar_estado(ui, paleta) {
+            Some(ClicEnEstado::Agentes) if !self.ir_al_siguiente_agente() => {
+                self.lateral.ver_agentes();
+            }
+            Some(ClicEnEstado::Actualizacion) => self.ver_actualizacion = true,
+            _ => {}
         }
         if self.lateral.visible {
             self.dibujar_lateral(ui, paleta);
@@ -2132,6 +2142,9 @@ impl AplicacionKrust {
         }
         self.mostrar_menu_perfiles(&ctx);
         self.mostrar_confirmacion(&ctx);
+        if self.ver_actualizacion {
+            self.instalar_actualizacion |= actualizar::mostrar(&ctx, &mut self.ver_actualizacion);
+        }
         self.mostrar_paleta(&ctx);
         self.mostrar_renombrar(&ctx);
         self.lateral.mostrar_diferencia(&ctx, paleta);
@@ -2144,6 +2157,24 @@ impl AplicacionKrust {
             self.terminar_ajustes(&ctx);
         }
     }
+}
+
+/// Lo que se puede pulsar en la barra de estado.
+enum ClicEnEstado {
+    Agentes,
+    Actualizacion,
+}
+
+fn texto_pulsable(ui: &mut egui::Ui, texto: String, color: egui::Color32, ayuda: &str) -> bool {
+    ui.add_space(8.0);
+    ui.add(
+        egui::Label::new(egui::RichText::new(texto).color(color))
+            .selectable(false)
+            .sense(egui::Sense::CLICK),
+    )
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
+    .on_hover_text(ayuda)
+    .clicked()
 }
 
 /// Panel del agente al que toca ir: el que sigue al que tiene el foco, y después del último, el

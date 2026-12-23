@@ -41,6 +41,17 @@ En `%APPDATA%\krust` (en Linux y macOS, la carpeta de configuración del sistema
 - `fuentes`: fuentes añadidas en Ajustes.
 - `errores.log`: cierres inesperados. Puede incluir fragmentos de lo que había en pantalla.
 
+## Versiones nuevas
+
+Krust consulta una vez al día la última versión publicada en GitHub (se apaga en Ajustes, Avanzado). Si hay una, lo dice en la barra inferior; no descarga nada sin que lo pidas, y solo instala lo que esté firmado con su llave.
+
+Para publicar una versión:
+
+1. Subir el número en `Cargo.toml` y la etiqueta `vX.Y.Z`. GitHub Actions genera el instalador, sin publicarlo.
+2. `python instalador/publicar.py X.Y.Z` lo firma en tu equipo y lo publica en `krust-descargas`.
+
+La primera vez hace falta crear la llave (`cargo install rsign2` y `rsign generate -p publica.txt -s ~/.krust/llave-privada.key`) y copiar la última línea de `publica.txt` a `instalador/llave-publica.txt`. Guarda una copia de la llave privada fuera del repositorio: sin ella, los Krust ya instalados no aceptarán más actualizaciones.
+
 ## Desarrollar
 
 ```

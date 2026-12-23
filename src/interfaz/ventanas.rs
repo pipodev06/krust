@@ -4,6 +4,7 @@
 //! La principal es la única que no puede desaparecer mientras Krust siga abierto (así funciona
 //! eframe): al cerrarla con otras abiertas, toma el contenido y el lugar de una de ellas.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -12,6 +13,7 @@ use egui::{ViewportCommand, ViewportId, ViewportInfo};
 
 use super::avisos;
 use super::{AplicacionKrust, Inicio, PAUSA_DE_GUARDADO, Traslado};
+use crate::actualizaciones::{self, Estado, Version};
 use crate::sesion::{Guardian, PestanaGuardada, Sesion, Ventana};
 
 /// Al cerrar las ventanas una tras otra, las cerradas hace menos de esto también se recuperan.
@@ -68,6 +70,8 @@ pub struct Ventanas {
     revisada_en: Instant,
     /// Ya se pidió un cuadro para cuando termine la pausa de guardado.
     revision_pedida: bool,
+    /// Instalador que se abre cuando Krust termine de cerrarse.
+    instalador: Option<(Version, PathBuf)>,
 }
 
 /// Área de una ventana en píxeles de la pantalla y su escala.
@@ -104,6 +108,7 @@ impl Ventanas {
             sesion_guardada,
             revisada_en: Instant::now(),
             revision_pedida: false,
+            instalador: None,
         }
     }
 
@@ -115,6 +120,7 @@ impl Ventanas {
         self.compartir_configuracion();
         self.compartir_agentes(&ctx);
         self.mudar_pestanas(&ctx);
+        self.cerrar_para_actualizar(&ctx);
         let cerrando = self.cerrar_ventanas(&ctx);
         self.mostrar_separadas(&ctx);
         self.guardar_sesion(&ctx, cerrando);
@@ -337,6 +343,39 @@ impl Ventanas {
         });
     }
 
+    /// Si se pidió instalar la versión nueva, cierra todas las ventanas. La sesión se guarda con las
+    /// pestañas de todas, como al cerrarlas seguidas.
+    fn cerrar_para_actualizar(&mut self, ctx: &egui::Context) {
+        let mut pedido = std::mem::take(&mut self.principal.instalar_actualizacion);
+        for separada in &self.separadas {
+            pedido |= std::mem::take(&mut separada.abrir().instalar_actualizacion);
+        }
+        let Estado::Lista(version, ruta) = actualizaciones::estado() else {
+            return;
+        };
+        if !pedido {
+            return;
+        }
+        // El instalador tendría que cerrarlo a la fuerza.
+        if crate::pty::hay_otro_krust() {
+            actualizaciones::fallo_al_instalar(
+                version,
+                "Hay otro Krust abierto. Ciérralo y vuelve a intentarlo.".to_owned(),
+            );
+            self.principal.ver_actualizacion = true;
+            return;
+        }
+        self.principal.terminar_ajustes(ctx);
+        for separada in std::mem::take(&mut self.separadas) {
+            let mut aplicacion = separada.abrir();
+            aplicacion.terminar_ajustes(ctx);
+            self.cerradas
+                .push((Instant::now(), aplicacion.pestanas_guardadas().0));
+        }
+        self.principal.cerrada = true;
+        self.instalador = Some((version, ruta));
+    }
+
     /// Quita las ventanas que terminaron. Devuelve si Krust se está cerrando del todo.
     fn cerrar_ventanas(&mut self, ctx: &egui::Context) -> bool {
         self.cerradas.retain(|(c, _)| c.elapsed() < CIERRE_SEGUIDO);
@@ -515,11 +554,20 @@ impl Ventanas {
 impl Drop for Ventanas {
     fn drop(&mut self) {
         avisos::terminar();
+        if let Some((version, ruta)) = self.instalador.take()
+            && let Err(error) = actualizaciones::ejecutar(version, &ruta)
+        {
+            // Ya no hay ventana donde mostrarlo.
+            crate::registro::anotar(&error);
+        }
     }
 }
 
 impl eframe::App for Ventanas {
     fn logic(&mut self, ctx: &egui::Context, _marco: &mut eframe::Frame) {
+        if self.principal.configuracion.buscar_actualizaciones {
+            actualizaciones::revisar(ctx);
+        }
         self.sin_cuadro(ctx);
     }
 

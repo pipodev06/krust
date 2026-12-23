@@ -77,6 +77,19 @@ fn programa_y_descendientes(procesos: &[Proceso], pid: u32) -> Option<Vec<String
     Some(nombres)
 }
 
+/// Hay otro Krust abierto aparte de este (no otra ventana suya, sino otro proceso).
+pub fn hay_otro_krust() -> bool {
+    let Some(nombre) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.file_name()?.to_string_lossy().into_owned()))
+    else {
+        return false;
+    };
+    procesos_del_sistema()
+        .iter()
+        .any(|p| p.pid != std::process::id() && p.nombre.eq_ignore_ascii_case(&nombre))
+}
+
 /// Un proceso del sistema.
 struct Proceso {
     pid: u32,
@@ -475,6 +488,7 @@ fn integrar_shell(comando: &mut CommandBuilder, nombre: &str, integracion: Integ
 
 #[cfg(test)]
 mod pruebas {
+    #[cfg(windows)]
     const TODO: Integracion = Integracion {
         avisar: true,
         starship: true,
@@ -565,7 +579,9 @@ mod pruebas {
         );
         assert!(terminado, "no se informó el fin del proceso");
     }
+
     /// Comprueba de punta a punta que el shell anuncia su carpeta (OSC 9;9) al mostrar el prompt.
+    #[cfg(windows)]
     fn anuncia_la_carpeta(shell: &str, nombre: &str) {
         if buscar_en_path(nombre).is_none() {
             return;

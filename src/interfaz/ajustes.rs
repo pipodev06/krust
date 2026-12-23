@@ -12,6 +12,7 @@ use super::enlaces;
 use super::fuentes::{self, Fuente};
 use super::tema;
 use super::vista_terminal::indexado;
+use crate::actualizaciones::{self, Estado, Version};
 use crate::configuracion::{
     AnchoPestanas, Configuracion, INSTALAR_POWERSHELL, Perfil, Tema, falta_powershell_7,
 };
@@ -1394,6 +1395,35 @@ impl Ajustes {
             }
         });
         ui.weak("Con esta pestaña abierta, lo que guardes en el archivo se aplica solo.");
+        ui.add_space(16.0);
+        ui.heading("Actualizaciones");
+        ui.add_space(4.0);
+        ui.checkbox(
+            &mut self.borrador.buscar_actualizaciones,
+            "Buscar versiones nuevas en GitHub una vez al día",
+        );
+        ui.horizontal(|ui| {
+            let estado = actualizaciones::estado();
+            let libre = !matches!(
+                estado,
+                Estado::Buscando | Estado::Descargando(_) | Estado::Lista(..)
+            );
+            if ui
+                .add_enabled(libre, egui::Button::new("Buscar ahora"))
+                .clicked()
+            {
+                actualizaciones::buscar_ahora(ui.ctx());
+            }
+            ui.label(match estado {
+                Estado::SinBuscar => format!("Tienes la {}.", Version::actual()),
+                Estado::Buscando => "Buscando…".to_owned(),
+                Estado::AlDia => format!("Tienes la {}, la más reciente.", Version::actual()),
+                Estado::Fallo(error) => error,
+                Estado::Disponible(..) | Estado::Descargando(_) | Estado::Lista(..) => {
+                    "Hay una versión nueva: ábrela desde la barra inferior.".to_owned()
+                }
+            });
+        });
         ui.add_space(16.0);
         ui.heading("Prompt con estilo (Starship)");
         ui.add_space(4.0);
