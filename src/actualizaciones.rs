@@ -15,8 +15,8 @@ use minisign_verify::{PublicKey, Signature};
 
 use crate::configuracion::Configuracion;
 
-/// Repositorio público donde se publican los instaladores.
-const REPOSITORIO: &str = "https://github.com/pipodev06/krust-descargas";
+/// Repositorio donde se publican las versiones.
+const REPOSITORIO: &str = "https://github.com/pipodev06/krust";
 
 /// Llave pública con la que se comprueban los instaladores (una línea en base64). Sin ella Krust solo
 /// avisa y abre la página de la versión.
@@ -370,7 +370,7 @@ mod pruebas {
     }
 
     #[test]
-    fn solo_acepta_la_direccion_del_repositorio_de_descargas() {
+    fn solo_acepta_la_direccion_de_su_repositorio() {
         let leer = |t: &str| leer_respuesta(t);
         let buena = format!("302 {REPOSITORIO}/releases/tag/v0.2.0");
         assert_eq!(leer(&buena), Ok(Some(Version(0, 2, 0))));

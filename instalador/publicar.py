@@ -1,4 +1,4 @@
-"""Firma el instalador que generó GitHub Actions y lo publica en krust-descargas.
+"""Firma el instalador que generó GitHub Actions y lo publica como versión en GitHub.
 
 Uso: python instalador/publicar.py 0.2.0 [archivo con las novedades]
 
@@ -17,8 +17,7 @@ import tempfile
 from pathlib import Path
 
 CARPETA = Path(__file__).resolve().parent
-CODIGO = "pipodev06/krust"
-DESCARGAS = "pipodev06/krust-descargas"
+REPOSITORIO = "pipodev06/krust"
 
 
 def leer(*orden: str) -> str:
@@ -54,7 +53,15 @@ def main() -> int:
 
     flujos = json.loads(
         leer(
-            *["gh", "run", "list", "--repo", CODIGO, "--workflow", "instalador.yml"],
+            *[
+                "gh",
+                "run",
+                "list",
+                "--repo",
+                REPOSITORIO,
+                "--workflow",
+                "instalador.yml",
+            ],
             *["--branch", etiqueta, "--status", "success", "--limit", "1"],
             *["--json", "databaseId"],
         )
@@ -66,7 +73,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as temporal:
         subprocess.run(
             ["gh", "run", "download", str(flujos[0]["databaseId"])]
-            + ["--repo", CODIGO, "--name", "instalador", "--dir", temporal],
+            + ["--repo", REPOSITORIO, "--name", "instalador", "--dir", temporal],
             check=True,
         )
         # Krust exige que el nombre del instalador vaya dentro de la firma.
@@ -82,7 +89,7 @@ def main() -> int:
             ["rsign", "verify", "-P", publica, "-x", str(firma), str(instalador)],
             check=True,
         )
-        pregunta = f"Se publicará {nombre} en {DESCARGAS}, a la vista de todos. ¿Seguir? (s/n) "
+        pregunta = f"Se publicará {nombre} en {REPOSITORIO}, a la vista de todos. ¿Seguir? (s/n) "
         if input(pregunta).strip().lower() != "s":
             print("No se publicó nada.")
             return 1
@@ -93,7 +100,8 @@ def main() -> int:
         )
         subprocess.run(
             ["gh", "release", "create", etiqueta, str(instalador), str(firma)]
-            + ["--repo", DESCARGAS, "--title", f"Krust {version}", *notas],
+            + ["--repo", REPOSITORIO, "--verify-tag"]
+            + ["--title", f"Krust {version}", *notas],
             check=True,
         )
     return 0

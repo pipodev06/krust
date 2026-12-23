@@ -357,7 +357,7 @@ mod pruebas {
         let evento = [tecla(Key::Backspace, ctrl)];
         assert_eq!(interpretar(&evento, false, false, &[0x08]).bytes, [0x08]);
         assert_eq!(interpretar(&evento, false, false, &[0x17]).bytes, [0x17]);
-        assert_eq!(bytes_ctrl_retroceso(r"C:\\Archivos\\pwsh.exe"), [0x08]);
+        assert_eq!(bytes_ctrl_retroceso("C:/Archivos/pwsh.exe"), [0x08]);
         assert_eq!(bytes_ctrl_retroceso("/bin/bash"), [0x17]);
         // Retroceso sin Ctrl sigue siendo DEL.
         let simple = [tecla(Key::Backspace, Modifiers::NONE)];
