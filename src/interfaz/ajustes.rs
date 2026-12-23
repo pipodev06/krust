@@ -171,18 +171,93 @@ fn existe_programa(programa: &str) -> bool {
     })
 }
 
+/// Shell que inicia sesión en Unix y el archivo, dentro de la carpeta personal, donde se activa
+/// Starship.
+fn shell_de_unix(sistema: &str, shell: &str) -> (&'static str, &'static str) {
+    match shell.rsplit('/').next().unwrap_or_default() {
+        "fish" => ("fish", ".config/fish/config.fish"),
+        "zsh" => ("zsh", ".zshrc"),
+        // En macOS la terminal abre bash como sesión de inicio, que no lee `.bashrc`.
+        "bash" if sistema == "macos" => ("bash", ".bash_profile"),
+        "bash" => ("bash", ".bashrc"),
+        _ if sistema == "macos" => ("zsh", ".zshrc"),
+        _ => ("bash", ".bashrc"),
+    }
+}
+
+/// Qué hacer y con qué orden, según el sistema (`std::env::consts::OS`) y la variable `SHELL`.
+fn guia_de_starship(sistema: &str, shell: &str) -> [(String, String); 3] {
+    let estilo = "Elegir un estilo con iconos (opcional)".to_owned();
+    if sistema == "windows" {
+        return [
+            (
+                "Instalarlo".to_owned(),
+                "winget install Starship.Starship".to_owned(),
+            ),
+            (
+                "Activarlo en PowerShell 7".to_owned(),
+                "Add-Content $PROFILE 'Invoke-Expression (&starship init powershell)'".to_owned(),
+            ),
+            (
+                estilo,
+                "mkdir -Force $HOME/.config | Out-Null; starship preset nerd-font-symbols -o $HOME/.config/starship.toml".to_owned(),
+            ),
+        ];
+    }
+    let (nombre, archivo) = shell_de_unix(sistema, shell);
+    let linea = if nombre == "fish" {
+        "starship init fish | source".to_owned()
+    } else {
+        format!("eval \"$(starship init {nombre})\"")
+    };
+    let (instalar, orden) = if sistema == "macos" {
+        ("Instalarlo con Homebrew", "brew install starship")
+    } else {
+        (
+            "Instalarlo (mejor con el paquete de tu distribución, si lo tiene)",
+            "curl -sS https://starship.rs/install.sh | sh",
+        )
+    };
+    [
+        (instalar.to_owned(), orden.to_owned()),
+        (
+            format!("Activarlo en {nombre}"),
+            format!("echo '{linea}' >> ~/{archivo}"),
+        ),
+        (
+            estilo,
+            "mkdir -p ~/.config && starship preset nerd-font-symbols -o ~/.config/starship.toml"
+                .to_owned(),
+        ),
+    ]
+}
+
 fn pasos_de_starship() -> [bool; 3] {
-    let documentos = dirs::document_dir().filter(|d| !enlaces::es_de_red(d));
-    let activado = documentos.is_some_and(|documentos| {
-        ["Microsoft.PowerShell_profile.ps1", "profile.ps1"]
-            .iter()
-            .filter_map(|n| std::fs::read_to_string(documentos.join("PowerShell").join(n)).ok())
-            .any(|texto| {
-                texto
-                    .lines()
-                    .any(|l| !l.trim_start().starts_with('#') && l.contains("starship init"))
+    let perfiles: Vec<PathBuf> = if cfg!(windows) {
+        dirs::document_dir()
+            .into_iter()
+            .flat_map(|d| {
+                ["Microsoft.PowerShell_profile.ps1", "profile.ps1"]
+                    .map(|n| d.join("PowerShell").join(n))
             })
-    });
+            .collect()
+    } else {
+        let shell = std::env::var("SHELL").unwrap_or_default();
+        let (_, archivo) = shell_de_unix(std::env::consts::OS, &shell);
+        dirs::home_dir()
+            .into_iter()
+            .map(|c| c.join(archivo))
+            .collect()
+    };
+    let activado = perfiles
+        .iter()
+        .filter(|ruta| !enlaces::es_de_red(ruta))
+        .filter_map(|ruta| std::fs::read_to_string(ruta).ok())
+        .any(|texto| {
+            texto
+                .lines()
+                .any(|l| !l.trim_start().starts_with('#') && l.contains("starship init"))
+        });
     let estilo = dirs::home_dir()
         .filter(|c| !enlaces::es_de_red(c))
         .is_some_and(|c| c.join(".config").join("starship.toml").is_file());
@@ -1314,17 +1389,8 @@ impl Ajustes {
             "Starship da un prompt tipo Powerlevel10k en PowerShell, cmd, bash y zsh. \
              Usa una Nerd Font (la incluida lo es) y ejecuta los pasos que falten, en orden:",
         );
-        let pasos = [
-            ("Instalarlo", "winget install Starship.Starship"),
-            (
-                "Activarlo en PowerShell 7",
-                "Add-Content $PROFILE 'Invoke-Expression (&starship init powershell)'",
-            ),
-            (
-                "Elegir un estilo con iconos (opcional)",
-                "mkdir -Force $HOME/.config | Out-Null; starship preset nerd-font-symbols -o $HOME/.config/starship.toml",
-            ),
-        ];
+        let shell = std::env::var("SHELL").unwrap_or_default();
+        let pasos = guia_de_starship(std::env::consts::OS, &shell);
         for ((que, orden), hecho) in pasos.into_iter().zip(self.starship) {
             ui.add_space(8.0);
             if hecho {
@@ -1334,11 +1400,11 @@ impl Ajustes {
                 );
             } else {
                 ui.label(format!("{}  {que}", egui_phosphor::regular::CIRCLE));
-                orden_copiable(ui, orden);
+                orden_copiable(ui, &orden);
             }
         }
         ui.add_space(8.0);
-        ui.weak("Krust no toca tu $PROFILE: esas líneas las ejecutas tú. El cambio se ve en las pestañas nuevas.");
+        ui.weak("Krust no toca los archivos de tu shell: esas líneas las ejecutas tú. El cambio se ve en las pestañas nuevas.");
         resultado
     }
 }
@@ -1346,6 +1412,21 @@ impl Ajustes {
 #[cfg(test)]
 mod pruebas {
     use super::*;
+
+    #[test]
+    fn la_guia_de_starship_sigue_al_sistema_y_al_shell() {
+        let activar = |sistema, shell| guia_de_starship(sistema, shell)[1].1.clone();
+        assert!(activar("windows", "").contains("$PROFILE"));
+        let zsh = "echo 'eval \"$(starship init zsh)\"' >> ~/.zshrc";
+        assert_eq!(activar("macos", ""), zsh);
+        assert_eq!(activar("linux", "/usr/bin/zsh"), zsh);
+        assert!(activar("linux", "/bin/bash").ends_with("~/.bashrc"));
+        assert!(activar("macos", "/bin/bash").ends_with("~/.bash_profile"));
+        assert_eq!(
+            activar("linux", "/usr/bin/fish"),
+            "echo 'starship init fish | source' >> ~/.config/fish/config.fish"
+        );
+    }
 
     #[test]
     fn grabar_un_atajo_usa_la_tecla_fisica_y_exige_un_modificador() {
