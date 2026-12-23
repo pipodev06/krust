@@ -58,29 +58,15 @@ fn main() -> eframe::Result {
         primera_vez,
     };
     let opciones = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("Krust")
-            .with_icon(eframe::egui::IconData {
-                rgba: include_bytes!("../recursos/icono/ventana_256.rgba").to_vec(),
-                width: 256,
-                height: 256,
-            })
+        viewport: interfaz::base_de_ventana()
             .with_inner_size([ventana.ancho, ventana.alto])
-            .with_maximized(ventana.maximizada)
-            .with_min_inner_size([480.0, 240.0])
-            // La barra de pestañas hace de barra de título.
-            .with_decorations(false),
+            .with_maximized(ventana.maximizada),
         ..Default::default()
     };
     eframe::run_native(
         "Krust",
         opciones,
-        Box::new(|cc| {
-            Ok(Box::new(interfaz::AplicacionKrust::nueva(
-                &cc.egui_ctx,
-                inicio,
-            )))
-        }),
+        Box::new(|cc| Ok(Box::new(interfaz::Ventanas::nueva(&cc.egui_ctx, inicio)))),
     )
 }
 

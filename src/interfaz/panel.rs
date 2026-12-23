@@ -2,6 +2,7 @@
 
 use eframe::egui;
 use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::busqueda::Busqueda;
@@ -21,13 +22,17 @@ fn leer_portapapeles() -> Option<String> {
 }
 
 /// Con salida masiva se dibuja a unos 30 cuadros por segundo, no a cada trozo.
-fn pedir_redibujo(contexto: &egui::Context, rafaga: bool) {
+fn pedir_redibujo(contexto: &egui::Context, ventana: &VentanaActual, rafaga: bool) {
+    let ventana = *ventana.lock().unwrap_or_else(PoisonError::into_inner);
     if rafaga {
-        contexto.request_repaint_after(Duration::from_millis(33));
+        contexto.request_repaint_after_for(Duration::from_millis(33), ventana);
     } else {
-        contexto.request_repaint();
+        contexto.request_repaint_of(ventana);
     }
 }
+
+/// Ventana en la que está un panel. La consulta también el hilo que lee del shell.
+type VentanaActual = Arc<Mutex<egui::ViewportId>>;
 
 /// La carpeta existe y está en este equipo o en una unidad asignada.
 fn es_carpeta_local(ruta: &str) -> bool {
@@ -53,6 +58,7 @@ pub struct Panel {
     ultima_salida: Instant,
     campana_avisada: bool,
     contexto: egui::Context,
+    ventana: VentanaActual,
     integracion: bool,
     /// La conexión SSH se cayó o el programa falló al abrirse: Intro vuelve a lanzarlo.
     esperando_reconexion: bool,
@@ -90,6 +96,8 @@ impl Panel {
     ) -> Self {
         let carpeta_inicial = carpeta.unwrap_or_else(|| perfil.directorio.clone());
         let para_redibujar = contexto.clone();
+        let ventana = VentanaActual::new(Mutex::new(contexto.viewport_id()));
+        let donde = Arc::clone(&ventana);
         let resultado = SesionPty::iniciar(
             &perfil.programa,
             &perfil.argumentos,
@@ -97,20 +105,27 @@ impl Panel {
             configuracion.integracion_shell,
             COLUMNAS_INICIALES as u16,
             FILAS_INICIALES as u16,
-            move |rafaga| pedir_redibujo(&para_redibujar, rafaga),
+            move |rafaga| pedir_redibujo(&para_redibujar, &donde, rafaga),
         );
         let (sesion, aviso) = match resultado {
             Ok(sesion) => (Some(sesion), None),
             Err(error) => (None, Some(error)),
         };
-        Self::con_sesion(
+        let mut panel = Self::con_sesion(
             contexto,
             configuracion,
             perfil,
             carpeta_inicial,
             sesion,
             aviso,
-        )
+        );
+        panel.ventana = ventana;
+        panel
+    }
+
+    /// El panel se ve desde ahora en otra ventana.
+    pub fn pasar_a(&mut self, ventana: egui::ViewportId) {
+        *self.ventana.lock().unwrap_or_else(PoisonError::into_inner) = ventana;
     }
 
     fn con_sesion(
@@ -138,6 +153,7 @@ impl Panel {
             ultima_salida: Instant::now(),
             campana_avisada: false,
             contexto: contexto.clone(),
+            ventana: VentanaActual::new(Mutex::new(contexto.viewport_id())),
             integracion: configuracion.integracion_shell,
             esperando_reconexion: false,
             iniciada: Instant::now(),
@@ -316,6 +332,7 @@ impl Panel {
     /// Lanza de nuevo el programa del perfil en este mismo panel.
     fn reconectar(&mut self) {
         let contexto = self.contexto.clone();
+        let ventana = Arc::clone(&self.ventana);
         let resultado = SesionPty::iniciar(
             &self.perfil.programa,
             &self.perfil.argumentos,
@@ -323,7 +340,7 @@ impl Panel {
             self.integracion,
             self.grilla.columnas as u16,
             self.grilla.filas as u16,
-            move |rafaga| pedir_redibujo(&contexto, rafaga),
+            move |rafaga| pedir_redibujo(&contexto, &ventana, rafaga),
         );
         self.esperando_reconexion = false;
         match resultado {

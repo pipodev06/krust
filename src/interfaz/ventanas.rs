@@ -1,0 +1,502 @@
+//! Las ventanas de Krust: la principal y las que se separan de ella. Aquí se mueven las pestañas
+//! de una a otra, se comparte la configuración y se guarda la sesión de todas.
+//!
+//! La principal es la única que no puede desaparecer mientras Krust siga abierto (así funciona
+//! eframe): al cerrarla con otras abiertas, toma el contenido y el lugar de una de ellas.
+
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use eframe::egui;
+use egui::{ViewportCommand, ViewportId, ViewportInfo};
+
+use super::{AplicacionKrust, Inicio, PAUSA_DE_GUARDADO, Traslado};
+use crate::sesion::{Guardian, PestanaGuardada, Sesion, Ventana};
+
+/// Al cerrar las ventanas una tras otra, las cerradas hace menos de esto también se recuperan.
+const CIERRE_SEGUIDO: Duration = Duration::from_secs(30);
+
+/// Alto de la franja superior de una ventana donde se puede soltar una pestaña para unirla.
+const ALTO_DE_BARRA: f32 = 44.0;
+
+/// Pestaña que el usuario quiere sacar de su ventana.
+pub(super) struct Mudanza {
+    pub pestana: usize,
+    /// Dónde la soltó, en píxeles de la pantalla. Sin arrastre no hay lugar.
+    pub lugar: Option<egui::Pos2>,
+}
+
+struct Separada {
+    id: ViewportId,
+    aplicacion: Arc<Mutex<AplicacionKrust>>,
+    /// Con qué se crea la ventana. No cambia: después la mueve el usuario.
+    inicial: egui::ViewportBuilder,
+}
+
+impl Separada {
+    fn abrir(&self) -> MutexGuard<'_, AplicacionKrust> {
+        self.aplicacion
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Lo común a todas las ventanas de Krust.
+pub fn base_de_ventana() -> egui::ViewportBuilder {
+    egui::ViewportBuilder::default()
+        .with_title("Krust")
+        .with_icon(egui::IconData {
+            rgba: include_bytes!("../../recursos/icono/ventana_256.rgba").to_vec(),
+            width: 256,
+            height: 256,
+        })
+        .with_min_inner_size([480.0, 240.0])
+        // La barra de pestañas hace de barra de título.
+        .with_decorations(false)
+}
+
+pub struct Ventanas {
+    principal: AplicacionKrust,
+    separadas: Vec<Separada>,
+    siguiente: usize,
+    /// Pestañas de las ventanas que se acaban de cerrar.
+    cerradas: Vec<(Instant, Vec<PestanaGuardada>)>,
+    guardian: Option<Guardian>,
+    /// Última sesión escrita, para guardar solo cuando algo cambia.
+    sesion_guardada: Sesion,
+    revisada_en: Instant,
+    /// Ya se pidió un cuadro para cuando termine la pausa de guardado.
+    revision_pedida: bool,
+}
+
+/// Área de una ventana en píxeles de la pantalla y su escala.
+fn area_en_pantalla(info: &ViewportInfo) -> Option<(egui::Rect, f32)> {
+    if info.minimized == Some(true) {
+        return None;
+    }
+    let escala = info.native_pixels_per_point.unwrap_or(1.0);
+    let rect = info.inner_rect?;
+    Some((
+        egui::Rect::from_min_max(
+            (rect.min.to_vec2() * escala).to_pos2(),
+            (rect.max.to_vec2() * escala).to_pos2(),
+        ),
+        escala,
+    ))
+}
+
+impl Ventanas {
+    pub fn nueva(contexto: &egui::Context, mut inicio: Inicio) -> Self {
+        let guardian = inicio.guardian.take();
+        let sesion_guardada = inicio.anterior.clone().unwrap_or_default();
+        Self {
+            principal: AplicacionKrust::nueva(contexto, inicio),
+            separadas: Vec::new(),
+            siguiente: 0,
+            cerradas: Vec::new(),
+            guardian,
+            sesion_guardada,
+            revisada_en: Instant::now(),
+            revision_pedida: false,
+        }
+    }
+
+    fn cuadro(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        self.principal.hay_otras = !self.separadas.is_empty();
+        self.principal.mostrar(ui);
+        self.compartir_configuracion();
+        self.mudar_pestanas(&ctx);
+        let cerrando = self.cerrar_ventanas(&ctx);
+        self.mostrar_separadas(&ctx);
+        self.guardar_sesion(&ctx, cerrando);
+    }
+
+    /// Lo que se cambió en los Ajustes de una ventana vale para todas.
+    fn compartir_configuracion(&mut self) {
+        let mut nueva = None;
+        if std::mem::take(&mut self.principal.configuracion_cambiada) {
+            nueva = Some(self.principal.configuracion.clone());
+        }
+        for separada in &self.separadas {
+            let mut aplicacion = separada.abrir();
+            if std::mem::take(&mut aplicacion.configuracion_cambiada) {
+                nueva = Some(aplicacion.configuracion.clone());
+            }
+        }
+        let Some(nueva) = nueva else {
+            return;
+        };
+        for separada in &self.separadas {
+            separada.abrir().tomar_configuracion(nueva.clone());
+        }
+        self.principal.tomar_configuracion(nueva);
+    }
+
+    /// Atiende las pestañas que se soltaron fuera de su ventana o se separaron con el teclado.
+    fn mudar_pestanas(&mut self, ctx: &egui::Context) {
+        let mut pedidas = Vec::new();
+        if let Some(mudanza) = self.principal.mudanza.take() {
+            pedidas.push((ViewportId::ROOT, mudanza));
+        }
+        for separada in &self.separadas {
+            if let Some(mudanza) = separada.abrir().mudanza.take() {
+                pedidas.push((separada.id, mudanza));
+            }
+        }
+        for (origen, mudanza) in pedidas {
+            let destino = mudanza
+                .lugar
+                .and_then(|lugar| Some((self.barra_en(ctx, origen, lugar)?, lugar)));
+            if let Some(((destino, x), _)) = destino {
+                if let Some(traslado) = self.con(origen, |a| a.extraer(mudanza.pestana)) {
+                    self.con(destino, |a| {
+                        let posicion = a.posicion_para(x);
+                        a.recibir(ctx, traslado, destino, posicion);
+                        Some(())
+                    });
+                    ctx.send_viewport_cmd_to(destino, ViewportCommand::Focus);
+                    ctx.request_repaint_of(destino);
+                }
+            } else if self.con(origen, |a| Some(a.pestanas.len())) > Some(1)
+                && let Some(traslado) = self.con(origen, |a| a.extraer(mudanza.pestana))
+            {
+                // Con una sola pestaña, la ventana nueva sería igual a la que ya hay.
+                self.separar(ctx, origen, traslado, mudanza.lugar);
+            }
+        }
+    }
+
+    /// Hace algo con la aplicación de una ventana, si sigue abierta.
+    fn con<T>(
+        &mut self,
+        id: ViewportId,
+        hacer: impl FnOnce(&mut AplicacionKrust) -> Option<T>,
+    ) -> Option<T> {
+        if id == ViewportId::ROOT {
+            return hacer(&mut self.principal);
+        }
+        let separada = self.separadas.iter().find(|s| s.id == id)?;
+        hacer(&mut separada.abrir())
+    }
+
+    /// Ventana, distinta de `origen`, cuya barra de pestañas está en ese lugar de la pantalla, y a
+    /// qué altura de la barra. Si hay varias, la que se usó último, que es la que se ve.
+    fn barra_en(
+        &self,
+        ctx: &egui::Context,
+        origen: ViewportId,
+        lugar: egui::Pos2,
+    ) -> Option<(ViewportId, f32)> {
+        let area = |id| ctx.input(|i| i.raw.viewports.get(&id).and_then(area_en_pantalla));
+        // La de origen está delante: lo que queda debajo de ella no se ve.
+        if area(origen).is_some_and(|(rect, _)| rect.contains(lugar)) {
+            return None;
+        }
+        let mut candidatas = vec![(ViewportId::ROOT, self.principal.enfocada_en)];
+        for separada in &self.separadas {
+            candidatas.push((separada.id, separada.abrir().enfocada_en));
+        }
+        let (id, rect, escala) = candidatas
+            .into_iter()
+            .filter(|(id, _)| *id != origen)
+            .filter_map(|(id, usada)| {
+                let (rect, escala) = area(id)?;
+                rect.contains(lugar).then_some((usada, id, rect, escala))
+            })
+            .max_by_key(|(usada, ..)| *usada)
+            .map(|(_, id, rect, escala)| (id, rect, escala))?;
+        let dentro = (lugar - rect.min) / escala;
+        (dentro.y <= ALTO_DE_BARRA).then_some((id, dentro.x))
+    }
+
+    /// Abre una ventana con esa pestaña, del tamaño de la de origen.
+    fn separar(
+        &mut self,
+        ctx: &egui::Context,
+        origen: ViewportId,
+        traslado: Traslado,
+        lugar: Option<egui::Pos2>,
+    ) {
+        let info = ctx.input(|i| i.raw.viewports.get(&origen).cloned().unwrap_or_default());
+        let defecto = Ventana::default();
+        let tam = info
+            .inner_rect
+            .filter(|r| info.maximized != Some(true) && r.width() >= 480.0 && r.height() >= 240.0)
+            .map_or(egui::vec2(defecto.ancho, defecto.alto), |r| r.size());
+        let mut inicial = base_de_ventana().with_inner_size(tam);
+        if let Some(lugar) = lugar {
+            // La pestaña queda bajo el puntero.
+            let esquina = lugar.to_vec2() / ctx.pixels_per_point() - egui::vec2(60.0, 16.0);
+            inicial = inicial.with_position(esquina.to_pos2());
+        } else if let Some(rect) = info.inner_rect {
+            inicial = inicial.with_position(rect.min + egui::vec2(40.0, 40.0));
+        }
+        let id = ViewportId::from_hash_of(("ventana_krust", self.siguiente));
+        self.siguiente += 1;
+        let configuracion = self.principal.configuracion.clone();
+        let mut aplicacion = AplicacionKrust::vacia(configuracion);
+        aplicacion.hay_otras = true;
+        aplicacion.recibir(ctx, traslado, id, 0);
+        self.separadas.push(Separada {
+            id,
+            aplicacion: Arc::new(Mutex::new(aplicacion)),
+            inicial,
+        });
+    }
+
+    /// Quita las ventanas que terminaron. Devuelve si Krust se está cerrando del todo.
+    fn cerrar_ventanas(&mut self, ctx: &egui::Context) -> bool {
+        self.cerradas.retain(|(c, _)| c.elapsed() < CIERRE_SEGUIDO);
+        let cerradas = &mut self.cerradas;
+        self.separadas.retain(|separada| {
+            let aplicacion = separada.abrir();
+            let termino = aplicacion.termino();
+            if termino && !aplicacion.pestanas.is_empty() {
+                cerradas.push((Instant::now(), aplicacion.pestanas_guardadas().0));
+            }
+            !termino
+        });
+        if !self.principal.termino() {
+            return false;
+        }
+        let pedido = ctx.input(|i| i.viewport().close_requested());
+        let ultima = self
+            .separadas
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, s)| s.abrir().enfocada_en)
+            .map(|(i, _)| i);
+        let Some(indice) = ultima else {
+            if !pedido {
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+            return true;
+        };
+        if pedido {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        }
+        if !self.principal.pestanas.is_empty() {
+            self.cerradas
+                .push((Instant::now(), self.principal.pestanas_guardadas().0));
+        }
+        self.reemplazar_principal(ctx, indice);
+        false
+    }
+
+    /// La ventana principal pasa a ser la separada `indice`: con sus pestañas y en su lugar.
+    fn reemplazar_principal(&mut self, ctx: &egui::Context, indice: usize) {
+        let separada = self.separadas.remove(indice);
+        let vacia = AplicacionKrust::vacia(self.principal.configuracion.clone());
+        let mut nueva = std::mem::replace(&mut *separada.abrir(), vacia);
+        nueva.pasar_a(ctx, ViewportId::ROOT);
+        self.principal = nueva;
+        let info = ctx.input(|i| i.raw.viewports.get(&separada.id).cloned());
+        let ordenar = |orden| ctx.send_viewport_cmd(orden);
+        if let Some(info) = info {
+            let maximizada = info.maximized == Some(true);
+            let minimizada = info.minimized == Some(true);
+            ordenar(ViewportCommand::Minimized(minimizada));
+            ordenar(ViewportCommand::Maximized(false));
+            if let Some((rect, escala)) = area_en_pantalla(&info) {
+                let esquina = rect.min.to_vec2() / ctx.pixels_per_point();
+                ordenar(ViewportCommand::OuterPosition(esquina.to_pos2()));
+                if !maximizada {
+                    ordenar(ViewportCommand::InnerSize(rect.size() / escala));
+                }
+            }
+            if maximizada {
+                ordenar(ViewportCommand::Maximized(true));
+            }
+            if !minimizada {
+                ordenar(ViewportCommand::Focus);
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    fn mostrar_separadas(&self, ctx: &egui::Context) {
+        for separada in &self.separadas {
+            let aplicacion = Arc::clone(&separada.aplicacion);
+            ctx.show_viewport_deferred(separada.id, separada.inicial.clone(), move |ui, _| {
+                let mut aplicacion = aplicacion.lock().unwrap_or_else(PoisonError::into_inner);
+                aplicacion.mostrar(ui);
+                // La principal atiende lo que esta pida, y guarda la sesión de todas.
+                let ctx = ui.ctx();
+                if aplicacion.termino()
+                    || aplicacion.mudanza.is_some()
+                    || aplicacion.configuracion_cambiada
+                {
+                    ctx.request_repaint_of(ViewportId::ROOT);
+                } else {
+                    ctx.request_repaint_after_for(PAUSA_DE_GUARDADO, ViewportId::ROOT);
+                }
+            });
+        }
+    }
+
+    /// Las pestañas de todas las ventanas, como si estuvieran en una sola.
+    fn sesion_actual(&self, ctx: &egui::Context, cerrando: bool) -> Sesion {
+        let (mut pestanas, activa) = self.principal.pestanas_guardadas();
+        for separada in &self.separadas {
+            pestanas.extend(separada.abrir().pestanas_guardadas().0);
+        }
+        // Con todo cerrado a mano (la última pestaña también) no se resucita nada.
+        if cerrando && !pestanas.is_empty() {
+            pestanas.extend(self.cerradas.iter().flat_map(|(_, p)| p.iter().cloned()));
+        }
+        Sesion {
+            activa,
+            ventana: self.ventana_actual(ctx),
+            pestanas,
+        }
+    }
+
+    /// Tamaño de la ventana. Maximizada o minimizada conserva el último tamaño normal.
+    fn ventana_actual(&self, ctx: &egui::Context) -> Ventana {
+        let anterior = &self.sesion_guardada.ventana;
+        let (minimizada, maximizada, rect) = ctx.input(|i| {
+            let v = i.viewport();
+            (
+                v.minimized.unwrap_or(false),
+                v.maximized.unwrap_or(false),
+                v.inner_rect,
+            )
+        });
+        match rect {
+            _ if minimizada => anterior.clone(),
+            Some(r) if !maximizada && r.width() >= 480.0 && r.height() >= 240.0 => Ventana {
+                ancho: r.width().round(),
+                alto: r.height().round(),
+                maximizada: false,
+            },
+            _ => Ventana {
+                maximizada,
+                ..anterior.clone()
+            },
+        }
+    }
+
+    /// Guarda la sesión si cambió. Sin `ya` espera a que pase la pausa desde la última vez.
+    fn guardar_sesion(&mut self, ctx: &egui::Context, ya: bool) {
+        let Some(guardian) = &self.guardian else {
+            return;
+        };
+        if !self.principal.configuracion.restaurar_sesion {
+            return;
+        }
+        let pasado = self.revisada_en.elapsed();
+        if !ya && pasado < PAUSA_DE_GUARDADO {
+            // Se mira de nuevo al terminar la pausa, por si este era el último cuadro.
+            if !self.revision_pedida {
+                self.revision_pedida = true;
+                // El margen evita que el cuadro llegue un poco antes de tiempo y no sirva.
+                ctx.request_repaint_after(PAUSA_DE_GUARDADO - pasado + Duration::from_millis(50));
+            }
+            return;
+        }
+        self.revision_pedida = false;
+        self.revisada_en = Instant::now();
+        let actual = self.sesion_actual(ctx, ya);
+        // Sin terminales (se cerró la última) se conserva lo último guardado.
+        if actual.pestanas.is_empty() || actual == self.sesion_guardada {
+            return;
+        }
+        match guardian.guardar(&actual) {
+            Ok(()) => self.sesion_guardada = actual,
+            // Queda pendiente: se reintenta después de la pausa.
+            Err(error) => {
+                self.principal.aviso = Some(error);
+                ctx.request_repaint_after(PAUSA_DE_GUARDADO);
+            }
+        }
+    }
+}
+
+impl eframe::App for Ventanas {
+    fn ui(&mut self, ui: &mut egui::Ui, _marco: &mut eframe::Frame) {
+        self.cuadro(ui);
+    }
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+    use crate::argumentos::Argumentos;
+    use crate::configuracion::{Configuracion, Perfil};
+
+    fn cuadro(ctx: &egui::Context, ventanas: &mut Ventanas) {
+        let entrada = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        ctx.run_ui(entrada, |ui| ventanas.cuadro(ui))
+            .textures_delta
+            .clear();
+    }
+
+    fn ids(aplicacion: &AplicacionKrust) -> Vec<usize> {
+        aplicacion.pestanas.iter().map(|p| p.id).collect()
+    }
+
+    #[test]
+    fn una_pestana_se_separa_con_su_panel_y_sobrevive_a_la_principal() {
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        let perfil = Perfil {
+            nombre: "X".to_owned(),
+            programa: "krust-programa-inexistente".to_owned(),
+            ..Default::default()
+        };
+        let inicio = Inicio {
+            configuracion: Configuracion {
+                perfiles: vec![perfil.clone()],
+                ssh_desde_config: false,
+                ..Default::default()
+            },
+            aviso: None,
+            argumentos: Argumentos::default(),
+            guardian: None,
+            anterior: None,
+            primera_vez: false,
+        };
+        let mut v = Ventanas::nueva(&ctx, inicio);
+        v.principal.agregar_pestana(&ctx, perfil, None);
+        cuadro(&ctx, &mut v);
+        let originales = ids(&v.principal);
+        let panel = v.principal.pestanas[1].enfocado;
+
+        let pedir = |v: &mut Ventanas, pestana| {
+            v.principal.mudanza = Some(Mudanza {
+                pestana,
+                lugar: None,
+            });
+            cuadro(&ctx, v);
+        };
+        pedir(&mut v, originales[1]);
+        assert_eq!(ids(&v.principal), originales[..1]);
+        assert_eq!(v.separadas.len(), 1);
+        assert_eq!(ids(&v.separadas[0].abrir()), originales[1..]);
+        assert!(v.separadas[0].abrir().paneles.contains_key(&panel));
+        assert!(!v.principal.paneles.contains_key(&panel));
+        assert_eq!(v.sesion_actual(&ctx, false).pestanas.len(), 2);
+
+        // La única pestaña de una ventana no se separa: quedaría una ventana vacía.
+        pedir(&mut v, originales[0]);
+        assert_eq!(v.separadas.len(), 1);
+
+        // Al cerrar la principal, la otra ocupa su lugar con el mismo panel.
+        v.principal.cerrada = true;
+        cuadro(&ctx, &mut v);
+        assert!(v.separadas.is_empty());
+        assert_eq!(ids(&v.principal), originales[1..]);
+        assert!(v.principal.paneles.contains_key(&panel));
+        assert!(!v.principal.termino());
+        // La recién cerrada solo se recupera si Krust se cierra a continuación.
+        assert_eq!(v.sesion_actual(&ctx, false).pestanas.len(), 1);
+        assert_eq!(v.sesion_actual(&ctx, true).pestanas.len(), 2);
+    }
+}

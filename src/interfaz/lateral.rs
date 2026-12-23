@@ -328,14 +328,14 @@ impl Lateral {
         let aprobados = self.aprobados.clone();
         let destino = Arc::clone(&self.git);
         let ocupado = Arc::clone(&self.git_ocupado);
-        let ctx = ctx.clone();
+        let (ctx, ventana) = (ctx.clone(), ctx.viewport_id());
         std::thread::spawn(move || {
             let resultado = git::consultar(&directorio, &aprobados);
             if let Ok(mut actual) = destino.lock() {
                 *actual = Some(resultado);
             }
             ocupado.store(false, Ordering::SeqCst);
-            ctx.request_repaint();
+            ctx.request_repaint_of(ventana);
         });
     }
 
@@ -462,7 +462,7 @@ impl Lateral {
         self.sondeado.insert(perfil.nombre.clone(), Instant::now());
         let nombre = perfil.nombre.clone();
         let estados = Arc::clone(&self.alcance);
-        let ctx = ctx.clone();
+        let (ctx, ventana) = (ctx.clone(), ctx.viewport_id());
         if let Ok(mut e) = estados.lock() {
             e.entry(nombre.clone()).or_insert(Alcance::Probando);
         }
@@ -480,7 +480,7 @@ impl Lateral {
                 };
                 e.insert(nombre, nuevo);
             }
-            ctx.request_repaint();
+            ctx.request_repaint_of(ventana);
         });
     }
 

@@ -26,6 +26,7 @@ En el Explorador: clic derecho en una carpeta, «Mostrar más opciones», «Abri
 | Ctrl+Mayús+P | Paleta con todos los comandos |
 | Ctrl+Mayús+B | Panel lateral |
 | Ctrl+Mayús+T / +W | Nueva pestaña / cerrar panel |
+| Ctrl+Mayús+N | Mover la pestaña a una ventana nueva (también arrastrándola fuera de la barra) |
 | Ctrl+Mayús+D / +E | Dividir a la derecha / abajo |
 | Ctrl+Mayús+F | Buscar en el historial |
 | Ctrl+, | Ajustes |
@@ -36,6 +37,7 @@ En `%APPDATA%\krust` (en Linux y macOS, la carpeta de configuración del sistema
 
 - `config.toml`: configuración.
 - `sesion.toml`: pestañas, paneles y carpetas. No guarda la salida ni los comandos. Se desactiva con `restaurar_sesion = false`.
+- `fuentes`: fuentes añadidas en Ajustes.
 - `errores.log`: cierres inesperados. Puede incluir fragmentos de lo que había en pantalla.
 
 ## Desarrollar

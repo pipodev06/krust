@@ -29,6 +29,8 @@ pub enum Orden {
     Ampliar,
     /// Pide un nombre nuevo para la pestaña activa.
     Renombrar,
+    /// Lleva la pestaña activa a una ventana nueva.
+    Separar,
     /// Salta al prompt anterior (-1) o al siguiente (1) según las marcas del shell.
     Marca(i8),
     /// Selecciona y copia la salida del último comando.
@@ -104,6 +106,7 @@ const DEFINICIONES: &[Definicion] = &[
     d("paleta_comandos", "ctrl+shift+p", Orden::Paleta),
     d("ampliar_panel", "ctrl+shift+z", Orden::Ampliar),
     d("renombrar_pestana", "ctrl+shift+r", Orden::Renombrar),
+    d("separar_pestana", "ctrl+shift+n", Orden::Separar),
     d("prompt_anterior", "ctrl+alt+arriba", Orden::Marca(-1)),
     d("prompt_siguiente", "ctrl+alt+abajo", Orden::Marca(1)),
     d("copiar_salida", "ctrl+shift+o", Orden::CopiarSalida),
@@ -189,6 +192,7 @@ fn etiqueta(orden: Orden) -> Option<&'static str> {
         Orden::Buscar => "Buscar en el historial",
         Orden::Lateral => "Mostrar u ocultar el panel lateral",
         Orden::Renombrar => "Renombrar la pestaña",
+        Orden::Separar => "Mover la pestaña a una ventana nueva",
         Orden::Ampliar => "Ampliar o restaurar el panel",
         Orden::Marca(-1) => "Ir al prompt anterior",
         Orden::Marca(_) => "Ir al prompt siguiente",

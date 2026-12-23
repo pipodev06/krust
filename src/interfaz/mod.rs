@@ -13,23 +13,27 @@ mod lateral;
 mod panel;
 mod raton;
 pub mod tema;
+mod ventanas;
 pub use atajos::validar as validar_atajos;
 pub use tema::es_color_valido;
+pub use ventanas::{Ventanas, base_de_ventana};
 mod vista_terminal;
 
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
 
 use crate::argumentos::Argumentos;
 use crate::configuracion::{AnchoPestanas, Configuracion, Perfil, falta_powershell_7};
-use crate::sesion::{Guardian, NodoGuardado, PestanaGuardada, Sesion, Ventana};
+use crate::sesion::{Guardian, NodoGuardado, PestanaGuardada, Sesion};
 use atajos::{Orden, Tabla};
 use disposicion::{Eje, Nodo};
 use panel::Actividad;
 use panel::Panel;
+use ventanas::Mudanza;
 
 /// Una pestaña: sus paneles repartidos en un árbol y cuál tiene el foco.
 struct Pestana {
@@ -44,6 +48,19 @@ struct Pestana {
     /// Nombre puesto por el usuario; sin él, el título sale de la carpeta o del programa.
     nombre: Option<String>,
 }
+
+/// Una pestaña camino a otra ventana, con sus paneles vivos.
+struct Traslado {
+    pestana: Pestana,
+    paneles: Vec<(usize, Panel)>,
+}
+
+/// Siguiente identificador de panel o pestaña. Es común a todas las ventanas para que al pasar de
+/// una a otra no coincidan.
+static SIGUIENTE_ID: AtomicUsize = AtomicUsize::new(0);
+
+/// Cuánto hay que alejar una pestaña de la barra para sacarla de la ventana.
+const DISTANCIA_PARA_SEPARAR: f32 = 40.0;
 
 /// Identificador de hoja que no corresponde a ningún panel (la pestaña de ajustes).
 const SIN_PANEL: usize = usize::MAX;
@@ -78,19 +95,18 @@ pub struct Inicio {
     pub primera_vez: bool,
 }
 
-/// Aplicación principal: pestañas con paneles, cada uno con su shell.
+/// Una ventana: pestañas con paneles, cada uno con su shell.
 pub struct AplicacionKrust {
     configuracion: Configuracion,
     paneles: HashMap<usize, Panel>,
     pestanas: Vec<Pestana>,
     activa: usize,
-    siguiente_id: usize,
     /// Mensaje de la configuración (error al leerla), para la barra de estado.
     aviso: Option<String>,
     /// Última pestaña activa que dibujó la barra.
     pestana_mostrada: Option<usize>,
     /// Perfiles disponibles y cuándo se consultaron: leerlos recorre el PATH y `~/.ssh`.
-    perfiles: Option<(Instant, Rc<[Perfil]>)>,
+    perfiles: Option<(Instant, Arc<[Perfil]>)>,
     /// Información pasajera para la barra de estado y hasta cuándo se ve.
     nota: Option<(String, Instant)>,
     titulo_aplicado: String,
@@ -109,14 +125,18 @@ pub struct AplicacionKrust {
     renombrando: Option<(usize, String)>,
     /// Programas que cuelgan de los shells al pedir cerrar, para mostrarlos en el aviso.
     programas_en_uso: Vec<String>,
-    /// Ya se confirmó (o no hacía falta): el siguiente cierre de ventana no se intercepta.
-    cierre_confirmado: bool,
-    guardian: Option<Guardian>,
-    /// Última sesión escrita, para guardar solo cuando algo cambia.
-    sesion_guardada: Sesion,
-    revisada_en: Instant,
-    /// Ya se pidió un cuadro para cuando termine la pausa de guardado.
-    revision_pedida: bool,
+    /// El usuario la cerró y, si hacía falta, lo confirmó.
+    cerrada: bool,
+    /// Hay más ventanas de Krust abiertas.
+    hay_otras: bool,
+    /// Pestaña que se quiere llevar a otra ventana.
+    mudanza: Option<Mudanza>,
+    /// Se guardaron ajustes que las demás ventanas aún no tienen.
+    configuracion_cambiada: bool,
+    /// Última vez que tuvo el foco.
+    enfocada_en: Instant,
+    /// Centro horizontal de cada pestaña en la barra.
+    centros: Vec<f32>,
 }
 
 /// Qué se quiere cerrar cuando se pide confirmación.
@@ -188,7 +208,7 @@ impl AplicacionKrust {
             configuracion,
             mut aviso,
             argumentos,
-            guardian,
+            guardian: _,
             anterior,
             primera_vez,
         } = inicio;
@@ -198,48 +218,112 @@ impl AplicacionKrust {
         if let Some(error) = cargar_fuente(contexto, &configuracion.fuente) {
             aviso.get_or_insert(error);
         }
-        let atajos = Tabla::nueva(&configuracion.atajos);
-        let lateral_visible = configuracion.panel_lateral;
-        let mut aplicacion = Self {
-            configuracion,
-            paneles: HashMap::new(),
-            pestanas: Vec::new(),
-            activa: 0,
-            siguiente_id: 0,
-            aviso,
-            pestana_mostrada: None,
-            perfiles: None,
-            nota: (primera_vez && falta_powershell_7()).then(|| {
-                contexto.request_repaint_after(NOTA_INICIAL);
-                (
-                    "Se recomienda PowerShell 7: en Ajustes, sección Terminal, está cómo instalarlo.".to_owned(),
-                    Instant::now() + NOTA_INICIAL,
-                )
-            }),
-            titulo_aplicado: String::new(),
-            ajustes: Default::default(),
-            foco_reportado: None,
-            menu_perfiles: None,
-            atajos,
-            lateral: lateral::Lateral::nuevo(lateral_visible),
-            confirmacion: None,
-            paleta_comandos: None,
-            renombrando: None,
-            programas_en_uso: Vec::new(),
-            cierre_confirmado: false,
-            guardian,
-            sesion_guardada: Sesion::default(),
-            revisada_en: Instant::now(),
-            revision_pedida: false,
-        };
-        aplicacion.ajustes.archivo_leido();
+        let mut aplicacion = Self::vacia(configuracion);
+        aplicacion.aviso = aviso;
+        if primera_vez && falta_powershell_7() {
+            contexto.request_repaint_after(NOTA_INICIAL);
+            aplicacion.nota = Some((
+                "Se recomienda PowerShell 7: en Ajustes, sección Terminal, está cómo instalarlo."
+                    .to_owned(),
+                Instant::now() + NOTA_INICIAL,
+            ));
+        }
         if let Some(sesion) = anterior {
-            aplicacion.recuperar(contexto, sesion);
+            aplicacion.recuperar(contexto, &sesion);
         }
         if aplicacion.pestanas.is_empty() {
             aplicacion.abrir_lo_pedido(contexto, argumentos);
         }
         aplicacion
+    }
+
+    /// Ventana todavía sin pestañas.
+    fn vacia(configuracion: Configuracion) -> Self {
+        let mut ajustes = ajustes::Ajustes::default();
+        ajustes.archivo_leido();
+        Self {
+            atajos: Tabla::nueva(&configuracion.atajos),
+            lateral: lateral::Lateral::nuevo(configuracion.panel_lateral),
+            configuracion,
+            paneles: HashMap::new(),
+            pestanas: Vec::new(),
+            activa: 0,
+            aviso: None,
+            pestana_mostrada: None,
+            perfiles: None,
+            nota: None,
+            titulo_aplicado: String::new(),
+            ajustes,
+            foco_reportado: None,
+            menu_perfiles: None,
+            confirmacion: None,
+            paleta_comandos: None,
+            renombrando: None,
+            programas_en_uso: Vec::new(),
+            cerrada: false,
+            hay_otras: false,
+            mudanza: None,
+            configuracion_cambiada: false,
+            enfocada_en: Instant::now(),
+            centros: Vec::new(),
+        }
+    }
+
+    /// Ya no tiene nada que mostrar, o el usuario la cerró.
+    fn termino(&self) -> bool {
+        self.cerrada || self.pestanas.is_empty()
+    }
+
+    /// Saca una pestaña con sus paneles, que siguen funcionando.
+    fn extraer(&mut self, id: usize) -> Option<Traslado> {
+        let indice = self.posicion_de(id)?;
+        if self.pestanas[indice].ajustes {
+            return None;
+        }
+        let pestana = self.pestanas.remove(indice);
+        if self.activa > indice || self.activa >= self.pestanas.len() {
+            self.activa = self.activa.saturating_sub(1);
+        }
+        let mut paneles = Vec::new();
+        for id in pestana.nodo.hojas() {
+            if let Some(mut panel) = self.paneles.remove(&id) {
+                if self.foco_reportado == Some(id) {
+                    panel.avisar_foco(false);
+                    self.foco_reportado = None;
+                }
+                paneles.push((id, panel));
+            }
+        }
+        Some(Traslado { pestana, paneles })
+    }
+
+    /// Recibe una pestaña de otra ventana. `ventana` es la propia.
+    fn recibir(
+        &mut self,
+        ctx: &egui::Context,
+        traslado: Traslado,
+        ventana: egui::ViewportId,
+        posicion: usize,
+    ) {
+        let posicion = posicion.min(self.pestanas.len());
+        self.pestanas.insert(posicion, traslado.pestana);
+        self.activa = posicion;
+        self.paneles.extend(traslado.paneles);
+        self.pasar_a(ctx, ventana);
+    }
+
+    /// Los paneles se verán desde ahora en `ventana`: es la que deben redibujar.
+    fn pasar_a(&mut self, ctx: &egui::Context, ventana: egui::ViewportId) {
+        for panel in self.paneles.values_mut() {
+            panel.pasar_a(ventana);
+        }
+        self.titulo_aplicado.clear();
+        ctx.request_repaint_of(ventana);
+    }
+
+    /// Lugar que le toca a una pestaña soltada a esa altura de la barra.
+    fn posicion_para(&self, x: f32) -> usize {
+        self.centros.iter().filter(|centro| **centro < x).count()
     }
 
     /// Primera pestaña, con la carpeta y el perfil de la línea de comandos si se indicaron.
@@ -258,12 +342,12 @@ impl AplicacionKrust {
     }
 
     /// Vuelve a abrir las pestañas de la sesión anterior.
-    fn recuperar(&mut self, ctx: &egui::Context, sesion: Sesion) {
+    fn recuperar(&mut self, ctx: &egui::Context, sesion: &Sesion) {
         let perfiles = self.configuracion.perfiles_disponibles();
         for guardada in &sesion.pestanas {
             let nodo = self.recuperar_nodo(ctx, &guardada.contenido, &perfiles);
             let hojas = nodo.hojas();
-            let id = self.nuevo_id();
+            let id = Self::nuevo_id();
             self.pestanas.push(Pestana {
                 id,
                 enfocado: *hojas.get(guardada.enfocado).unwrap_or(&hojas[0]),
@@ -274,7 +358,6 @@ impl AplicacionKrust {
             });
         }
         self.activa = sesion.activa.min(self.pestanas.len().saturating_sub(1));
-        self.sesion_guardada = sesion;
     }
 
     fn recuperar_nodo(
@@ -300,7 +383,7 @@ impl AplicacionKrust {
                     let carpeta = (!carpeta.is_empty()).then(|| carpeta.clone());
                     Panel::nuevo(ctx, &self.configuracion, perfil, carpeta)
                 };
-                let id = self.nuevo_id();
+                let id = Self::nuevo_id();
                 self.paneles.insert(id, panel);
                 Nodo::Hoja(id)
             }
@@ -327,8 +410,8 @@ impl AplicacionKrust {
         }
     }
 
-    /// Estado actual tal como se guardaría.
-    fn sesion_actual(&self, ctx: &egui::Context) -> Sesion {
+    /// Las pestañas tal como se guardarían y cuál de ellas está a la vista.
+    fn pestanas_guardadas(&self) -> (Vec<PestanaGuardada>, usize) {
         let mut activa = 0;
         let mut pestanas = Vec::new();
         for (indice, pestana) in self.pestanas.iter().enumerate() {
@@ -348,11 +431,8 @@ impl AplicacionKrust {
                 contenido: self.guardar_nodo(&pestana.nodo),
             });
         }
-        Sesion {
-            activa: activa.min(pestanas.len().saturating_sub(1)),
-            ventana: self.ventana_actual(ctx),
-            pestanas,
-        }
+        activa = activa.min(pestanas.len().saturating_sub(1));
+        (pestanas, activa)
     }
 
     fn guardar_nodo(&self, nodo: &Nodo) -> NodoGuardado {
@@ -378,71 +458,9 @@ impl AplicacionKrust {
         }
     }
 
-    /// Tamaño de la ventana. Maximizada o minimizada conserva el último tamaño normal.
-    fn ventana_actual(&self, ctx: &egui::Context) -> Ventana {
-        let anterior = &self.sesion_guardada.ventana;
-        let (minimizada, maximizada, rect) = ctx.input(|i| {
-            let v = i.viewport();
-            (
-                v.minimized.unwrap_or(false),
-                v.maximized.unwrap_or(false),
-                v.inner_rect,
-            )
-        });
-        match rect {
-            _ if minimizada => anterior.clone(),
-            Some(r) if !maximizada && r.width() >= 480.0 && r.height() >= 240.0 => Ventana {
-                ancho: r.width().round(),
-                alto: r.height().round(),
-                maximizada: false,
-            },
-            _ => Ventana {
-                maximizada,
-                ..anterior.clone()
-            },
-        }
-    }
-
-    /// Guarda la sesión si cambió. Sin `ya` espera a que pase la pausa desde la última vez.
-    fn guardar_sesion(&mut self, ctx: &egui::Context, ya: bool) {
-        let Some(guardian) = &self.guardian else {
-            return;
-        };
-        // Sin terminales (se cerró la última) se conserva lo último guardado.
-        if !self.configuracion.restaurar_sesion || self.pestanas.iter().all(|p| p.ajustes) {
-            return;
-        }
-        let pasado = self.revisada_en.elapsed();
-        if !ya && pasado < PAUSA_DE_GUARDADO {
-            // Se mira de nuevo al terminar la pausa, por si este era el último cuadro.
-            if !self.revision_pedida {
-                self.revision_pedida = true;
-                // El margen evita que el cuadro llegue un poco antes de tiempo y no sirva.
-                ctx.request_repaint_after(PAUSA_DE_GUARDADO - pasado + Duration::from_millis(50));
-            }
-            return;
-        }
-        self.revision_pedida = false;
-        self.revisada_en = Instant::now();
-        let actual = self.sesion_actual(ctx);
-        if actual == self.sesion_guardada {
-            return;
-        }
-        match guardian.guardar(&actual) {
-            Ok(()) => self.sesion_guardada = actual,
-            // Queda pendiente: se reintenta después de la pausa.
-            Err(error) => {
-                self.aviso = Some(error);
-                ctx.request_repaint_after(PAUSA_DE_GUARDADO);
-            }
-        }
-    }
-
     /// Identificador sin usar, para un panel o una pestaña.
-    fn nuevo_id(&mut self) -> usize {
-        let id = self.siguiente_id;
-        self.siguiente_id += 1;
-        id
+    fn nuevo_id() -> usize {
+        SIGUIENTE_ID.fetch_add(1, Ordering::Relaxed)
     }
 
     /// Posición actual de la pestaña con ese identificador, si sigue abierta.
@@ -456,7 +474,7 @@ impl AplicacionKrust {
         perfil: Perfil,
         carpeta: Option<String>,
     ) -> usize {
-        let id = self.nuevo_id();
+        let id = Self::nuevo_id();
         self.paneles
             .insert(id, Panel::nuevo(ctx, &self.configuracion, perfil, carpeta));
         id
@@ -485,7 +503,7 @@ impl AplicacionKrust {
 
     fn agregar_pestana(&mut self, ctx: &egui::Context, perfil: Perfil, carpeta: Option<String>) {
         let id = self.crear_panel(ctx, perfil, carpeta);
-        let id_pestana = self.nuevo_id();
+        let id_pestana = Self::nuevo_id();
         self.pestanas.push(Pestana {
             id: id_pestana,
             nodo: Nodo::Hoja(id),
@@ -504,7 +522,7 @@ impl AplicacionKrust {
             return;
         }
         self.ajustes.abrir(&self.configuracion);
-        let id = self.nuevo_id();
+        let id = Self::nuevo_id();
         self.pestanas.push(Pestana {
             id,
             nodo: Nodo::Hoja(SIN_PANEL),
@@ -537,8 +555,8 @@ impl AplicacionKrust {
         }
     }
 
-    /// Cierra un panel; si era el último de su pestaña cierra la pestaña, y si era
-    /// la última pestaña cierra la ventana.
+    /// Cierra un panel; si era el último de su pestaña cierra la pestaña. Sin pestañas, la
+    /// ventana se cierra (`termino`).
     fn cerrar_panel(&mut self, ctx: &egui::Context, id: usize) {
         let Some(indice) = self
             .pestanas
@@ -563,11 +581,6 @@ impl AplicacionKrust {
             }
             None => {
                 self.pestanas.remove(indice);
-                if self.pestanas.is_empty() {
-                    self.cierre_confirmado = true;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    return;
-                }
                 if self.activa > indice || self.activa >= self.pestanas.len() {
                     self.activa = self.activa.saturating_sub(1);
                 }
@@ -612,10 +625,11 @@ impl AplicacionKrust {
 
     /// Intercepta el cierre de la ventana si hay varios paneles o alguno está en uso.
     fn vigilar_cierre_de_ventana(&mut self, ctx: &egui::Context) {
-        if !ctx.input(|i| i.viewport().close_requested()) || self.cierre_confirmado {
+        if !ctx.input(|i| i.viewport().close_requested()) || self.cerrada {
             return;
         }
         if !self.configuracion.confirmar_cierre {
+            self.cerrada = true;
             return;
         }
         let todos: Vec<usize> = self.paneles.keys().copied().collect();
@@ -624,6 +638,8 @@ impl AplicacionKrust {
         if ocupado || self.paneles.len() > 1 {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.confirmacion = Some(Confirmacion::Ventana);
+        } else {
+            self.cerrada = true;
         }
     }
 
@@ -652,17 +668,17 @@ impl AplicacionKrust {
                 "La terminal tiene algo en uso. Se cerrará.".to_owned()
             }
             Confirmacion::Ventana => format!(
-                "Hay {} terminales abiertas y alguna puede estar en uso. Se cerrarán todas.",
+                "Hay {} terminales abiertas en esta ventana y alguna puede estar en uso. Se cerrarán todas.",
                 self.paneles.len()
             ),
             Confirmacion::Pestana(_) => "Esta pestaña tiene algo en uso. Se cerrará.".to_owned(),
             Confirmacion::Panel(_) => "Este panel tiene algo en uso. Se cerrará.".to_owned(),
         };
         let mensaje = format!("{mensaje}{en_marcha}");
-        let etiqueta = if matches!(que, Confirmacion::Ventana) {
-            "Cerrar Krust"
-        } else {
-            "Cerrar"
+        let etiqueta = match que {
+            Confirmacion::Ventana if self.hay_otras => "Cerrar esta ventana",
+            Confirmacion::Ventana => "Cerrar Krust",
+            _ => "Cerrar",
         };
         let mut decision = None;
         egui::Window::new("Confirmar cierre")
@@ -694,10 +710,7 @@ impl AplicacionKrust {
             return;
         }
         match que {
-            Confirmacion::Ventana => {
-                self.cierre_confirmado = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
+            Confirmacion::Ventana => self.cerrada = true,
             Confirmacion::Pestana(id) => {
                 if let Some(indice) = self.posicion_de(id) {
                     self.cerrar_pestana(ctx, indice);
@@ -747,6 +760,28 @@ impl AplicacionKrust {
                 };
             }
             Orden::Renombrar => self.pedir_renombrar(self.activa),
+            Orden::Separar => {
+                let pestana = &self.pestanas[self.activa];
+                let aviso = if pestana.ajustes {
+                    Some("La pestaña de Ajustes no se puede separar.")
+                } else if self.pestanas.len() == 1 {
+                    Some("Es la única pestaña de esta ventana.")
+                } else {
+                    None
+                };
+                match aviso {
+                    Some(texto) => {
+                        self.nota = Some((texto.to_owned(), Instant::now() + DURACION_DE_NOTA));
+                        ctx.request_repaint_after(DURACION_DE_NOTA);
+                    }
+                    None => {
+                        self.mudanza = Some(Mudanza {
+                            pestana: pestana.id,
+                            lugar: None,
+                        });
+                    }
+                }
+            }
             Orden::Marca(paso) => {
                 let id = self.pestanas[self.activa].enfocado;
                 if let Some(panel) = self.paneles.get_mut(&id) {
@@ -937,14 +972,14 @@ impl AplicacionKrust {
     }
 
     /// Perfiles para mostrar en cada cuadro, sin consultarlos cada vez.
-    fn perfiles(&mut self) -> Rc<[Perfil]> {
+    fn perfiles(&mut self) -> Arc<[Perfil]> {
         if let Some((cuando, perfiles)) = &self.perfiles
             && cuando.elapsed() < VIGENCIA_DE_PERFILES
         {
-            return Rc::clone(perfiles);
+            return Arc::clone(perfiles);
         }
-        let perfiles: Rc<[Perfil]> = self.configuracion.perfiles_disponibles().into();
-        self.perfiles = Some((Instant::now(), Rc::clone(&perfiles)));
+        let perfiles: Arc<[Perfil]> = self.configuracion.perfiles_disponibles().into();
+        self.perfiles = Some((Instant::now(), Arc::clone(&perfiles)));
         perfiles
     }
 
@@ -1009,6 +1044,12 @@ impl AplicacionKrust {
         if nueva.fuente != self.configuracion.fuente {
             self.aviso = cargar_fuente(ctx, &nueva.fuente);
         }
+        self.tomar_configuracion(nueva);
+        self.configuracion_cambiada = true;
+    }
+
+    /// Usa una configuración cuyos colores y fuente ya se aplicaron, comunes a todas las ventanas.
+    fn tomar_configuracion(&mut self, nueva: Configuracion) {
         self.atajos = Tabla::nueva(&nueva.atajos);
         self.configuracion = nueva;
         self.perfiles = None;
@@ -1146,6 +1187,8 @@ impl AplicacionKrust {
             Menu(egui::Rect),
             Ventana(Control),
             Renombrar(usize),
+            /// Llevarla a otra ventana.
+            Sacar(usize),
         }
         let mut accion = None;
         let titulos: Vec<String> = self.pestanas.iter().map(|p| self.titulo_de(p)).collect();
@@ -1155,11 +1198,13 @@ impl AplicacionKrust {
         let mostrar_activa = self.pestana_mostrada != id_activa;
         self.pestana_mostrada = id_activa;
 
+        let ventana = ui.max_rect();
         egui::Panel::top("pestanas").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let mut rects_pestanas = Vec::new();
                 let mut arrastrada = None;
+                let mut soltada = None;
                 // Los botones de la derecha van siempre a la vista; si las pestañas no caben, se
                 // desplazan con la rueda.
                 ui.style_mut().always_scroll_the_only_direction = true;
@@ -1197,6 +1242,9 @@ impl AplicacionKrust {
                             rects_pestanas.push(rect);
                             if activa && mostrar_activa {
                                 ui.scroll_to_rect(rect, None);
+                            }
+                            if resp.drag_stopped() {
+                                soltada = Some(i);
                             }
                             if resp.dragged() {
                                 arrastrada = Some(i);
@@ -1299,9 +1347,32 @@ impl AplicacionKrust {
                             }
                         }
                     });
-                // Al arrastrar una pestaña más allá del centro de su vecina, se intercambian.
-                if let (Some(i), Some(puntero)) = (arrastrada, ui.ctx().pointer_interact_pos()) {
-                    if i > 0 && puntero.x < rects_pestanas[i - 1].center().x {
+                self.centros = rects_pestanas.iter().map(|r| r.center().x).collect();
+                let puntero = ui.ctx().pointer_interact_pos();
+                // Alejada de la barra, la pestaña sale de la ventana al soltarla.
+                let zona = egui::Rect::from_min_max(
+                    ventana.min,
+                    egui::pos2(ventana.max.x, ui.max_rect().max.y),
+                )
+                .expand(DISTANCIA_PARA_SEPARAR);
+                let sale = |i: usize| {
+                    puntero.is_some_and(|p| !zona.contains(p))
+                        && !self.pestanas[i].ajustes
+                        && (self.pestanas.len() > 1 || self.hay_otras)
+                };
+                if let Some(i) = soltada.filter(|i| sale(*i)) {
+                    accion = Some(Accion::Sacar(i));
+                }
+                if let (Some(i), Some(puntero)) = (arrastrada, puntero) {
+                    if sale(i) {
+                        let texto = if self.pestanas.len() == 1 {
+                            "Suéltala sobre la barra de otra ventana para unirla"
+                        } else {
+                            "Suéltala para abrirla en una ventana nueva"
+                        };
+                        mostrar_destino(ui.ctx(), ventana, puntero, texto, paleta);
+                    } else if i > 0 && puntero.x < rects_pestanas[i - 1].center().x {
+                        // Más allá del centro de su vecina, se intercambian.
                         accion = Some(Accion::Mover(i, -1));
                     } else if i + 1 < rects_pestanas.len()
                         && puntero.x > rects_pestanas[i + 1].center().x
@@ -1418,6 +1489,18 @@ impl AplicacionKrust {
         match accion {
             Some(Accion::Mover(i, paso)) => self.mover_pestana(i, paso),
             Some(Accion::Elegir(i)) => self.activa = i,
+            Some(Accion::Sacar(i)) => {
+                let lugar = ctx.input(|i| {
+                    let v = i.viewport();
+                    let origen = v.inner_rect?.min.to_vec2();
+                    let escala = v.native_pixels_per_point.unwrap_or(1.0);
+                    Some(((origen + i.pointer.interact_pos()?.to_vec2()) * escala).to_pos2())
+                });
+                self.mudanza = Some(Mudanza {
+                    pestana: self.pestanas[i].id,
+                    lugar,
+                });
+            }
             Some(Accion::Renombrar(i)) => self.pedir_renombrar(i),
             Some(Accion::Cerrar(i)) => self.solicitar_cerrar_pestana(&ctx, i),
             Some(Accion::Nueva) => self.nueva_pestana(&ctx),
@@ -1642,9 +1725,13 @@ impl AplicacionKrust {
     }
 }
 
-impl eframe::App for AplicacionKrust {
-    fn ui(&mut self, ui: &mut egui::Ui, _marco: &mut eframe::Frame) {
+impl AplicacionKrust {
+    /// Un cuadro completo de la ventana.
+    fn mostrar(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        if ctx.input(|i| i.viewport().focused == Some(true)) {
+            self.enfocada_en = Instant::now();
+        }
         let paleta = tema::paleta_actual(&ctx);
 
         self.vigilar_cierre_de_ventana(&ctx);
@@ -1765,12 +1852,44 @@ impl eframe::App for AplicacionKrust {
             self.actualizar_titulo(&ctx);
         }
         // Al cerrar la ventana no habrá otro cuadro: se guarda sin esperar.
-        let cerrando = ctx.input(|i| i.viewport().close_requested());
-        if cerrando || self.pestanas.get(self.activa).is_some_and(|p| !p.ajustes) {
+        if self.cerrada || self.pestanas.get(self.activa).is_some_and(|p| !p.ajustes) {
             self.terminar_ajustes(&ctx);
         }
-        self.guardar_sesion(&ctx, cerrando);
     }
+}
+
+/// Junto al puntero, qué pasará al soltar la pestaña. Fuera de la ventana no se puede dibujar: se
+/// queda en el borde.
+fn mostrar_destino(
+    ctx: &egui::Context,
+    ventana: egui::Rect,
+    puntero: egui::Pos2,
+    texto: &str,
+    paleta: &tema::Paleta,
+) {
+    let pintor = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Tooltip,
+        egui::Id::unique("destino_de_pestana"),
+    ));
+    let galeria = pintor.layout_no_wrap(
+        texto.to_owned(),
+        egui::FontId::proportional(13.0),
+        paleta.texto,
+    );
+    let tam = galeria.size() + egui::vec2(20.0, 12.0);
+    let libre = ventana.shrink(8.0);
+    let esquina = (puntero + egui::vec2(12.0, 16.0))
+        .min(libre.max - tam)
+        .max(libre.min);
+    let rect = egui::Rect::from_min_size(esquina, tam);
+    pintor.rect(
+        rect,
+        6.0,
+        paleta.superficie_2,
+        egui::Stroke::new(1.0, paleta.primario),
+        egui::StrokeKind::Inside,
+    );
+    pintor.galley(rect.min + egui::vec2(10.0, 6.0), galeria, paleta.texto);
 }
 
 /// Fuentes de egui más JetBrains Mono, que es la de la terminal si el usuario no elige otra, y
@@ -2076,6 +2195,24 @@ mod pruebas {
         let (a, b, c) = (ids[0], ids[1], ids[2]);
         assert_eq!(ordenes, [vec![a, b, c], vec![b, a, c], vec![b, c, a]]);
         assert_eq!(app.pestanas[app.activa].id, a);
+        assert!(app.mudanza.is_none());
+
+        // Lejos de la barra no se reordena: al soltarla pide otra ventana.
+        let en = |y| egui::pos2(20.0, y);
+        let raton = |y, pressed| egui::Event::PointerButton {
+            pos: en(y),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        cuadro(&mut app, vec![mover(20.0)]);
+        cuadro(&mut app, vec![raton(16.0, true)]);
+        for y in [60.0, 150.0, 300.0] {
+            cuadro(&mut app, vec![egui::Event::PointerMoved(en(y))]);
+        }
+        assert!(app.mudanza.is_none());
+        cuadro(&mut app, vec![raton(300.0, false)]);
+        assert_eq!(app.mudanza.as_ref().map(|m| m.pestana), Some(b));
     }
 
     #[test]
