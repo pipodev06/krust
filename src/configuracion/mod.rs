@@ -301,6 +301,14 @@ impl Configuracion {
             .unwrap_or_default()
     }
 
+    /// Perfil con ese nombre, sin distinguir mayúsculas.
+    pub fn perfil_llamado(&self, nombre: &str) -> Option<Perfil> {
+        let buscado = nombre.trim().to_lowercase();
+        self.perfiles_disponibles()
+            .into_iter()
+            .find(|p| p.nombre.to_lowercase() == buscado)
+    }
+
     /// Interpreta un texto TOML y deja los valores dentro de límites razonables.
     pub fn desde_texto(texto: &str) -> Result<Self, String> {
         let mut configuracion: Self =

@@ -18,6 +18,14 @@ fn leer_portapapeles() -> Option<String> {
     arboard::Clipboard::new().ok()?.get_text().ok()
 }
 
+/// La carpeta existe en este equipo. Las rutas de red (`\\equipo\...`) se descartan sin tocarlas:
+/// la carpeta la anuncia la salida del programa, y con solo consultarla Windows enviaría las
+/// credenciales del usuario a ese equipo.
+fn es_carpeta_local(ruta: &str) -> bool {
+    let de_red = ruta.starts_with(['\\', '/']) && ruta[1..].starts_with(['\\', '/']);
+    !ruta.trim().is_empty() && !de_red && std::path::Path::new(ruta).is_dir()
+}
+
 pub struct Panel {
     pub grilla: Grilla,
     emulador: Emulador,
@@ -27,6 +35,8 @@ pub struct Panel {
     pub vista: EstadoVista,
     /// Perfil con el que se abrió; los paneles nuevos de la misma pestaña lo heredan.
     pub perfil: Perfil,
+    /// Carpeta en la que se abrió; vacía, la personal.
+    carpeta_inicial: String,
     /// Aviso pendiente de ver (solo se llena si el panel no está a la vista).
     pub aviso_actividad: Actividad,
     /// Barra de búsqueda abierta en este panel.
@@ -56,12 +66,19 @@ pub enum Actividad {
 const SILENCIO: Duration = Duration::from_secs(3);
 
 impl Panel {
-    pub fn nuevo(contexto: &egui::Context, configuracion: &Configuracion, perfil: Perfil) -> Self {
+    /// Con `carpeta` se abre ahí en vez de en la carpeta del perfil.
+    pub fn nuevo(
+        contexto: &egui::Context,
+        configuracion: &Configuracion,
+        perfil: Perfil,
+        carpeta: Option<String>,
+    ) -> Self {
+        let carpeta_inicial = carpeta.unwrap_or_else(|| perfil.directorio.clone());
         let para_redibujar = contexto.clone();
         let resultado = SesionPty::iniciar(
             &perfil.programa,
             &perfil.argumentos,
-            &perfil.directorio,
+            &carpeta_inicial,
             configuracion.integracion_shell,
             COLUMNAS_INICIALES as u16,
             FILAS_INICIALES as u16,
@@ -89,6 +106,7 @@ impl Panel {
             aviso,
             vista: EstadoVista::default(),
             perfil,
+            carpeta_inicial,
             aviso_actividad: Actividad::Ninguna,
             busqueda: None,
             ultima_salida: Instant::now(),
@@ -182,6 +200,18 @@ impl Panel {
         self.sesion.as_ref().and_then(|s| s.pid())
     }
 
+    /// Carpeta en la que está el shell, o en la que se abrió si no la anuncia. `None` si no se
+    /// conoce o no sirve para abrir otro panel: en SSH la ruta es del servidor.
+    pub fn carpeta(&self) -> Option<String> {
+        if self.perfil.es_ssh() {
+            return None;
+        }
+        [&self.grilla.directorio, &self.carpeta_inicial]
+            .into_iter()
+            .find(|c| es_carpeta_local(c))
+            .cloned()
+    }
+
     /// Salió texto en los últimos segundos.
     pub fn escribiendo(&self) -> bool {
         self.sesion.is_some() && self.ultima_salida.elapsed() < SILENCIO
@@ -221,7 +251,7 @@ impl Panel {
         let resultado = SesionPty::iniciar(
             &self.perfil.programa,
             &self.perfil.argumentos,
-            &self.perfil.directorio,
+            &self.carpeta_inicial,
             self.integracion,
             self.grilla.columnas as u16,
             self.grilla.filas as u16,
@@ -325,5 +355,24 @@ impl Panel {
                 sesion.escribir(&bytes);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::es_carpeta_local;
+
+    #[test]
+    fn las_rutas_de_red_no_se_heredan() {
+        for ruta in [
+            r"\\127.0.0.1\C$",
+            "//127.0.0.1/C$",
+            r"\/127.0.0.1\C$",
+            "",
+            "  ",
+        ] {
+            assert!(!es_carpeta_local(ruta), "{ruta}");
+        }
+        assert!(es_carpeta_local(env!("CARGO_MANIFEST_DIR")));
     }
 }

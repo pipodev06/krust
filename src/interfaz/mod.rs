@@ -20,6 +20,7 @@ use std::collections::HashMap;
 
 use eframe::egui;
 
+use crate::argumentos::Argumentos;
 use crate::configuracion::{AnchoPestanas, Configuracion, Perfil};
 use atajos::{Orden, Tabla};
 use disposicion::{Eje, Nodo};
@@ -136,7 +137,7 @@ fn dibujar_control(
 }
 
 impl AplicacionKrust {
-    pub fn nueva(contexto: &egui::Context) -> Self {
+    pub fn nueva(contexto: &egui::Context, argumentos: Argumentos) -> Self {
         let (configuracion, mut aviso) = Configuracion::cargar();
         tema::aplicar(contexto, &configuracion);
         // El zoom de la fuente lo manejamos nosotros; el de egui escalaría toda la interfaz.
@@ -165,8 +166,23 @@ impl AplicacionKrust {
             programas_en_uso: Vec::new(),
             cierre_confirmado: false,
         };
-        aplicacion.nueva_pestana(contexto);
+        aplicacion.abrir_lo_pedido(contexto, argumentos);
         aplicacion
+    }
+
+    /// Primera pestaña, con la carpeta y el perfil de la línea de comandos si se indicaron.
+    fn abrir_lo_pedido(&mut self, ctx: &egui::Context, argumentos: Argumentos) {
+        if let Some(aviso) = argumentos.aviso {
+            self.aviso = Some(aviso);
+        }
+        let mut perfil = self.configuracion.perfil_por_defecto();
+        if let Some(nombre) = argumentos.perfil {
+            match self.configuracion.perfil_llamado(&nombre) {
+                Some(pedido) => perfil = pedido,
+                None => self.aviso = Some(format!("No existe el perfil «{nombre}».")),
+            }
+        }
+        self.agregar_pestana(ctx, perfil, argumentos.carpeta);
     }
 
     /// Identificador sin usar, para un panel o una pestaña.
@@ -181,10 +197,15 @@ impl AplicacionKrust {
         self.pestanas.iter().position(|p| p.id == id)
     }
 
-    fn crear_panel(&mut self, ctx: &egui::Context, perfil: Perfil) -> usize {
+    fn crear_panel(
+        &mut self,
+        ctx: &egui::Context,
+        perfil: Perfil,
+        carpeta: Option<String>,
+    ) -> usize {
         let id = self.nuevo_id();
         self.paneles
-            .insert(id, Panel::nuevo(ctx, &self.configuracion, perfil));
+            .insert(id, Panel::nuevo(ctx, &self.configuracion, perfil, carpeta));
         id
     }
 
@@ -193,8 +214,24 @@ impl AplicacionKrust {
         self.nueva_pestana_con(ctx, perfil);
     }
 
+    /// Abre una pestaña en la carpeta del perfil o, si no fija ninguna, en la del panel con foco.
     fn nueva_pestana_con(&mut self, ctx: &egui::Context, perfil: Perfil) {
-        let id = self.crear_panel(ctx, perfil);
+        let carpeta = if perfil.directorio.trim().is_empty() {
+            self.carpeta_actual()
+        } else {
+            None
+        };
+        self.agregar_pestana(ctx, perfil, carpeta);
+    }
+
+    /// Carpeta del panel con foco, si se conoce.
+    fn carpeta_actual(&self) -> Option<String> {
+        let pestana = self.pestanas.get(self.activa)?;
+        self.paneles.get(&pestana.enfocado)?.carpeta()
+    }
+
+    fn agregar_pestana(&mut self, ctx: &egui::Context, perfil: Perfil, carpeta: Option<String>) {
+        let id = self.crear_panel(ctx, perfil, carpeta);
         let id_pestana = self.nuevo_id();
         self.pestanas.push(Pestana {
             id: id_pestana,
@@ -237,7 +274,8 @@ impl AplicacionKrust {
             .get(&enfocado)
             .map(|p| p.perfil.clone())
             .unwrap_or_else(|| self.configuracion.perfil_por_defecto());
-        let nuevo = self.crear_panel(ctx, perfil);
+        let carpeta = self.carpeta_actual();
+        let nuevo = self.crear_panel(ctx, perfil, carpeta);
         let pestana = &mut self.pestanas[self.activa];
         if pestana.nodo.dividir(enfocado, eje, nuevo) {
             pestana.enfocado = nuevo;
