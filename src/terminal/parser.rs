@@ -142,12 +142,15 @@ impl Perform for Manejador<'_> {
         match byte {
             0x07 => self.grilla.campana = true,
             0x0a..=0x0c => self.grilla.salto_linea(),
-            0x0d => self.grilla.cursor.0 = 0,
-            0x08 => self.grilla.cursor.0 = self.grilla.cursor.0.saturating_sub(1),
+            0x0d => self.grilla.mover_a_columna(0),
+            0x08 => {
+                let anterior = self.grilla.cursor.0.saturating_sub(1);
+                self.grilla.mover_a_columna(anterior);
+            }
             0x09 => {
                 // El tabulador se detiene en la última columna, no la sobrepasa.
                 let siguiente = (self.grilla.cursor.0 / 8 + 1) * 8;
-                self.grilla.cursor.0 = siguiente.min(self.grilla.columnas.saturating_sub(1));
+                self.grilla.mover_a_columna(siguiente);
             }
             _ => {}
         }
@@ -244,7 +247,7 @@ impl Perform for Manejador<'_> {
             b'8' => self.grilla.restaurar_cursor(),
             b'D' => self.grilla.salto_linea(),
             b'E' => {
-                self.grilla.cursor.0 = 0;
+                self.grilla.mover_a_columna(0);
                 self.grilla.salto_linea();
             }
             b'M' => self.grilla.indice_inverso(),
@@ -294,6 +297,12 @@ impl Perform for Manejador<'_> {
             'E' => self.grilla.mover_a(0, fila + n),
             'F' => self.grilla.mover_a(0, fila.saturating_sub(n)),
             'G' => self.grilla.mover_a(n - 1, fila),
+            'b' => self.grilla.repetir_caracter(n),
+            // Tabulador hacia atrás.
+            'Z' => {
+                let parada = columna.div_ceil(8).saturating_sub(n) * 8;
+                self.grilla.mover_a_columna(parada);
+            }
             'd' => self.grilla.mover_a(columna, n - 1),
             'H' | 'f' => {
                 let nueva_fila = parametro(&valores, 0, 1);
@@ -428,6 +437,8 @@ fn aplicar_sgr_sin_enlace(estilo: &mut Estilo, params: &Params) {
                 }
                 i += usados;
             }
+            // Color del subrayado: no se dibuja, pero sus valores no son otros atributos.
+            58 => i += leer_color(sub, &lista[i + 1..]).1,
             _ => {}
         }
         i += 1;
@@ -507,6 +518,27 @@ mod pruebas {
             .collect::<String>()
             .trim_end()
             .to_owned()
+    }
+
+    #[test]
+    fn repetir_tabular_atras_y_color_de_subrayado() {
+        let mut g = Grilla::nueva(20, 2);
+        let mut e = escribir(&mut g, "-\x1b[4b|");
+        assert_eq!(fila_como_texto(&g, 0), "-----|");
+        e.procesar(&mut g, b"\x1b[1;17H\x1b[Z");
+        assert_eq!(g.cursor, (8, 0));
+        e.procesar(&mut g, b"\x1b[2Z");
+        assert_eq!(g.cursor, (0, 0));
+        e.procesar(&mut g, b"\x1b[4;58;5;9mx\x1b[0;58;2;9;9;9;1my");
+        assert_eq!(g.celda(0, 0).estilo.atributos, atributo::SUBRAYADO);
+        assert_eq!(g.celda(1, 0).estilo.atributos, atributo::NEGRITA);
+    }
+
+    #[test]
+    fn la_posicion_informada_no_pasa_del_borde() {
+        let mut g = Grilla::nueva(10, 2);
+        let mut e = escribir(&mut g, "0123456789\x1b[6n");
+        assert_eq!(e.tomar_respuestas(), b"\x1b[1;10R");
     }
 
     #[test]

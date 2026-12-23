@@ -1,5 +1,7 @@
 //! Dibujo de la grilla de la terminal con fuente monoespaciada.
 
+use std::collections::HashMap;
+
 use super::enlaces::{self, Destino, Enlace};
 use eframe::egui::{self, Align2, Color32, FontId, PointerButton, Pos2, Rect, Sense, Stroke, Vec2};
 
@@ -163,6 +165,16 @@ pub fn dibujar(
         }
     }
 
+    // Un símbolo que viene de una fuente de respaldo puede tener otro ancho y correr el texto que
+    // le sigue: se dibuja solo, en su celda.
+    let mut desiguales: HashMap<char, bool> = HashMap::new();
+    let mut es_desigual = |c: char| {
+        !c.is_ascii()
+            && *desiguales.entry(c).or_insert_with(|| {
+                let ancho = ui.fonts_mut(|f| f.glyph_width(&fuente, c));
+                (ancho - ancho_celda).abs() > 0.05
+            })
+    };
     for fila in 0..filas {
         let y = origen.y + fila as f32 * alto_celda;
         // Se agrupan celdas contiguas con el mismo estilo para dibujar menos textos.
@@ -187,8 +199,15 @@ pub fn dibujar(
                     if celda.estilo != estilo || !es_sencilla {
                         break;
                     }
+                    let desigual = es_desigual(celda.caracter);
+                    if desigual && !tramo.is_empty() {
+                        break;
+                    }
                     tramo.push(celda.caracter);
                     columna += 1;
+                    if desigual {
+                        break;
+                    }
                 }
             }
 
