@@ -1,8 +1,11 @@
 //! Enlaces en la salida de la terminal: URLs y rutas de archivo (`src/main.rs:12:5`) que se
 //! abren con Ctrl+clic.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 /// Lo que parece ser el texto bajo el puntero, antes de comprobar que exista.
 #[derive(Clone, PartialEq, Debug)]
@@ -139,17 +142,42 @@ pub fn es_de_red(ruta: &Path) -> bool {
     let Ok(absoluta) = std::path::absolute(ruta) else {
         return true;
     };
-    // `symlink_metadata` y `read_link` miran el enlace en sí, sin visitar su destino.
-    enlaza_a_la_red(&absoluta, |parte| {
-        std::fs::symlink_metadata(parte)
-            .is_ok_and(|m| m.is_symlink())
-            .then(|| std::fs::read_link(parte).ok())
+    ENLACES_LEIDOS.with_borrow_mut(|(desde, leidos)| {
+        if desde.elapsed() > VIGENCIA {
+            leidos.clear();
+            *desde = Instant::now();
+        }
+        enlaza_a_la_red(&absoluta, |parte| {
+            if let Some(leido) = leidos.get(parte) {
+                return leido.clone();
+            }
+            let leido = leer_enlace(parte);
+            leidos.insert(parte.to_owned(), leido.clone());
+            leido
+        })
     })
 }
 
+/// Destino de un enlace: `None` si la ruta no es un enlace y `Some(None)` si no se pudo leer.
+type Leido = Option<Option<PathBuf>>;
+
+/// Tiempo que vale lo leído. Las rutas de una misma salida comparten casi todas sus carpetas.
+const VIGENCIA: Duration = Duration::from_secs(1);
+
+thread_local! {
+    static ENLACES_LEIDOS: RefCell<(Instant, HashMap<PathBuf, Leido>)> =
+        RefCell::new((Instant::now(), HashMap::new()));
+}
+
+/// Mira el enlace en sí, sin visitar su destino.
+fn leer_enlace(ruta: &Path) -> Leido {
+    std::fs::symlink_metadata(ruta)
+        .is_ok_and(|m| m.is_symlink())
+        .then(|| std::fs::read_link(ruta).ok())
+}
+
 /// Recorre la ruta desde la raíz y sigue sus enlaces hasta saber si alguno sale del equipo.
-/// `leer` devuelve `None` si no es un enlace, y `Some(None)` si lo es pero no se pudo leer.
-fn enlaza_a_la_red(ruta: &Path, leer: impl Fn(&Path) -> Option<Option<PathBuf>>) -> bool {
+fn enlaza_a_la_red(ruta: &Path, mut leer: impl FnMut(&Path) -> Leido) -> bool {
     /// Enlaces que se siguen como mucho: los que forman un ciclo no terminan nunca.
     const MAXIMO: usize = 40;
     let mut pendiente = ruta.to_owned();
