@@ -2,8 +2,9 @@
 
 Uso: python instalador/publicar.py 0.2.0 [archivo con las novedades]
 
-Antes hay que subir la etiqueta v0.2.0 y esperar a que termine el flujo «Instalador». Necesita `gh`
-con la sesión iniciada y `rsign` (cargo install rsign2). La llave privada se lee de
+Antes hay que subir la etiqueta v0.2.0 y esperar a que termine el flujo «Instalador». Solo firma si
+GitHub certifica que el archivo salió de ese flujo y de esa etiqueta. Necesita `gh` con la sesión
+iniciada y `rsign` (cargo install rsign2). La llave privada se lee de
 ~/.krust/krust.key, o de donde indique KRUST_LLAVE, y nunca sale de este equipo.
 """
 
@@ -133,6 +134,14 @@ def main() -> int:
         nombre = f"krust-{version}-instalador.exe"
         instalador = Path(temporal) / nombre
         firma = Path(temporal) / f"{nombre}.minisig"
+        origen = subprocess.run(
+            ["gh", "attestation", "verify", str(instalador), "--repo", REPOSITORIO]
+            + ["--signer-workflow", f"{REPOSITORIO}/.github/workflows/instalador.yml"]
+            + ["--source-ref", f"refs/tags/{etiqueta}", "--deny-self-hosted-runners"]
+        )
+        if origen.returncode != 0:
+            print("GitHub no certifica el origen del instalador: no se firmó.", file=sys.stderr)
+            return 1
         orden = ["rsign", "sign", "-s", str(privada), "-t", nombre]
         if not firmar([*orden, "-x", str(firma), str(instalador)]):
             print("No se pudo firmar: revisa la contraseña.", file=sys.stderr)
