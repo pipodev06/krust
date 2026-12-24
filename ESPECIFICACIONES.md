@@ -171,3 +171,6 @@ Requisito descubierto: ConPTY consulta la posición del cursor (`ESC[6n`) y no c
 - [x] Fuente monoespaciada incluida por defecto: JetBrains Mono (Nerd Fonts, OFL).
 - [ ] Firma digital del ejecutable y el instalador, antes de publicarlo.
 - [x] Compartir la grilla entre hilos: no se comparte; el PTY envía bytes por un canal.
+- [x] Visor (opción `visor`): Ctrl+clic en una ruta abre el texto (hasta 5 MB, con números y salto a la línea) o la imagen (PNG, JPG, WebP, BMP y el primer cuadro de un GIF, con zoom y arrastre) en un panel al lado; un botón la abre en el editor. No se guarda en la sesión. Soltar archivos sobre una terminal escribe sus rutas.
+- [x] Perfiles telnet y serie (`conexion`, `destino`, `puerto`, `velocidad`): se reconectan con Intro y no se conectan solos al recuperar la sesión. Telnet propio, sin dependencias (eco, tamaño y tipo de terminal), con aviso permanente de que no cifra. Serie con `serialport`, siempre 8N1 y sin control de flujo; sin probar todavía con un equipo real.
+- [x] `TERM_PROGRAM=krust` y, con `avisos` activo, `KRUST_AVISA=1`: los hooks de los agentes pueden callar para no repetir el aviso.

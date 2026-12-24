@@ -21,12 +21,14 @@ mod pegado;
 mod raton;
 pub mod tema;
 mod ventanas;
+mod visor;
 pub use atajos::validar as validar_atajos;
 pub use tema::es_color_valido;
 pub use ventanas::{Ventanas, base_de_ventana};
 mod vista_terminal;
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -34,15 +36,17 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 
 use crate::argumentos::Argumentos;
-use crate::configuracion::{AnchoPestanas, Configuracion, Perfil, falta_powershell_7};
+use crate::configuracion::{AnchoPestanas, Conexion, Configuracion, Perfil, falta_powershell_7};
 use crate::sesion::{Guardian, NodoGuardado, PestanaGuardada, Sesion};
 use agentes::Cuenta;
 use atajos::{Orden, Tabla};
 use consulta::Consulta;
 use disposicion::{Eje, Nodo};
+use enlaces::Destino;
 use panel::Actividad;
 use panel::Panel;
 use ventanas::Mudanza;
+use visor::Visor;
 
 /// Una pestaña: sus paneles repartidos en un árbol y cuál tiene el foco.
 struct Pestana {
@@ -62,6 +66,7 @@ struct Pestana {
 struct Traslado {
     pestana: Pestana,
     paneles: Vec<(usize, Panel)>,
+    visores: Vec<(usize, Visor)>,
 }
 
 /// Siguiente identificador de panel o pestaña. Es común a todas las ventanas para que al pasar de
@@ -108,6 +113,8 @@ pub struct Inicio {
 pub struct AplicacionKrust {
     configuracion: Configuracion,
     paneles: HashMap<usize, Panel>,
+    /// Archivos abiertos: ocupan un lugar en las pestañas, como los paneles.
+    visores: HashMap<usize, Visor>,
     pestanas: Vec<Pestana>,
     activa: usize,
     /// Mensaje de la configuración (error al leerla), para la barra de estado.
@@ -270,6 +277,7 @@ impl AplicacionKrust {
             lateral: lateral::Lateral::nuevo(configuracion.panel_lateral),
             configuracion,
             paneles: HashMap::new(),
+            visores: HashMap::new(),
             pestanas: Vec::new(),
             activa: 0,
             aviso: None,
@@ -318,7 +326,11 @@ impl AplicacionKrust {
             self.activa = self.activa.saturating_sub(1);
         }
         let mut paneles = Vec::new();
+        let mut visores = Vec::new();
         for id in pestana.nodo.hojas() {
+            if let Some(visor) = self.visores.remove(&id) {
+                visores.push((id, visor));
+            }
             if let Some(mut panel) = self.paneles.remove(&id) {
                 if self.foco_reportado == Some(id) {
                     panel.avisar_foco(false);
@@ -327,7 +339,11 @@ impl AplicacionKrust {
                 paneles.push((id, panel));
             }
         }
-        Some(Traslado { pestana, paneles })
+        Some(Traslado {
+            pestana,
+            paneles,
+            visores,
+        })
     }
 
     /// Recibe una pestaña de otra ventana. `ventana` es la propia.
@@ -342,6 +358,7 @@ impl AplicacionKrust {
         self.pestanas.insert(posicion, traslado.pestana);
         self.activa = posicion;
         self.paneles.extend(traslado.paneles);
+        self.visores.extend(traslado.visores);
         self.pasar_a(ctx, ventana);
     }
 
@@ -432,7 +449,7 @@ impl AplicacionKrust {
                         self.configuracion.perfil_por_defecto()
                     }
                 };
-                let panel = if perfil.es_ssh() {
+                let panel = if perfil.es_remoto() {
                     Panel::en_espera(ctx, &self.configuracion, perfil)
                 } else {
                     let carpeta = (!carpeta.is_empty()).then(|| carpeta.clone());
@@ -473,42 +490,48 @@ impl AplicacionKrust {
             if indice == self.activa {
                 activa = pestanas.len();
             }
-            if pestana.ajustes {
+            // Una pestaña en la que solo quedan archivos abiertos no se recupera.
+            let Some(contenido) = self.guardar_nodo(&pestana.nodo) else {
                 continue;
-            }
-            let hojas = pestana.nodo.hojas();
+            };
+            let mut hojas = pestana.nodo.hojas();
+            hojas.retain(|id| self.paneles.contains_key(id));
             pestanas.push(PestanaGuardada {
                 nombre: pestana.nombre.clone(),
                 enfocado: hojas
                     .iter()
                     .position(|id| *id == pestana.enfocado)
                     .unwrap_or(0),
-                contenido: self.guardar_nodo(&pestana.nodo),
+                contenido,
             });
         }
         activa = activa.min(pestanas.len().saturating_sub(1));
         (pestanas, activa)
     }
 
-    fn guardar_nodo(&self, nodo: &Nodo) -> NodoGuardado {
+    /// Solo las terminales: los archivos abiertos y los ajustes no se guardan.
+    fn guardar_nodo(&self, nodo: &Nodo) -> Option<NodoGuardado> {
         match nodo {
             Nodo::Hoja(id) => {
-                let panel = self.paneles.get(id);
-                NodoGuardado::Panel {
-                    perfil: panel.map(|p| p.perfil.nombre.clone()).unwrap_or_default(),
-                    carpeta: panel.and_then(Panel::carpeta).unwrap_or_default(),
-                }
+                let panel = self.paneles.get(id)?;
+                Some(NodoGuardado::Panel {
+                    perfil: panel.perfil.nombre.clone(),
+                    carpeta: panel.carpeta().unwrap_or_default(),
+                })
             }
             Nodo::Division {
                 eje,
                 proporcion,
                 primero,
                 segundo,
-            } => NodoGuardado::Division {
-                lado_a_lado: *eje == Eje::Horizontal,
-                proporcion: *proporcion,
-                primero: Box::new(self.guardar_nodo(primero)),
-                segundo: Box::new(self.guardar_nodo(segundo)),
+            } => match (self.guardar_nodo(primero), self.guardar_nodo(segundo)) {
+                (Some(primero), Some(segundo)) => Some(NodoGuardado::Division {
+                    lado_a_lado: *eje == Eje::Horizontal,
+                    proporcion: *proporcion,
+                    primero: Box::new(primero),
+                    segundo: Box::new(segundo),
+                }),
+                (uno, otro) => uno.or(otro),
             },
         }
     }
@@ -553,7 +576,10 @@ impl AplicacionKrust {
     /// Carpeta del panel con foco, si se conoce.
     fn carpeta_actual(&self) -> Option<String> {
         let pestana = self.pestanas.get(self.activa)?;
-        self.paneles.get(&pestana.enfocado)?.carpeta()
+        match self.visores.get(&pestana.enfocado) {
+            Some(visor) => visor.carpeta(),
+            None => self.paneles.get(&pestana.enfocado)?.carpeta(),
+        }
     }
 
     fn agregar_pestana(&mut self, ctx: &egui::Context, perfil: Perfil, carpeta: Option<String>) {
@@ -610,6 +636,77 @@ impl AplicacionKrust {
         }
     }
 
+    /// Abre un enlace de la terminal: lo que se pueda ver, en el visor; lo demás, fuera de Krust.
+    fn abrir_destino(&mut self, ctx: &egui::Context, destino: Destino) {
+        match destino {
+            Destino::Archivo { ruta, linea, .. }
+                if self.configuracion.visor && visor::puede_ver(&ruta) =>
+            {
+                self.ver_archivo(ctx, ruta, linea);
+            }
+            otro => self.abrir_fuera(&otro),
+        }
+    }
+
+    fn abrir_fuera(&mut self, destino: &Destino) {
+        if let Err(error) = enlaces::abrir(destino, &self.configuracion.editor) {
+            self.aviso = Some(error);
+        }
+    }
+
+    /// Muestra el archivo junto al panel con foco, o en el visor que la pestaña ya tenga.
+    fn ver_archivo(&mut self, ctx: &egui::Context, ruta: PathBuf, linea: Option<u32>) {
+        let pestana = &mut self.pestanas[self.activa];
+        if pestana.ajustes {
+            return;
+        }
+        pestana.ampliado = None;
+        let hojas = pestana.nodo.hojas();
+        if let Some(id) = hojas.into_iter().find(|id| self.visores.contains_key(id)) {
+            let origen = if pestana.enfocado == id {
+                self.visores[&id].origen
+            } else {
+                Some(pestana.enfocado)
+            };
+            pestana.enfocado = id;
+            self.visores
+                .insert(id, Visor::nuevo(ctx, ruta, linea, origen));
+            return;
+        }
+        let origen = pestana.enfocado;
+        let id = Self::nuevo_id();
+        if pestana.nodo.dividir(origen, Eje::Horizontal, id) {
+            pestana.enfocado = id;
+            self.visores
+                .insert(id, Visor::nuevo(ctx, ruta, linea, Some(origen)));
+        }
+    }
+
+    /// Archivos soltados sobre la ventana: en una terminal se escribe su ruta; en el visor se abre
+    /// el primero que se pueda ver.
+    fn recibir_archivos(&mut self, ctx: &egui::Context) {
+        if self.pestanas[self.activa].ajustes {
+            return;
+        }
+        let rutas: Vec<PathBuf> = ctx.input(|i| {
+            let soltados = i.raw.dropped_files.iter().map(|a| a.path().to_path_buf());
+            soltados.filter(|r| !r.as_os_str().is_empty()).collect()
+        });
+        if rutas.is_empty() {
+            return;
+        }
+        let enfocado = self.pestanas[self.activa].enfocado;
+        if let Some(panel) = self.paneles.get_mut(&enfocado) {
+            if let Some(nota) = panel.pegar_archivos(rutas) {
+                self.mostrar_nota(ctx, &nota);
+            }
+        } else if let Some(ruta) = rutas.into_iter().find(|r| visor::puede_ver(r)) {
+            self.ver_archivo(ctx, ruta, None);
+        } else {
+            self.mostrar_nota(ctx, "El visor solo muestra texto e imágenes.");
+        }
+    }
+
     /// Cierra un panel; si era el último de su pestaña cierra la pestaña. Sin pestañas, la
     /// ventana se cierra (`termino`).
     fn cerrar_panel(&mut self, ctx: &egui::Context, id: usize) {
@@ -624,13 +721,15 @@ impl AplicacionKrust {
             self.terminar_ajustes(ctx);
         }
         self.paneles.remove(&id);
+        let origen = self.visores.remove(&id).and_then(|v| v.origen);
         let pestana = &mut self.pestanas[indice];
         let nodo = std::mem::replace(&mut pestana.nodo, Nodo::Hoja(usize::MAX));
         match nodo.quitar(id) {
             Some(resto) => {
                 pestana.ampliado = None;
                 if pestana.enfocado == id {
-                    pestana.enfocado = resto.hojas()[0];
+                    let hojas = resto.hojas();
+                    pestana.enfocado = origen.filter(|o| hojas.contains(o)).unwrap_or(hojas[0]);
                 }
                 pestana.nodo = resto;
             }
@@ -1178,6 +1277,9 @@ impl AplicacionKrust {
         if let Some(nombre) = &pestana.nombre {
             return nombre.clone();
         }
+        if let Some(visor) = self.visores.get(&pestana.enfocado) {
+            return visor.nombre();
+        }
         self.paneles
             .get(&pestana.enfocado)
             .map_or_else(|| "Terminal".to_owned(), titulo_panel)
@@ -1212,8 +1314,8 @@ impl AplicacionKrust {
                 let rama = self.lateral.rama_de(&carpeta);
                 filas.push(lateral::FilaSesion {
                     en_rama: rama.is_some(),
-                    lugar: rama.unwrap_or(if panel.perfil.es_ssh() {
-                        "SSH".to_owned()
+                    lugar: rama.unwrap_or(if panel.perfil.es_remoto() {
+                        tipo_de_conexion(&panel.perfil).to_owned()
                     } else if carpeta == titulo {
                         String::new()
                     } else {
@@ -1388,9 +1490,7 @@ impl AplicacionKrust {
             }
             Some(lateral::Salida::NuevaPestana(perfil)) => self.nueva_pestana_con(&ctx, perfil),
             Some(lateral::Salida::Abrir(destino)) => {
-                if let Err(error) = enlaces::abrir(&destino, &self.configuracion.editor) {
-                    self.aviso = Some(error);
-                }
+                self.abrir_destino(&ctx, destino);
             }
             None => {}
         }
@@ -1796,6 +1896,14 @@ impl AplicacionKrust {
                             ))
                             .color(paleta.texto_tenue),
                         );
+                        if panel.perfil.conexion == Conexion::Telnet {
+                            ui.add_space(8.0);
+                            let texto =
+                                format!("{}  Sin cifrar", egui_phosphor::regular::LOCK_OPEN);
+                            ui.colored_label(paleta.advertencia, texto).on_hover_text(
+                                "Telnet envía todo a la vista, contraseñas incluidas.",
+                            );
+                        }
                     }
                     if let Some(texto) = actualizar::aviso() {
                         let texto = format!("{}  {texto}", egui_phosphor::regular::DOWNLOAD_SIMPLE);
@@ -1873,6 +1981,14 @@ impl AplicacionKrust {
         }
         let varios = rects.len() > 1;
         let mut nuevo_foco = None;
+        let mut pedido = None;
+        let mut bordes = Vec::new();
+        let sin_dialogos = self.menu_perfiles.is_none()
+            && self.paleta_comandos.is_none()
+            && self.renombrando.is_none()
+            && self.confirmacion.is_none()
+            && !self.ver_actualizacion
+            && !self.lateral.hay_diferencia();
         let apariencia = vista_terminal::Apariencia {
             tamano_fuente: self.configuracion.tamano_fuente,
             margen: self.configuracion.margen,
@@ -1882,10 +1998,30 @@ impl AplicacionKrust {
         };
 
         for (id, rect) in rects {
+            let con_foco = id == enfocado;
+            if varios {
+                let color = if con_foco {
+                    paleta.primario
+                } else {
+                    paleta.borde
+                };
+                bordes.push((rect, color));
+            }
+            if let Some(visor) = self.visores.get_mut(&id) {
+                let mut hijo = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt(id));
+                let teclado = con_foco && sin_dialogos;
+                let tamano = self.configuracion.tamano_fuente;
+                if let Some(p) = visor.mostrar(&mut hijo, rect, paleta, tamano, teclado) {
+                    pedido = Some((id, p));
+                }
+                if ui.rect_contains_pointer(rect) && ctx.input(|i| i.pointer.any_pressed()) {
+                    nuevo_foco = Some(id);
+                }
+                continue;
+            }
             let Some(panel) = self.paneles.get_mut(&id) else {
                 continue;
             };
-            let con_foco = id == enfocado;
             let mut hijo = ui.new_child(egui::UiBuilder::new().max_rect(rect));
             panel.vista.resaltados = match &mut panel.busqueda {
                 Some(b) if con_foco => {
@@ -1906,13 +2042,7 @@ impl AplicacionKrust {
             if columnas > 0 && filas > 0 {
                 panel.pedir_tamano(&ctx, columnas, filas);
             }
-            if con_foco
-                && self.menu_perfiles.is_none()
-                && self.paleta_comandos.is_none()
-                && self.renombrando.is_none()
-                && !self.lateral.hay_diferencia()
-                && panel.busqueda.is_none()
-            {
+            if con_foco && sin_dialogos && panel.busqueda.is_none() {
                 // Tab y las flechas son del shell, no de la navegación de egui.
                 let respuesta = &medidas.respuesta;
                 respuesta.request_focus();
@@ -1937,19 +2067,14 @@ impl AplicacionKrust {
             if medidas.respuesta.hovered() && ctx.input(|i| i.pointer.any_pressed()) {
                 nuevo_foco = Some(id);
             }
-            if varios {
-                let color = if con_foco {
-                    paleta.primario
-                } else {
-                    paleta.borde
-                };
-                ui.painter().rect_stroke(
-                    rect,
-                    0.0,
-                    egui::Stroke::new(1.0, color),
-                    egui::StrokeKind::Inside,
-                );
-            }
+        }
+        for (rect, color) in bordes {
+            ui.painter().rect_stroke(
+                rect,
+                0.0,
+                egui::Stroke::new(1.0, color),
+                egui::StrokeKind::Inside,
+            );
         }
 
         if ampliado.is_some() {
@@ -1995,6 +2120,11 @@ impl AplicacionKrust {
 
         if let Some(id) = nuevo_foco {
             self.pestanas[self.activa].enfocado = id;
+        }
+        match pedido {
+            Some((id, visor::Pedido::Cerrar)) => self.cerrar_panel(&ctx, id),
+            Some((_, visor::Pedido::AbrirFuera(destino))) => self.abrir_fuera(&destino),
+            None => {}
         }
     }
 }
@@ -2105,6 +2235,9 @@ impl AplicacionKrust {
             self.nota = Some((nota, Instant::now() + DURACION_DE_NOTA));
             ctx.request_repaint_after(DURACION_DE_NOTA);
         }
+        if !ajustes_abiertos {
+            self.recibir_archivos(&ctx);
+        }
         // Un clic derecho que no se atendió (búsqueda o diálogo abiertos) no debe pegar después.
         for panel in self.paneles.values_mut() {
             panel.vista.clic_derecho = false;
@@ -2143,16 +2276,25 @@ impl AplicacionKrust {
             panel.enviar_salida_de_vista();
             pasos_zoom += std::mem::take(&mut panel.vista.zoom);
         }
-        let editor = self.configuracion.editor.clone();
-        for panel in self.paneles.values_mut() {
-            if let Some(destino) = panel.vista.abrir.take()
-                && let Err(error) = enlaces::abrir(&destino, &editor)
-            {
-                self.aviso = Some(error);
-            }
+        let pedidos: Vec<_> = self
+            .paneles
+            .values_mut()
+            .filter_map(|panel| panel.vista.abrir.take())
+            .collect();
+        for destino in pedidos {
+            self.abrir_destino(&ctx, destino);
         }
         for _ in 0..pasos_zoom.abs() {
             self.aplicar(&ctx, Orden::Zoom(pasos_zoom.signum() as i8));
+        }
+        if ctx.input(|i| !i.raw.hovered_files.is_empty()) && !self.pestanas[self.activa].ajustes {
+            let texto = if self.paneles.contains_key(&enfocado) {
+                "Soltar para escribir la ruta"
+            } else {
+                "Soltar para ver el archivo"
+            };
+            let ventana = ctx.content_rect();
+            mostrar_destino(&ctx, ventana, ventana.center(), texto, paleta);
         }
         self.mostrar_menu_perfiles(&ctx);
         self.mostrar_confirmacion(&ctx);
@@ -2293,10 +2435,19 @@ fn agregar_fuente_de_simbolos(fuentes: &mut egui::FontDefinitions) {
 
 /// Icono que representa a un perfil en el menú.
 fn icono_de(perfil: &Perfil) -> &'static str {
-    if perfil.es_ssh() {
-        egui_phosphor::regular::GLOBE
-    } else {
-        egui_phosphor::regular::TERMINAL_WINDOW
+    match perfil.conexion {
+        Conexion::Telnet => egui_phosphor::regular::PLUGS_CONNECTED,
+        Conexion::Serie => egui_phosphor::regular::USB,
+        Conexion::Programa if perfil.es_ssh() => egui_phosphor::regular::GLOBE,
+        Conexion::Programa => egui_phosphor::regular::TERMINAL_WINDOW,
+    }
+}
+
+fn tipo_de_conexion(perfil: &Perfil) -> &'static str {
+    match perfil.conexion {
+        Conexion::Telnet => "Telnet",
+        Conexion::Serie => "Puerto serie",
+        Conexion::Programa => "SSH",
     }
 }
 
@@ -2337,7 +2488,7 @@ fn titulo_panel(panel: &Panel) -> String {
         carpeta_corta(&panel.grilla.directorio)
     } else if !panel.grilla.titulo.is_empty() {
         nombre_corto(&panel.grilla.titulo)
-    } else if panel.perfil.es_ssh() {
+    } else if panel.perfil.es_remoto() {
         panel.perfil.nombre.clone()
     } else {
         "Terminal".to_owned()
@@ -2562,6 +2713,43 @@ mod pruebas {
         assert!(app.mudanza.is_none());
         cuadro(&mut app, vec![raton(300.0, false)]);
         assert_eq!(app.mudanza.as_ref().map(|m| m.pestana), Some(b));
+    }
+
+    #[test]
+    fn el_visor_se_reutiliza_no_se_guarda_y_devuelve_el_foco() {
+        let ctx = egui::Context::default();
+        let mut app = AplicacionKrust::vacia(Configuracion {
+            ssh_desde_config: false,
+            ..Default::default()
+        });
+        let perfil = Perfil {
+            programa: "krust-programa-inexistente".to_owned(),
+            ..Default::default()
+        };
+        app.agregar_pestana(&ctx, perfil, None);
+        let terminal = app.pestanas[0].enfocado;
+        let manifiesto = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let destino = |linea| Destino::Archivo {
+            ruta: manifiesto.clone(),
+            linea,
+            columna: None,
+        };
+        app.abrir_destino(&ctx, destino(None));
+        app.abrir_destino(&ctx, destino(Some(3)));
+        assert_eq!(app.pestanas[0].nodo.hojas().len(), 2);
+        assert_eq!(app.titulo_de(&app.pestanas[0]), "Cargo.toml");
+        let (guardadas, _) = app.pestanas_guardadas();
+        assert!(matches!(guardadas[0].contenido, NodoGuardado::Panel { .. }));
+
+        let visor = app.pestanas[0].enfocado;
+        app.cerrar_panel(&ctx, visor);
+        assert_eq!(app.pestanas[0].enfocado, terminal);
+
+        // Si solo queda el visor, la pestaña sigue abierta pero no se recupera.
+        app.abrir_destino(&ctx, destino(None));
+        app.cerrar_panel(&ctx, terminal);
+        assert_eq!(app.pestanas.len(), 1);
+        assert!(app.pestanas_guardadas().0.is_empty());
     }
 
     #[test]

@@ -115,6 +115,14 @@ struct Diferencia {
     lineas: Consulta<Vec<String>>,
 }
 
+fn nombre_de_grupo(perfil: &Perfil) -> &'static str {
+    match perfil.es_remoto() {
+        false => "Terminales",
+        true if perfil.es_ssh() => "Servidores SSH",
+        true => "Telnet y serie",
+    }
+}
+
 /// Lo que el usuario pidió en el panel lateral.
 pub enum Salida {
     /// Ir a un panel, que puede estar en otra ventana.
@@ -981,20 +989,17 @@ impl Lateral {
         let mut salida = None;
         let ctx = ui.ctx().clone();
         ui.weak("Clic para abrir una pestaña nueva con ese perfil.");
-        for ssh_grupo in [false, true] {
+        for nombre in ["Terminales", "Servidores SSH", "Telnet y serie"] {
+            let ssh_grupo = nombre == "Servidores SSH";
             let grupo: Vec<&Perfil> = perfiles
                 .iter()
-                .filter(|p| p.es_ssh() == ssh_grupo)
+                .filter(|p| nombre == nombre_de_grupo(p))
                 .collect();
             if grupo.is_empty() {
                 continue;
             }
             ui.add_space(8.0);
-            ui.weak(if ssh_grupo {
-                "Servidores SSH"
-            } else {
-                "Terminales"
-            });
+            ui.weak(nombre);
             for perfil in grupo {
                 if ssh_grupo {
                     self.sondear(&ctx, perfil);

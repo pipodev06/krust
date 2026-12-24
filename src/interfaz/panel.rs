@@ -1,7 +1,7 @@
 //! Un panel: un shell con su grilla, su emulador y su estado de vista.
 
 use eframe::egui;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -11,7 +11,7 @@ use super::enlaces;
 use super::entrada;
 use super::pegado;
 use super::vista_terminal::EstadoVista;
-use crate::configuracion::{Configuracion, Perfil};
+use crate::configuracion::{Conexion, Configuracion, Perfil};
 use crate::pty::{EventoPty, Integracion, Prisa, SesionPty};
 use crate::terminal::grilla::Grilla;
 use crate::terminal::parser::{Emulador, Rgb};
@@ -62,6 +62,35 @@ fn integracion_de(configuracion: &Configuracion) -> Integracion {
     }
 }
 
+fn abrir_sesion(
+    perfil: &Perfil,
+    carpeta: &str,
+    integracion: Integracion,
+    (columnas, filas): (usize, usize),
+    al_recibir: impl Fn(Prisa) + Send + Sync + 'static,
+) -> Result<SesionPty, String> {
+    let (columnas, filas) = (columnas as u16, filas as u16);
+    match perfil.conexion {
+        Conexion::Programa => SesionPty::iniciar(
+            &perfil.programa,
+            &perfil.argumentos,
+            carpeta,
+            integracion,
+            columnas,
+            filas,
+            al_recibir,
+        ),
+        Conexion::Telnet => SesionPty::telnet(
+            &perfil.destino,
+            perfil.puerto_telnet(),
+            columnas,
+            filas,
+            al_recibir,
+        ),
+        Conexion::Serie => SesionPty::serie(&perfil.destino, perfil.baudios(), al_recibir),
+    }
+}
+
 /// La carpeta existe y está en este equipo o en una unidad asignada.
 fn es_carpeta_local(ruta: &str) -> bool {
     let carpeta = Path::new(ruta);
@@ -96,7 +125,7 @@ pub struct Panel {
     contexto: egui::Context,
     lugar: LugarActual,
     integracion: Integracion,
-    /// La conexión SSH se cayó o el programa falló al abrirse: Intro vuelve a lanzarlo.
+    /// La conexión se cayó o el programa falló al abrirse: Intro vuelve a lanzarlo.
     esperando_reconexion: bool,
     /// Cuándo se lanzó el programa y si el usuario ya le escribió algo.
     iniciada: Instant,
@@ -154,13 +183,11 @@ impl Panel {
         let para_redibujar = contexto.clone();
         let lugar = lugar_inicial(contexto);
         let donde = Arc::clone(&lugar);
-        let resultado = SesionPty::iniciar(
-            &perfil.programa,
-            &perfil.argumentos,
+        let resultado = abrir_sesion(
+            &perfil,
             &carpeta_inicial,
             integracion_de(configuracion),
-            COLUMNAS_INICIALES as u16,
-            FILAS_INICIALES as u16,
+            (COLUMNAS_INICIALES, FILAS_INICIALES),
             move |prisa| pedir_redibujo(&para_redibujar, &donde, prisa),
         );
         let (sesion, aviso) = match resultado {
@@ -232,7 +259,7 @@ impl Panel {
         }
     }
 
-    /// Panel de una sesión SSH recuperada: no se conecta hasta que el usuario pulse Intro.
+    /// Panel de una conexión recuperada (SSH, telnet o serie): no se conecta hasta que el usuario pulse Intro.
     pub fn en_espera(
         contexto: &egui::Context,
         configuracion: &Configuracion,
@@ -306,12 +333,12 @@ impl Panel {
                     let fallo_al_abrir = codigo.is_some_and(|c| c != 0)
                         && !self.hubo_entrada
                         && self.iniciada.elapsed() < ARRANQUE;
-                    if fallo_al_abrir || (self.perfil.es_ssh() && codigo != Some(0)) {
+                    if fallo_al_abrir || (self.perfil.es_remoto() && codigo != Some(0)) {
                         let texto = match codigo {
                             Some(c) => format!(" (código {c})"),
                             None => String::new(),
                         };
-                        let (que, accion) = if self.perfil.es_ssh() {
+                        let (que, accion) = if self.perfil.es_remoto() {
                             ("Conexión cerrada", "reconectar")
                         } else {
                             ("El programa del perfil terminó con un error", "reintentar")
@@ -374,7 +401,7 @@ impl Panel {
     pub fn ocupado(&self) -> bool {
         self.sesion.is_some()
             && (self.grilla.en_alterna()
-                || self.perfil.es_ssh()
+                || self.perfil.es_remoto()
                 || self.ultima_salida.elapsed() < Duration::from_secs(3))
     }
 
@@ -384,9 +411,9 @@ impl Panel {
     }
 
     /// Carpeta en la que está el shell, o en la que se abrió si no la anuncia. `None` si no se
-    /// conoce o no sirve para abrir otro panel: en SSH la ruta es del servidor.
+    /// conoce o no sirve para abrir otro panel: en una conexión la ruta es del servidor.
     pub fn carpeta(&self) -> Option<String> {
-        if self.perfil.es_ssh() {
+        if self.perfil.es_remoto() {
             return None;
         }
         [&self.grilla.directorio, &self.carpeta_inicial]
@@ -494,13 +521,11 @@ impl Panel {
     fn reconectar(&mut self) {
         let contexto = self.contexto.clone();
         let lugar = Arc::clone(&self.lugar);
-        let resultado = SesionPty::iniciar(
-            &self.perfil.programa,
-            &self.perfil.argumentos,
+        let resultado = abrir_sesion(
+            &self.perfil,
             &self.carpeta_inicial,
             self.integracion,
-            self.grilla.columnas as u16,
-            self.grilla.filas as u16,
+            (self.grilla.columnas, self.grilla.filas),
             move |prisa| pedir_redibujo(&contexto, &lugar, prisa),
         );
         self.esperando_reconexion = false;
@@ -636,15 +661,9 @@ impl Panel {
         // Una terminal solo recibe texto: de una imagen se pega la ruta del archivo.
         let mut nota = None;
         if let Some(contenido) = imagen {
-            if self.perfil.es_ssh() {
-                nota = Some(
-                    "No se pegó: el servidor no puede abrir archivos de este equipo.".to_owned(),
-                );
-            } else {
-                match contenido.en_texto() {
-                    Ok(texto) => textos.push(texto),
-                    Err(error) => nota = Some(error),
-                }
+            match self.en_texto(contenido) {
+                Ok(texto) => textos.push(texto),
+                Err(error) => nota = Some(error),
             }
         }
         for texto in textos {
@@ -653,15 +672,40 @@ impl Panel {
 
         if !bytes.is_empty() {
             self.vista.actividad = ctx.input(|i| i.time);
-            // Al escribir o pegar, la vista vuelve a la pantalla en vivo y se quita la selección.
-            self.grilla.ir_al_final();
-            self.grilla.limpiar_seleccion();
-            if let Some(sesion) = &mut self.sesion {
-                self.hubo_entrada = true;
-                sesion.escribir(&bytes);
-            }
+            self.escribir(&bytes);
         }
         nota
+    }
+
+    /// Escribe como si fuera el usuario: la vista vuelve a la pantalla en vivo y se quita la
+    /// selección.
+    fn escribir(&mut self, bytes: &[u8]) {
+        self.grilla.ir_al_final();
+        self.grilla.limpiar_seleccion();
+        if let Some(sesion) = &mut self.sesion {
+            self.hubo_entrada = true;
+            sesion.escribir(bytes);
+        }
+    }
+
+    fn en_texto(&self, contenido: pegado::Contenido) -> Result<String, String> {
+        if self.perfil.es_remoto() {
+            return Err("No se pegó: el otro equipo no puede abrir archivos de este.".to_owned());
+        }
+        contenido.en_texto()
+    }
+
+    /// Escribe las rutas de unos archivos soltados sobre el panel. Devuelve un mensaje si no se pudo.
+    pub fn pegar_archivos(&mut self, rutas: Vec<PathBuf>) -> Option<String> {
+        self.sesion.as_ref()?;
+        match self.en_texto(pegado::Contenido::Archivos(rutas)) {
+            Ok(texto) => {
+                let con_corchetes = self.grilla.pegado_con_corchetes;
+                self.escribir(&entrada::preparar_pegado(&texto, con_corchetes));
+                None
+            }
+            Err(error) => Some(error),
+        }
     }
 }
 

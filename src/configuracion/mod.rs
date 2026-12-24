@@ -9,6 +9,31 @@ use serde::{Deserialize, Serialize};
 
 use crate::terminal::grilla::FormaCursor;
 
+/// Con qué habla una terminal.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Conexion {
+    /// Un programa de este equipo, `ssh` incluido.
+    #[default]
+    Programa,
+    Telnet,
+    /// Un puerto serie: consolas de routers, placas y otros equipos.
+    Serie,
+}
+
+impl Conexion {
+    fn es_programa(&self) -> bool {
+        *self == Self::Programa
+    }
+}
+
+pub const PUERTO_TELNET: u16 = 23;
+pub const VELOCIDAD_SERIE: u32 = 9_600;
+
+fn es_cero<T: Default + PartialEq>(valor: &T) -> bool {
+    *valor == T::default()
+}
+
 /// Una forma de abrir una terminal: qué programa lanzar y con qué opciones.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
 #[serde(default)]
@@ -21,14 +46,48 @@ pub struct Perfil {
     pub directorio: String,
     /// Color de la pestaña (`#rrggbb`); vacío no la marca. Útil para distinguir producción.
     pub color: String,
+    /// Con `telnet` y `serie` no cuentan el programa, los argumentos ni la carpeta.
+    #[serde(skip_serializing_if = "Conexion::es_programa")]
+    pub conexion: Conexion,
+    /// Servidor de telnet, o puerto serie (`COM3`, `/dev/ttyUSB0`).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub destino: String,
+    /// Puerto de telnet; 0 es el 23.
+    #[serde(skip_serializing_if = "es_cero")]
+    pub puerto: u16,
+    /// Baudios del puerto serie; 0 son 9600.
+    #[serde(skip_serializing_if = "es_cero")]
+    pub velocidad: u32,
 }
 
 impl Perfil {
     /// Los perfiles que lanzan `ssh` ofrecen reconectar cuando la conexión se cae.
     pub fn es_ssh(&self) -> bool {
-        std::path::Path::new(self.programa.trim())
-            .file_stem()
-            .is_some_and(|n| n.eq_ignore_ascii_case("ssh"))
+        self.conexion == Conexion::Programa
+            && std::path::Path::new(self.programa.trim())
+                .file_stem()
+                .is_some_and(|n| n.eq_ignore_ascii_case("ssh"))
+    }
+
+    /// Al otro lado hay otro equipo: sus carpetas y archivos no son los de este.
+    pub fn es_remoto(&self) -> bool {
+        self.conexion != Conexion::Programa || self.es_ssh()
+    }
+
+    pub fn puerto_telnet(&self) -> u16 {
+        if self.puerto == 0 {
+            PUERTO_TELNET
+        } else {
+            self.puerto
+        }
+    }
+
+    pub fn baudios(&self) -> u32 {
+        if self.velocidad == 0 {
+            VELOCIDAD_SERIE
+        } else {
+            self.velocidad
+        }
     }
 
     fn detectado(nombre: &str, programa: &str, argumentos: &[&str]) -> Self {
@@ -36,8 +95,7 @@ impl Perfil {
             nombre: nombre.to_owned(),
             programa: programa.to_owned(),
             argumentos: argumentos.iter().map(|a| (*a).to_owned()).collect(),
-            directorio: String::new(),
-            color: String::new(),
+            ..Self::default()
         }
     }
 }
@@ -155,6 +213,8 @@ pub struct Configuracion {
     /// Programa para abrir rutas con Ctrl+clic, con `{archivo}`, `{linea}` y `{columna}`.
     /// Vacío usa el programa asociado del sistema.
     pub editor: String,
+    /// Las rutas de texto e imágenes se abren en un panel de Krust y no en el editor.
+    pub visor: bool,
     /// Pide confirmación al cerrar si hay algo en uso (un programa corriendo, SSH, varios paneles).
     pub confirmar_cierre: bool,
     /// Deja que los programas copien al portapapeles con OSC 52 (útil por SSH y en tmux).
@@ -200,6 +260,7 @@ impl Default for Configuracion {
             perfiles: Vec::new(),
             perfil_predeterminado: String::new(),
             editor: String::new(),
+            visor: true,
             confirmar_cierre: true,
             permitir_osc52: true,
             avisos: true,
@@ -268,7 +329,10 @@ panel_lateral = false
 # Al cambiar el ancho de la ventana, las líneas largas se vuelven a repartir
 reflujo_lineas = true
 
-# Editor para las rutas que se abren con Ctrl+clic. Vacío: el programa asociado del sistema.
+# Con Ctrl+clic, ver los archivos de texto y las imágenes en un panel de Krust
+visor = true
+
+# Editor para las demás rutas, y para el botón «Abrir en el editor» del visor. Vacío: el programa asociado del sistema.
 # Ejemplo: editor = \"code.cmd -g {archivo}:{linea}:{columna}\"
 editor = \"\"
 
@@ -288,6 +352,8 @@ editor = \"\"
 #   directorio = \"D:/projects\"
 #   color = \"#ef4444\"      # franja de color en la pestaña
 # Un servidor por SSH: programa = \"ssh\", argumentos = [\"usuario@servidor\"].
+# Un servidor telnet (no cifra): conexion = \"telnet\", destino = \"192.168.1.1\", puerto = 23.
+# Un puerto serie: conexion = \"serie\", destino = \"COM3\", velocidad = 9600.
 # Los hosts de ~/.ssh/config se agregan solos; desactívalo con ssh_desde_config = false.
 ssh_desde_config = true
 perfil_predeterminado = \"\"
@@ -537,6 +603,19 @@ mod pruebas {
         assert_eq!(lista.len(), 2, "sin ssh_desde_config no se agregan hosts");
         let malo = texto.replace("#ef4444", "rojo");
         assert!(Configuracion::desde_texto(&malo).is_err());
+    }
+
+    #[test]
+    fn los_perfiles_de_conexion_se_guardan_y_los_de_programa_no_ganan_campos() {
+        let texto = "ssh_desde_config = false\n[[perfiles]]\nnombre = \"Router\"\nconexion = \"telnet\"\n\
+            destino = \"10.0.0.1\"\n[[perfiles]]\nnombre = \"Local\"\nprograma = \"pwsh.exe\"\n";
+        let c = Configuracion::desde_texto(texto).unwrap();
+        assert!(c.perfiles[0].es_remoto() && !c.perfiles[0].es_ssh());
+        assert_eq!(c.perfiles[0].puerto_telnet(), 23);
+        assert!(!c.perfiles[1].es_remoto());
+        let guardado = toml::to_string_pretty(&c).unwrap();
+        assert_eq!(Configuracion::desde_texto(&guardado).unwrap(), c);
+        assert_eq!(guardado.matches("conexion").count(), 1);
     }
 
     #[test]

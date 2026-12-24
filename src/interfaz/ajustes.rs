@@ -14,7 +14,7 @@ use super::tema;
 use super::vista_terminal::indexado;
 use crate::actualizaciones::{self, Estado, Version};
 use crate::configuracion::{
-    AnchoPestanas, Configuracion, INSTALAR_POWERSHELL, Perfil, Tema, falta_powershell_7,
+    AnchoPestanas, Conexion, Configuracion, INSTALAR_POWERSHELL, Perfil, Tema, falta_powershell_7,
 };
 use crate::terminal::grilla::FormaCursor;
 
@@ -89,6 +89,8 @@ pub struct Ajustes {
     /// cambiar algo, porque consultan el disco.
     disponibles: Vec<Perfil>,
     revision: Vec<Revision>,
+    /// Puertos serie de este equipo, si ya se buscaron.
+    puertos: Option<Vec<String>>,
     /// Identidad de cada perfil, para que al moverlo siga abierto el mismo.
     claves: Vec<u64>,
     siguiente_clave: u64,
@@ -300,8 +302,10 @@ fn revisar(perfiles: &[Perfil]) -> Vec<Revision> {
                 } else {
                     None
                 },
-                programa: (!p.programa.trim().is_empty() && !existe_programa(p.programa.trim()))
-                    .then_some("No se encuentra este programa."),
+                programa: (p.conexion == Conexion::Programa
+                    && !p.programa.trim().is_empty()
+                    && !existe_programa(p.programa.trim()))
+                .then_some("No se encuentra este programa."),
                 carpeta: (!p.directorio.trim().is_empty()
                     && !enlaces::es_de_red(carpeta)
                     && !carpeta.is_dir())
@@ -316,6 +320,158 @@ fn advertencia(ui: &mut egui::Ui, texto: &str) {
         ui.visuals().warn_fg_color,
         format!("{}  {texto}", egui_phosphor::regular::WARNING),
     );
+}
+
+fn elegir_conexion(ui: &mut egui::Ui, clave: u64, perfil: &mut Perfil) {
+    let tipos = [
+        (Conexion::Programa, "Programa"),
+        (Conexion::Telnet, "Telnet"),
+        (Conexion::Serie, "Puerto serie"),
+    ];
+    let actual = tipos.iter().find(|t| t.0 == perfil.conexion);
+    egui::ComboBox::from_id_salt(("perfil_conexion", clave))
+        .selected_text(actual.map_or("", |t| t.1))
+        .show_ui(ui, |ui| {
+            for (tipo, nombre) in tipos {
+                ui.selectable_value(&mut perfil.conexion, tipo, nombre);
+            }
+        });
+}
+
+fn campos_de_programa(ui: &mut egui::Ui, perfil: &mut Perfil, revision: &Revision) {
+    ui.label("Programa");
+    ui.vertical(|ui| {
+        ui.add(
+            egui::TextEdit::singleline(&mut perfil.programa)
+                .hint_text("pwsh.exe, ssh, C:/ruta/shell.exe…")
+                .desired_width(ANCHO),
+        );
+        if let Some(texto) = revision.programa {
+            advertencia(ui, texto);
+        }
+    });
+    ui.end_row();
+
+    ui.label("Argumentos");
+    let mut texto = perfil.argumentos.join("\n");
+    if ui
+        .add(
+            egui::TextEdit::multiline(&mut texto)
+                .hint_text("Uno por línea")
+                .desired_rows(2)
+                .desired_width(ANCHO),
+        )
+        .changed()
+    {
+        perfil.argumentos = if texto.is_empty() {
+            Vec::new()
+        } else {
+            texto.split('\n').map(str::to_owned).collect()
+        };
+    }
+    ui.end_row();
+
+    ui.label("Carpeta inicial");
+    ui.vertical(|ui| {
+        ui.add(
+            egui::TextEdit::singleline(&mut perfil.directorio)
+                .hint_text("Vacío: carpeta personal")
+                .desired_width(ANCHO),
+        );
+        if let Some(texto) = revision.carpeta {
+            advertencia(ui, texto);
+        }
+    });
+    ui.end_row();
+}
+
+fn campos_de_telnet(ui: &mut egui::Ui, perfil: &mut Perfil) {
+    ui.label("Servidor");
+    ui.vertical(|ui| {
+        ui.add(
+            egui::TextEdit::singleline(&mut perfil.destino)
+                .hint_text("192.168.1.1")
+                .desired_width(ANCHO),
+        );
+        if perfil.destino.trim().is_empty() {
+            advertencia(ui, "Falta el servidor.");
+        }
+        advertencia(
+            ui,
+            "Telnet no cifra: las contraseñas viajan a la vista. Usa SSH si el equipo lo admite.",
+        );
+    });
+    ui.end_row();
+
+    ui.label("Puerto");
+    let mut puerto = perfil.puerto_telnet();
+    if ui
+        .add(egui::DragValue::new(&mut puerto).range(1..=u16::MAX))
+        .changed()
+    {
+        perfil.puerto = puerto;
+    }
+    ui.end_row();
+}
+
+fn campos_de_serie(
+    ui: &mut egui::Ui,
+    clave: u64,
+    perfil: &mut Perfil,
+    puertos: &mut Option<Vec<String>>,
+) {
+    /// Las habituales; en `config.toml` se puede escribir otra.
+    const VELOCIDADES: [u32; 9] = [
+        1_200, 4_800, 9_600, 19_200, 38_400, 57_600, 115_200, 230_400, 921_600,
+    ];
+    let puertos = puertos.get_or_insert_with(crate::pty::puertos_serie);
+    ui.label("Puerto");
+    ui.vertical(|ui| {
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut perfil.destino)
+                    .hint_text(if cfg!(windows) {
+                        "COM3"
+                    } else {
+                        "/dev/ttyUSB0"
+                    })
+                    .desired_width(ANCHO / 2.0),
+            );
+            for puerto in puertos.iter() {
+                if ui
+                    .selectable_label(perfil.destino == *puerto, puerto)
+                    .clicked()
+                {
+                    perfil.destino.clone_from(puerto);
+                }
+            }
+            if ui
+                .button(egui_phosphor::regular::ARROW_CLOCKWISE)
+                .on_hover_text("Buscar puertos")
+                .clicked()
+            {
+                *puertos = crate::pty::puertos_serie();
+            }
+        });
+        if puertos.is_empty() {
+            ui.weak("Ningún puerto conectado.");
+        }
+    });
+    ui.end_row();
+
+    ui.label("Velocidad");
+    let mut velocidad = perfil.baudios();
+    egui::ComboBox::from_id_salt(("perfil_velocidad", clave))
+        .selected_text(velocidad.to_string())
+        .show_ui(ui, |ui| {
+            for opcion in VELOCIDADES {
+                ui.selectable_value(&mut velocidad, opcion, opcion.to_string());
+            }
+        });
+    if velocidad != perfil.baudios() {
+        perfil.velocidad = velocidad;
+    }
+    ui.end_row();
 }
 
 /// Orden para copiar, con su botón.
@@ -1017,7 +1173,14 @@ impl Ajustes {
                 );
                 ui.end_row();
 
-                ui.label("Editor para Ctrl+clic");
+                ui.label("Ctrl+clic en un archivo");
+                ui.checkbox(
+                    &mut b.visor,
+                    "Ver el texto y las imágenes en un panel de Krust",
+                );
+                ui.end_row();
+
+                ui.label("Editor");
                 ui.vertical(|ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut b.editor)
@@ -1042,6 +1205,7 @@ impl Ajustes {
             b.confirmar_cierre = d.confirmar_cierre;
             b.permitir_osc52 = d.permitir_osc52;
             b.avisos = d.avisos;
+            b.visor = d.visor;
             b.editor = d.editor;
         });
     }
@@ -1116,50 +1280,17 @@ impl Ajustes {
                             });
                             ui.end_row();
 
-                            ui.label("Programa");
-                            ui.vertical(|ui| {
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut perfil.programa)
-                                        .hint_text("pwsh.exe, ssh, C:/ruta/shell.exe…")
-                                        .desired_width(ANCHO),
-                                );
-                                if let Some(texto) = revision.programa {
-                                    advertencia(ui, texto);
-                                }
-                            });
+                            ui.label("Tipo");
+                            elegir_conexion(ui, clave, perfil);
                             ui.end_row();
 
-                            ui.label("Argumentos");
-                            let mut texto = perfil.argumentos.join("\n");
-                            if ui
-                                .add(
-                                    egui::TextEdit::multiline(&mut texto)
-                                        .hint_text("Uno por línea")
-                                        .desired_rows(2)
-                                        .desired_width(ANCHO),
-                                )
-                                .changed()
-                            {
-                                perfil.argumentos = if texto.is_empty() {
-                                    Vec::new()
-                                } else {
-                                    texto.split('\n').map(str::to_owned).collect()
-                                };
+                            match perfil.conexion {
+                                Conexion::Programa => campos_de_programa(ui, perfil, &revision),
+                                Conexion::Telnet => campos_de_telnet(ui, perfil),
+                                Conexion::Serie => {
+                                    campos_de_serie(ui, clave, perfil, &mut self.puertos);
+                                }
                             }
-                            ui.end_row();
-
-                            ui.label("Carpeta inicial");
-                            ui.vertical(|ui| {
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut perfil.directorio)
-                                        .hint_text("Vacío: carpeta personal")
-                                        .desired_width(ANCHO),
-                                );
-                                if let Some(texto) = revision.carpeta {
-                                    advertencia(ui, texto);
-                                }
-                            });
-                            ui.end_row();
 
                             ui.label("Color de pestaña");
                             let base = ui.visuals().error_fg_color;

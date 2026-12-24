@@ -1,18 +1,25 @@
-//! Conexión con el shell mediante un pseudoterminal (ConPTY en Windows, PTY en Unix).
+//! Conexión con el shell mediante un pseudoterminal (ConPTY en Windows, PTY en Unix), con un
+//! servidor telnet o con un puerto serie.
 //!
 //! La lectura corre en un hilo aparte y entrega los bytes por un canal; la
 //! grilla nunca se comparte entre hilos: la modifica solo el hilo de la interfaz.
+
+mod conexion;
+mod telnet;
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, TrySendError};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
+
+use conexion::EnlaceTelnet;
+pub use conexion::puertos_serie;
 
 /// Tamaño de lectura desde el que se considera una ráfaga de salida (un `cat` grande).
 const RAFAGA: usize = 1_024;
@@ -45,11 +52,75 @@ pub enum EventoPty {
     Terminado(Option<u32>),
 }
 
+/// Lleva a la interfaz lo que lee un hilo y la despierta.
+#[derive(Clone)]
+struct Entrega {
+    emisor: SyncSender<EventoPty>,
+    al_recibir: Arc<dyn Fn(Prisa) + Send + Sync>,
+    ultimo_aviso: Option<Instant>,
+}
+
+impl Entrega {
+    fn nueva(emisor: SyncSender<EventoPty>, al_recibir: Arc<dyn Fn(Prisa) + Send + Sync>) -> Self {
+        Self {
+            emisor,
+            al_recibir,
+            ultimo_aviso: None,
+        }
+    }
+
+    /// Con la cola llena espera a que la interfaz lea. `false` si el panel ya no existe.
+    fn datos(&mut self, bytes: &[u8]) -> bool {
+        match self.emisor.try_send(EventoPty::Datos(bytes.to_vec())) {
+            Ok(()) => {}
+            Err(TrySendError::Full(datos)) => {
+                (self.al_recibir)(Prisa::Urgente);
+                if self.emisor.send(datos).is_err() {
+                    return false;
+                }
+            }
+            Err(TrySendError::Disconnected(_)) => return false,
+        }
+        // Trozos seguidos con pocos milisegundos de diferencia son una ráfaga aunque
+        // sean pequeños (ConPTY entrega la salida masiva en muchos trozos chicos).
+        let seguido = |antes: Instant| antes.elapsed() < Duration::from_millis(20);
+        let rafaga = bytes.len() >= RAFAGA || self.ultimo_aviso.is_some_and(seguido);
+        self.ultimo_aviso = Some(Instant::now());
+        (self.al_recibir)(match (espera_respuesta(bytes), rafaga) {
+            (true, _) => Prisa::Urgente,
+            (false, true) => Prisa::Rafaga,
+            (false, false) => Prisa::Normal,
+        });
+        true
+    }
+
+    /// Como `datos`, pero con la cola llena los descarta en vez de esperar.
+    fn intentar(&self, bytes: Vec<u8>) {
+        if self.emisor.try_send(EventoPty::Datos(bytes)).is_ok() {
+            (self.al_recibir)(Prisa::Normal);
+        }
+    }
+
+    fn terminar(&self, codigo: Option<u32>) {
+        let _ = self.emisor.send(EventoPty::Terminado(codigo));
+        (self.al_recibir)(Prisa::Normal);
+    }
+}
+
+/// Lo que hay al otro lado de la terminal.
+enum Extremo {
+    Proceso {
+        maestro: Box<dyn MasterPty + Send>,
+        matador: Box<dyn ChildKiller + Send + Sync>,
+    },
+    Telnet(Arc<EnlaceTelnet>),
+    Serie,
+}
+
 pub struct SesionPty {
-    maestro: Box<dyn MasterPty + Send>,
+    extremo: Extremo,
     /// Canal hacia el hilo que escribe en el shell: así un pegado grande no bloquea la ventana.
     escritor: mpsc::Sender<Vec<u8>>,
-    matador: Box<dyn ChildKiller + Send + Sync>,
     pub receptor: Receiver<EventoPty>,
     pid: Option<u32>,
 }
@@ -325,7 +396,7 @@ impl SesionPty {
             }
         });
 
-        let al_recibir = Arc::new(al_recibir);
+        let al_recibir: Arc<dyn Fn(Prisa) + Send + Sync> = Arc::new(al_recibir);
         // Con la cola llena el lector espera, y con él el programa: así una salida continua no
         // llena la memoria.
         let (emisor, receptor) = mpsc::sync_channel(COLA);
@@ -334,11 +405,9 @@ impl SesionPty {
         let entregados = Arc::new(AtomicUsize::new(0));
         let (leidos_lector, entregados_lector) = (Arc::clone(&leidos), Arc::clone(&entregados));
 
-        let emisor_datos = emisor.clone();
-        let aviso_datos = Arc::clone(&al_recibir);
+        let mut entrega = Entrega::nueva(emisor.clone(), Arc::clone(&al_recibir));
         thread::spawn(move || {
             let mut bufer = vec![0u8; 65_536];
-            let mut ultimo_aviso = Instant::now() - Duration::from_secs(1);
             // En Windows la lectura no termina sola al salir el shell; el fin lo
             // informa el hilo que espera al proceso.
             while let Ok(n) = lector.read(&mut bufer) {
@@ -346,27 +415,10 @@ impl SesionPty {
                     break;
                 }
                 leidos_lector.fetch_add(1, Ordering::SeqCst);
-                let responder = espera_respuesta(&bufer[..n]);
-                match emisor_datos.try_send(EventoPty::Datos(bufer[..n].to_vec())) {
-                    Ok(()) => {}
-                    Err(TrySendError::Full(datos)) => {
-                        aviso_datos(Prisa::Urgente);
-                        if emisor_datos.send(datos).is_err() {
-                            break;
-                        }
-                    }
-                    Err(TrySendError::Disconnected(_)) => break,
+                if !entrega.datos(&bufer[..n]) {
+                    break;
                 }
                 entregados_lector.fetch_add(1, Ordering::SeqCst);
-                // Trozos seguidos con pocos milisegundos de diferencia son una ráfaga aunque
-                // sean pequeños (ConPTY entrega la salida masiva en muchos trozos chicos).
-                let rafaga = n >= RAFAGA || ultimo_aviso.elapsed() < Duration::from_millis(20);
-                ultimo_aviso = Instant::now();
-                aviso_datos(match (responder, rafaga) {
-                    (true, _) => Prisa::Urgente,
-                    (false, true) => Prisa::Rafaga,
-                    (false, false) => Prisa::Normal,
-                });
             }
         });
 
@@ -386,43 +438,62 @@ impl SesionPty {
                     break;
                 }
             }
-            let _ = emisor.send(EventoPty::Terminado(codigo));
-            al_recibir(Prisa::Normal);
+            Entrega::nueva(emisor, al_recibir).terminar(codigo);
         });
 
         Ok(Self {
-            maestro: par.master,
+            extremo: Extremo::Proceso {
+                maestro: par.master,
+                matador,
+            },
             escritor,
-            matador,
             receptor,
             pid,
         })
     }
 
-    /// Identificador del proceso del shell.
+    /// Identificador del proceso del shell; las conexiones no tienen.
     pub fn pid(&self) -> Option<u32> {
         self.pid
     }
 
     /// Envía bytes al shell (teclas, texto pegado).
     pub fn escribir(&mut self, bytes: &[u8]) {
-        let _ = self.escritor.send(bytes.to_vec());
+        let bytes = match &self.extremo {
+            Extremo::Telnet(enlace) => enlace.enviar(bytes),
+            Extremo::Proceso { .. } | Extremo::Serie => bytes.to_vec(),
+        };
+        let _ = self.escritor.send(bytes);
     }
 
     /// Avisa al shell del nuevo tamaño de la ventana.
     pub fn redimensionar(&self, columnas: u16, filas: u16) {
-        let _ = self.maestro.resize(PtySize {
-            rows: filas,
-            cols: columnas,
-            pixel_width: 0,
-            pixel_height: 0,
-        });
+        match &self.extremo {
+            Extremo::Proceso { maestro, .. } => {
+                let _ = maestro.resize(PtySize {
+                    rows: filas,
+                    cols: columnas,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                });
+            }
+            Extremo::Telnet(enlace) => {
+                let _ = self.escritor.send(enlace.redimensionar(columnas, filas));
+            }
+            Extremo::Serie => {}
+        }
     }
 }
 
 impl Drop for SesionPty {
     fn drop(&mut self) {
-        let _ = self.matador.kill();
+        match &mut self.extremo {
+            Extremo::Proceso { matador, .. } => {
+                let _ = matador.kill();
+            }
+            Extremo::Telnet(enlace) => enlace.cerrar(),
+            Extremo::Serie => {}
+        }
     }
 }
 
