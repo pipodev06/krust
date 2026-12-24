@@ -58,6 +58,7 @@ fn integracion_de(configuracion: &Configuracion) -> Integracion {
     Integracion {
         avisar: configuracion.integracion_shell,
         starship: configuracion.usar_starship,
+        avisa_de_agentes: configuracion.avisos,
     }
 }
 

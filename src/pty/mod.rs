@@ -474,6 +474,13 @@ fn comando_shell(
     }
     comando.env("TERM", "xterm-256color");
     comando.env("COLORTERM", "truecolor");
+    comando.env("TERM_PROGRAM", "krust");
+    comando.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
+    if integracion.avisa_de_agentes {
+        comando.env("KRUST_AVISA", "1");
+    } else {
+        comando.env_remove("KRUST_AVISA");
+    }
     let propio = std::path::Path::new(directorio.trim());
     if !directorio.trim().is_empty() && propio.is_dir() {
         comando.cwd(propio);
@@ -513,6 +520,8 @@ pub struct Integracion {
     pub avisar: bool,
     /// Usa el prompt de Starship en PowerShell, lo active o no el perfil del usuario.
     pub starship: bool,
+    /// Krust notifica lo que hacen los agentes: sus propios avisos (hooks) pueden callar.
+    pub avisa_de_agentes: bool,
 }
 
 /// Script de PowerShell que activa Starship si está instalado y el perfil no lo hizo ya.
@@ -576,6 +585,7 @@ mod pruebas {
     const TODO: Integracion = Integracion {
         avisar: true,
         starship: true,
+        avisa_de_agentes: true,
     };
 
     #[test]
