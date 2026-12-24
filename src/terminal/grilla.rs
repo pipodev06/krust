@@ -1,9 +1,13 @@
 //! Grilla de celdas: lo que la terminal muestra en pantalla.
 
+mod bloques;
+
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use unicode_width::UnicodeWidthChar;
+
+pub use bloques::{Bloque, Marca};
 
 /// Color de una celda; se resuelve contra la paleta del tema al dibujar.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
@@ -177,19 +181,10 @@ pub struct Grilla {
     pub reflujo: bool,
     /// Marcas de prompt que anuncia el shell (OSC 133), de la más antigua a la más reciente.
     pub marcas: Vec<Marca>,
-}
-
-/// Un comando según las marcas del shell. Todas las posiciones son líneas absolutas.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Marca {
-    /// Línea donde empieza el prompt.
-    pub inicio: usize,
-    /// Línea donde termina el prompt y se escribe el comando.
-    pub comando: Option<usize>,
-    /// Línea donde empieza la salida, si el shell la anuncia.
-    pub salida: Option<usize>,
-    /// Código de salida del comando, cuando terminó y el shell lo informa.
-    pub codigo: Option<i32>,
+    /// Salidas plegadas, en orden y sin tocarse.
+    pliegues: Vec<std::ops::Range<usize>>,
+    /// Líneas que el historial ya descartó.
+    descartadas: usize,
 }
 
 /// Zona seleccionada. Cada punto es (columna, línea absoluta); la línea absoluta
@@ -304,6 +299,8 @@ impl Grilla {
             mensaje: None,
             reflujo: true,
             marcas: Vec::new(),
+            pliegues: Vec::new(),
+            descartadas: 0,
         }
     }
 
@@ -314,15 +311,10 @@ impl Grilla {
 
     /// Celda tal como se ve ahora, teniendo en cuenta lo que el usuario retrocedió.
     pub fn celda_visible(&self, columna: usize, fila: usize) -> Celda {
-        let global = self.historial.len() - self.desplazamiento + fila;
-        if global < self.historial.len() {
-            self.historial[global]
-                .get(columna)
-                .copied()
-                .unwrap_or(Celda::VACIA)
-        } else {
-            self.celda(columna, global - self.historial.len())
-        }
+        self.linea(self.linea_absoluta(fila))
+            .and_then(|celdas| celdas.get(columna))
+            .copied()
+            .unwrap_or(Celda::VACIA)
     }
 
     /// Ancho en celdas del carácter visible en esa posición: 2 si es ancho, 1 si no.
@@ -399,22 +391,6 @@ impl Grilla {
         encontradas
     }
 
-    /// Desplaza la vista para que la línea absoluta quede hacia el centro de la pantalla.
-    pub fn mostrar_linea(&mut self, absoluta: usize) {
-        if self.en_alterna() {
-            return;
-        }
-        let historial = self.historial.len() as isize;
-        let deseado = historial + (self.filas / 2) as isize - absoluta as isize;
-        self.desplazamiento = deseado.clamp(0, historial) as usize;
-    }
-
-    /// Fila de la pantalla donde se ve la línea absoluta, si está a la vista.
-    pub fn fila_visible_de(&self, absoluta: usize) -> Option<usize> {
-        let fila = (absoluta + self.desplazamiento).checked_sub(self.historial.len())?;
-        (fila < self.filas).then_some(fila)
-    }
-
     /// Líneas absolutas disponibles: el historial más la pantalla.
     pub fn total_lineas(&self) -> usize {
         self.historial.len() + self.filas
@@ -444,7 +420,7 @@ impl Grilla {
             return;
         }
         let nuevo = self.desplazamiento as isize + lineas;
-        self.desplazamiento = nuevo.clamp(0, self.historial.len() as isize) as usize;
+        self.desplazamiento = nuevo.clamp(0, self.max_desplazamiento() as isize) as usize;
     }
 
     pub fn ir_al_final(&mut self) {
@@ -453,6 +429,7 @@ impl Grilla {
 
     fn guardar_en_historial(&mut self, mut linea: Vec<Celda>) {
         if self.limite_historial == 0 {
+            self.descartar_linea();
             return;
         }
         // Las celdas vacías del final no se guardan: ahorran memoria y se leen como vacías.
@@ -466,21 +443,16 @@ impl Grilla {
         self.historial.push_back(linea);
         if self.historial.len() > self.limite_historial {
             self.historial.pop_front();
-            self.marcas.retain_mut(|m| {
-                let retroceder = |l: &mut usize| *l = l.saturating_sub(1);
-                if m.inicio == 0 {
-                    return false;
-                }
-                retroceder(&mut m.inicio);
-                m.comando = m.comando.map(|l| l.saturating_sub(1));
-                m.salida = m.salida.map(|l| l.saturating_sub(1));
-                true
-            });
-            // Todas las líneas absolutas retroceden un lugar.
-            if let Some(s) = &mut self.seleccion {
-                s.ancla.1 = s.ancla.1.saturating_sub(1);
-                s.extremo.1 = s.extremo.1.saturating_sub(1);
-            }
+            self.descartar_linea();
+        }
+    }
+
+    /// Se perdió la línea más antigua: todas las líneas absolutas retroceden un lugar.
+    fn descartar_linea(&mut self) {
+        self.descartadas += 1;
+        if let Some(s) = &mut self.seleccion {
+            s.ancla.1 = s.ancla.1.saturating_sub(1);
+            s.extremo.1 = s.extremo.1.saturating_sub(1);
         }
     }
 
@@ -556,7 +528,7 @@ impl Grilla {
         // Al cambiar el tamaño las líneas absolutas ya no coinciden con la selección.
         self.seleccion = None;
         self.cursor_guardado = self.limitar(self.cursor_guardado);
-        self.desplazamiento = self.desplazamiento.min(self.historial.len());
+        self.desplazamiento = self.desplazamiento.min(self.max_desplazamiento());
     }
 
     fn redimensionar_con_historial(&mut self, columnas: usize, filas: usize) {
@@ -662,7 +634,7 @@ impl Grilla {
         let inicio_pantalla = nuevas.len().saturating_sub(filas).min(cursor_nuevo.1);
         let pantalla = nuevas.split_off(inicio_pantalla);
         self.historial.clear();
-        self.marcas.clear();
+        self.olvidar_bloques();
         for linea in nuevas {
             self.guardar_en_historial(linea);
         }
@@ -866,7 +838,7 @@ impl Grilla {
             let primera = self.celdas[..columnas].to_vec();
             self.guardar_en_historial(primera);
             if self.desplazamiento > 0 {
-                self.desplazamiento = (self.desplazamiento + 1).min(self.historial.len());
+                self.desplazamiento = (self.desplazamiento + 1).min(self.max_desplazamiento());
             }
         }
         self.celdas.copy_within(
@@ -896,6 +868,7 @@ impl Grilla {
     pub fn mover_a(&mut self, columna: usize, fila: usize) {
         self.salto_pendiente = None;
         self.cursor = self.limitar((columna, fila));
+        self.desplegar_bajo_el_cursor();
     }
 
     pub fn guardar_cursor(&mut self) {
@@ -905,6 +878,7 @@ impl Grilla {
     pub fn restaurar_cursor(&mut self) {
         self.salto_pendiente = None;
         self.cursor = self.limitar(self.cursor_guardado);
+        self.desplegar_bajo_el_cursor();
     }
 
     /// Borra parte de la línea del cursor: 0 hasta el final, 1 desde el inicio, 2 toda.
@@ -928,7 +902,7 @@ impl Grilla {
     pub fn borrar_pantalla(&mut self, modo: usize) {
         if modo == 3 {
             self.historial.clear();
-            self.marcas.clear();
+            self.olvidar_bloques();
             self.desplazamiento = 0;
             self.seleccion = None;
             return;
@@ -940,6 +914,11 @@ impl Grilla {
             1 => 0..cursor + 1,
             _ => 0..self.celdas.len(),
         };
+        match modo {
+            0 => self.olvidar_bloques_desde(fila + 1),
+            1 => {}
+            _ => self.olvidar_bloques_desde(0),
+        }
         let blanco = self.celda_borrada();
         self.celdas[rango].fill(blanco);
     }
@@ -1036,10 +1015,6 @@ impl Grilla {
 
     // --- Selección ---
 
-    fn linea_absoluta(&self, fila_visible: usize) -> usize {
-        self.historial.len() - self.desplazamiento + fila_visible
-    }
-
     /// Celdas de una línea absoluta (del historial o de la pantalla en vivo).
     fn linea(&self, absoluta: usize) -> Option<&[Celda]> {
         if absoluta < self.historial.len() {
@@ -1118,144 +1093,6 @@ impl Grilla {
     pub fn direccion_de_enlace(&self, id: u16) -> Option<&str> {
         let posicion = usize::from(id).checked_sub(1)?;
         self.enlaces.get(posicion).map(|d| &**d)
-    }
-
-    // --- Marcas de prompt (OSC 133) ---
-
-    fn fila_absoluta_del_cursor(&self) -> usize {
-        self.historial.len() + self.cursor.1
-    }
-
-    /// `A`: empieza un prompt.
-    pub fn marcar_inicio_de_prompt(&mut self) {
-        if self.en_alterna() {
-            return;
-        }
-        let inicio = self.fila_absoluta_del_cursor();
-        if self.marcas.last().is_some_and(|m| m.inicio == inicio) {
-            return;
-        }
-        self.marcas.push(Marca {
-            inicio,
-            comando: None,
-            salida: None,
-            codigo: None,
-        });
-        // Se conservan solo las del historial que aún existe, más un margen.
-        if self.marcas.len() > 5000 {
-            self.marcas.remove(0);
-        }
-    }
-
-    /// `B`: termina el prompt; lo que sigue lo escribe el usuario.
-    pub fn marcar_fin_de_prompt(&mut self) {
-        let linea = self.fila_absoluta_del_cursor();
-        if !self.en_alterna()
-            && let Some(m) = self.marcas.last_mut()
-            && m.comando.is_none()
-        {
-            m.comando = Some(linea);
-        }
-    }
-
-    /// `C`: empieza la salida del comando.
-    pub fn marcar_inicio_de_salida(&mut self) {
-        let linea = self.fila_absoluta_del_cursor();
-        if !self.en_alterna()
-            && let Some(m) = self.marcas.last_mut()
-        {
-            m.salida = Some(linea);
-        }
-    }
-
-    /// `D`: terminó el comando, con su código de salida si se informa.
-    pub fn marcar_fin_de_comando(&mut self, codigo: Option<i32>) {
-        if !self.en_alterna()
-            && let Some(m) = self.marcas.last_mut()
-            && m.codigo.is_none()
-        {
-            m.codigo = codigo;
-        }
-    }
-
-    /// La marca del comando que se escribe en la fila visible indicada. Un prompt puede ocupar varias
-    /// líneas (Starship empieza con una en blanco): cuenta la última.
-    pub fn marca_en_fila_visible(&self, fila: usize) -> Option<Marca> {
-        if self.en_alterna() {
-            return None;
-        }
-        let absoluta = self.linea_absoluta(fila);
-        self.marcas
-            .iter()
-            .rev()
-            .find(|m| m.comando.unwrap_or(m.inicio) == absoluta)
-            .copied()
-    }
-
-    /// Lleva el prompt anterior (o el siguiente) a la primera fila de la vista.
-    /// Pasado el último, vuelve a la pantalla en vivo.
-    pub fn saltar_marca(&mut self, adelante: bool) {
-        if self.en_alterna() {
-            return;
-        }
-        let arriba = self.historial.len() - self.desplazamiento;
-        let destino = if adelante {
-            self.marcas.iter().map(|m| m.inicio).find(|&l| l > arriba)
-        } else {
-            self.marcas
-                .iter()
-                .rev()
-                .map(|m| m.inicio)
-                .find(|&l| l < arriba)
-        };
-        match destino {
-            // Un prompt que ya está en la pantalla en vivo no puede quedar arriba del todo.
-            Some(linea) if adelante && linea >= self.historial.len() => self.ir_al_final(),
-            Some(linea) => {
-                let desplazamiento = self.historial.len() as isize - linea as isize;
-                self.desplazamiento =
-                    desplazamiento.clamp(0, self.historial.len() as isize) as usize;
-            }
-            None if adelante => self.ir_al_final(),
-            None => {}
-        }
-    }
-
-    /// Selecciona la salida del último comando que tuvo alguna; devuelve si encontró una.
-    pub fn seleccionar_ultima_salida(&mut self) -> bool {
-        if self.en_alterna() {
-            return false;
-        }
-        let fin_pantalla = self.fila_absoluta_del_cursor();
-        for (i, m) in self.marcas.iter().enumerate().rev() {
-            let desde = match (m.salida, m.comando) {
-                (Some(s), _) => s,
-                (None, Some(c)) => {
-                    let mut f = c;
-                    while self.fila_envuelta(f) {
-                        f += 1;
-                    }
-                    f + 1
-                }
-                _ => continue,
-            };
-            let mut hasta = self.marcas.get(i + 1).map_or(fin_pantalla, |n| n.inicio);
-            let en_blanco = |g: &Self, l: usize| {
-                g.linea(l)
-                    .is_none_or(|celdas| celdas.iter().all(|c| c.caracter == ' '))
-            };
-            while hasta > desde && en_blanco(self, hasta - 1) {
-                hasta -= 1;
-            }
-            if hasta > desde {
-                self.seleccion = Some(Seleccion {
-                    ancla: (0, desde),
-                    extremo: (self.columnas.saturating_sub(1), hasta - 1),
-                });
-                return true;
-            }
-        }
-        false
     }
 
     /// La fila absoluta continúa en la siguiente porque el texto se partió por el ancho.

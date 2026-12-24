@@ -138,6 +138,7 @@ Maqueta HTML aprobada el 2026-12-10 (ventana principal oscura y clara, paneles d
 - [x] Los perfiles SSH automáticos siguen las líneas `Include` de `~/.ssh/config` (comodines `*` y `?` en el nombre del archivo, hasta 5 niveles).
 - [x] Paleta de comandos (Ctrl+Mayús+P) con filtro sin tildes y renombrar pestañas (doble clic o Ctrl+Mayús+R; vacío vuelve al título automático).
 - [x] Marcas de prompt (OSC 133): PowerShell y cmd las emiten; barrita en el margen (verde/roja/gris según el código de salida), saltar entre prompts (Ctrl+Alt+↑/↓) y copiar la salida del último comando (Ctrl+Mayús+O).
+- [x] Bloques de comandos: la fila del comando muestra cuánto tardó (desde 1 s; al acercar el puntero, siempre) y botones para plegar la salida (Ctrl+Mayús+J), copiarla o escribir otra vez el comando. Repetir no pulsa Intro: el texto sale de la pantalla y un programa pudo falsearlo. PowerShell anuncia el inicio de la ejecución; cmd no puede, así que no muestra duración.
 - [x] Hipervínculos OSC 8 (Ctrl+clic; solo http, https, mailto y file) y OSC 52 de escritura al portapapeles (opción `permitir_osc52`; nunca responde a la lectura).
 - [x] Vista «Git» del panel lateral (solo lectura): rama, adelante/atrás, archivos cambiados y últimos commits de la carpeta del panel con foco.
 - [x] Zoom de panel (Ctrl+Mayús+Z): el panel enfocado ocupa toda la pestaña; los demás siguen vivos. Se restaura al repetirlo, al mover el foco, dividir o cerrar.

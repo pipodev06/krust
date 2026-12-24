@@ -612,7 +612,8 @@ if (Get-Module PSReadLine) { \
 Set-PSReadLineOption -ContinuationPrompt '>> ' -ExtraPromptLineCount 0 } }; ";
 
 /// Script de PowerShell que envuelve el `prompt` del usuario para anunciar la carpeta
-/// actual (OSC 9;9) y las marcas de prompt (OSC 133) antes de cada línea de comandos. No modifica ningún archivo.
+/// actual (OSC 9;9) y las marcas de prompt (OSC 133) antes de cada línea de comandos, y la lectura
+/// de la línea para anunciar cuándo empieza a ejecutarse. No modifica ningún archivo.
 // El `Write-Error` silencioso devuelve a `$?` su valor, que el prompt del usuario puede mostrar.
 const SCRIPT_POWERSHELL: &str = "\
 $global:__krust_prompt = $function:prompt; \
@@ -626,7 +627,13 @@ $m = $e + ']133;D;' + $(if ($ok) { 0 } else { 1 }) + $st + $e + ']133;A' + $st; 
 if ($l.Provider.Name -eq 'FileSystem') { \
 $m += $e + ']9;9;' + $q + $l.ProviderPath + $q + $st \
 }; \
-return ($m + $r + $e + ']133;B' + $st) }";
+return ($m + $r + $e + ']133;B' + $st) }; \
+if ($function:PSConsoleHostReadLine) { \
+$global:__krust_leer = $function:PSConsoleHostReadLine; \
+function global:PSConsoleHostReadLine { \
+$linea = & $global:__krust_leer; \
+[Console]::Write([char]27 + ']133;C' + [char]27 + '\\'); \
+return $linea } }";
 
 /// Activa el aviso de carpeta actual en los shells que lo permiten sin tocar archivos del usuario.
 fn integrar_shell(comando: &mut CommandBuilder, nombre: &str, integracion: Integracion) {

@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use super::bloques;
 use super::enlaces::{self, Destino, Enlace};
 use eframe::egui::{self, Align2, Color32, FontId, PointerButton, Pos2, Rect, Sense, Stroke, Vec2};
 
@@ -298,26 +299,6 @@ pub fn dibujar(
         }
     }
 
-    // Una barrita en el margen marca dónde se escribió cada comando: verde si el comando salió bien,
-    // roja si falló y gris si aún no se sabe.
-    if !grilla.marcas.is_empty() && apariencia.margen >= 6.0 {
-        for fila in 0..filas {
-            if let Some(marca) = grilla.marca_en_fila_visible(fila) {
-                let color = match marca.codigo {
-                    Some(0) => paleta.exito,
-                    Some(_) => paleta.peligro,
-                    None => paleta.texto_tenue,
-                };
-                let y = origen.y + fila as f32 * alto_celda + 2.0;
-                let barra = Rect::from_min_size(
-                    Pos2::new(area.min.x + 2.0, y),
-                    Vec2::new(3.0, (alto_celda - 4.0).max(2.0)),
-                );
-                pintor.rect_filled(barra, 1.5, color);
-            }
-        }
-    }
-
     if grilla.hay_seleccion() {
         let velo = paleta.primario.gamma_multiply(0.35);
         for fila in 0..filas {
@@ -344,11 +325,12 @@ pub fn dibujar(
     if grilla.cursor_visible
         && grilla.desplazamiento() == 0
         && col_cursor < columnas
-        && fila_cursor < filas
+        && let Some(fila_visible) = grilla.fila_visible_del_cursor()
+        && fila_visible < filas
     {
         let esquina = Pos2::new(
             origen.x + col_cursor as f32 * ancho_celda,
-            origen.y + fila_cursor as f32 * alto_celda,
+            origen.y + fila_visible as f32 * alto_celda,
         );
         let rect_cursor = Rect::from_min_size(esquina, Vec2::new(ancho_celda, alto_celda));
         let forma = grilla.forma_cursor_app.unwrap_or(apariencia.cursor_forma);
@@ -398,6 +380,17 @@ pub fn dibujar(
     }
 
     dibujar_barra(&pintor, area, grilla, paleta);
+    if columnas > 0 && filas > 0 {
+        let g = Geometria {
+            area,
+            origen,
+            ancho_celda,
+            alto_celda,
+            columnas,
+            filas,
+        };
+        bloques::dibujar(ui, &pintor, grilla, paleta, &g, estado);
+    }
     dimensiones
 }
 
@@ -486,13 +479,13 @@ fn objetivo_de_direccion(direccion: &str) -> Option<enlaces::Objetivo> {
 }
 
 /// Medidas del área dibujada, necesarias para traducir el ratón a celdas.
-struct Geometria {
-    area: Rect,
-    origen: Pos2,
-    ancho_celda: f32,
-    alto_celda: f32,
-    columnas: usize,
-    filas: usize,
+pub(super) struct Geometria {
+    pub area: Rect,
+    pub origen: Pos2,
+    pub ancho_celda: f32,
+    pub alto_celda: f32,
+    pub columnas: usize,
+    pub filas: usize,
 }
 
 impl Geometria {
@@ -683,7 +676,7 @@ fn manejar_raton(ui: &egui::Ui, respuesta: &egui::Response, grilla: &mut Grilla,
 
 /// Indicador de posición dentro del historial, visible solo si hay historial.
 fn dibujar_barra(pintor: &egui::Painter, area: Rect, grilla: &Grilla, paleta: &Paleta) {
-    let historial = grilla.lineas_historial();
+    let historial = grilla.max_desplazamiento();
     if historial == 0 || grilla.en_alterna() {
         return;
     }

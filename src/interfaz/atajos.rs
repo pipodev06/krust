@@ -37,6 +37,8 @@ pub enum Orden {
     Marca(i8),
     /// Selecciona y copia la salida del último comando.
     CopiarSalida,
+    /// Oculta la salida del último comando terminado, o la vuelve a mostrar.
+    PlegarSalida,
     /// Cambia el tamaño de la fuente: +1, -1 o 0 para volver al tamaño por defecto.
     Zoom(i8),
     /// Nueva pestaña con el perfil número `n` (empezando en 0).
@@ -113,6 +115,7 @@ const DEFINICIONES: &[Definicion] = &[
     d("prompt_anterior", "ctrl+alt+arriba", Orden::Marca(-1)),
     d("prompt_siguiente", "ctrl+alt+abajo", Orden::Marca(1)),
     d("copiar_salida", "ctrl+shift+o", Orden::CopiarSalida),
+    d("plegar_salida", "ctrl+shift+j", Orden::PlegarSalida),
     d("zoom_mas", "ctrl+mas", Orden::Zoom(1)),
     d("zoom_mas_alterno", "ctrl+igual", Orden::Zoom(1)),
     d("zoom_menos", "ctrl+menos", Orden::Zoom(-1)),
@@ -201,6 +204,7 @@ fn etiqueta(orden: Orden) -> Option<&'static str> {
         Orden::Marca(-1) => "Ir al prompt anterior",
         Orden::Marca(_) => "Ir al prompt siguiente",
         Orden::CopiarSalida => "Copiar la salida del último comando",
+        Orden::PlegarSalida => "Plegar o desplegar la última salida",
         Orden::Zoom(1) => "Aumentar la fuente",
         Orden::Zoom(-1) => "Reducir la fuente",
         Orden::Zoom(_) => "Restablecer el tamaño de la fuente",

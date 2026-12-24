@@ -6,6 +6,7 @@ mod ajustes;
 mod arbol_git;
 mod atajos;
 mod avisos;
+mod bloques;
 mod busqueda;
 mod comandos;
 mod comparar;
@@ -961,6 +962,14 @@ impl AplicacionKrust {
                     && let Some(texto) = panel.grilla.texto_seleccionado()
                 {
                     ctx.copy_text(texto);
+                }
+            }
+            Orden::PlegarSalida => {
+                let id = self.pestanas[self.activa].enfocado;
+                if let Some(panel) = self.paneles.get_mut(&id)
+                    && !panel.grilla.alternar_ultimo_pliegue()
+                {
+                    self.mostrar_nota(ctx, "No hay ninguna salida que plegar.");
                 }
             }
             Orden::Zoom(paso) => {

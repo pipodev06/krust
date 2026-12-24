@@ -772,9 +772,7 @@ mod pruebas {
         let mut g = Grilla::nueva(20, 6);
         let mut e = Emulador::nuevo();
         e.procesar(&mut g, b"\x1b]133;A\x1b\\\r\n~\r\n> \x1b]133;B\x1b\\ls");
-        let filas: Vec<usize> = (0..6)
-            .filter(|f| g.marca_en_fila_visible(*f).is_some())
-            .collect();
+        let filas: Vec<usize> = g.bloques_visibles().iter().map(|b| b.fila).collect();
         assert_eq!(filas, [2]);
     }
 
