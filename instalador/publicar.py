@@ -4,7 +4,7 @@ Uso: python instalador/publicar.py 0.2.0 [archivo con las novedades]
 
 Antes hay que subir la etiqueta v0.2.0 y esperar a que termine el flujo «Instalador». Necesita `gh`
 con la sesión iniciada y `rsign` (cargo install rsign2). La llave privada se lee de
-~/.krust/llave-privada.key, o de donde indique KRUST_LLAVE, y nunca sale de este equipo.
+~/.krust/krust.key, o de donde indique KRUST_LLAVE, y nunca sale de este equipo.
 """
 
 import json
@@ -32,9 +32,7 @@ def main() -> int:
         return 1
     version, etiqueta = sys.argv[1], f"v{sys.argv[1]}"
     novedades = Path(sys.argv[2]).resolve() if len(sys.argv) == 3 else None
-    privada = Path(
-        os.environ.get("KRUST_LLAVE", Path.home() / ".krust" / "llave-privada.key")
-    )
+    privada = Path(os.environ.get("KRUST_LLAVE", Path.home() / ".krust" / "krust.key"))
     publica = (CARPETA / "llave-publica.txt").read_text(encoding="utf-8").strip()
     faltan = [
         aviso

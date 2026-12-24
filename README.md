@@ -50,7 +50,7 @@ Para publicar una versión:
 1. Subir el número en `Cargo.toml` y la etiqueta `vX.Y.Z`. GitHub Actions genera el instalador, sin publicarlo.
 2. `python instalador/publicar.py X.Y.Z` lo firma en tu equipo y lo publica en GitHub.
 
-La primera vez hace falta crear la llave (`cargo install rsign2` y `rsign generate -p publica.txt -s ~/.krust/llave-privada.key`) y copiar la última línea de `publica.txt` a `instalador/llave-publica.txt`. Guarda una copia de la llave privada fuera del repositorio: sin ella, los Krust ya instalados no aceptarán más actualizaciones.
+La primera vez hace falta crear la llave (`cargo install rsign2` y `rsign generate -p ~/.krust/krust.key.pub -s ~/.krust/krust.key`) y copiar la última línea de `krust.key.pub` a `instalador/llave-publica.txt`. Guarda una copia de la llave privada fuera del repositorio: sin ella, los Krust ya instalados no aceptarán más actualizaciones.
 
 ## Desarrollar
 
