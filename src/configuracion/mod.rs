@@ -217,6 +217,8 @@ pub struct Configuracion {
     pub visor: bool,
     /// Preguntar antes de pegar un comando que parece peligroso.
     pub revisar_pegado: bool,
+    /// Avisar si en un panel se lanza un programa que parece peligroso.
+    pub vigilar_procesos: bool,
     /// Pide confirmación al cerrar si hay algo en uso (un programa corriendo, SSH, varios paneles).
     pub confirmar_cierre: bool,
     /// Deja que los programas copien al portapapeles con OSC 52 (útil por SSH y en tmux).
@@ -264,6 +266,7 @@ impl Default for Configuracion {
             editor: String::new(),
             visor: true,
             revisar_pegado: true,
+            vigilar_procesos: true,
             confirmar_cierre: true,
             permitir_osc52: true,
             avisos: true,
@@ -337,6 +340,9 @@ visor = true
 
 # Preguntar antes de pegar un comando que parece peligroso.
 revisar_pegado = true
+
+# Avisar si en una terminal se lanza un programa que parece peligroso.
+vigilar_procesos = true
 
 # Editor para las demás rutas, y para el botón «Abrir en el editor» del visor. Vacío: el programa asociado del sistema.
 # Ejemplo: editor = \"code.cmd -g {archivo}:{linea}:{columna}\"

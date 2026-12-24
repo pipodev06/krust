@@ -1177,6 +1177,10 @@ impl Ajustes {
                 ui.checkbox(&mut b.revisar_pegado, "Preguntar si parecen peligrosos");
                 ui.end_row();
 
+                ui.label("Programas lanzados");
+                ui.checkbox(&mut b.vigilar_procesos, "Avisar si parecen peligrosos");
+                ui.end_row();
+
                 ui.label("Ctrl+clic en un archivo");
                 ui.checkbox(
                     &mut b.visor,
@@ -1211,6 +1215,7 @@ impl Ajustes {
             b.avisos = d.avisos;
             b.visor = d.visor;
             b.revisar_pegado = d.revisar_pegado;
+            b.vigilar_procesos = d.vigilar_procesos;
             b.editor = d.editor;
         });
     }

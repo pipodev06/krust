@@ -29,7 +29,7 @@ pub use tema::es_color_valido;
 pub use ventanas::{Ventanas, base_de_ventana};
 mod vista_terminal;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -40,6 +40,7 @@ use eframe::egui;
 use crate::argumentos::Argumentos;
 use crate::configuracion::{AnchoPestanas, Conexion, Configuracion, Perfil, falta_powershell_7};
 use crate::proyectos::Proyecto;
+use crate::riesgos;
 use crate::sesion::{Guardian, NodoGuardado, PestanaGuardada, Sesion};
 use agentes::Cuenta;
 use atajos::{Orden, Tabla};
@@ -63,6 +64,13 @@ struct Pestana {
     ampliado: Option<usize>,
     /// Nombre puesto por el usuario; sin él, el título sale de la carpeta o del programa.
     nombre: Option<String>,
+}
+
+/// Lo que corre en los paneles y lo que de eso parece peligroso, con el proceso de su panel.
+#[derive(Default)]
+struct EnPaneles {
+    examen: crate::pty::Examen,
+    riesgos: Vec<(u32, riesgos::Hallazgo)>,
 }
 
 /// Una pestaña camino a otra ventana, con sus paneles vivos.
@@ -163,8 +171,12 @@ pub struct AplicacionKrust {
     /// Centro horizontal de cada pestaña en la barra.
     centros: Vec<f32>,
     /// Consulta en marcha de los programas de cada shell, y cuándo se hizo la última.
-    procesos: Option<Consulta<HashMap<u32, Vec<String>>>>,
+    procesos: Option<Consulta<EnPaneles>>,
     procesos_en: Instant,
+    /// Procesos que ya se revisaron.
+    procesos_vistos: HashSet<u32>,
+    /// Cuándo se avisó por última vez de cada riesgo en cada panel.
+    riesgos_avisados: HashMap<(usize, riesgos::Tipo), Instant>,
     /// Sesiones de esta ventana en este cuadro, y las que tienen un agente.
     filas: Vec<lateral::FilaSesion>,
     agentes: Vec<lateral::FilaSesion>,
@@ -310,6 +322,8 @@ impl AplicacionKrust {
             centros: Vec::new(),
             procesos: None,
             procesos_en: Instant::now(),
+            procesos_vistos: HashSet::new(),
+            riesgos_avisados: HashMap::new(),
             filas: Vec::new(),
             agentes: Vec::new(),
             agentes_de_otras: Vec::new(),
@@ -1564,13 +1578,16 @@ impl AplicacionKrust {
     }
 
     /// Mira de vez en cuando qué programas corren en los paneles con actividad, para saber en
-    /// cuáles hay un agente.
-    fn vigilar_agentes(&mut self, ctx: &egui::Context) {
+    /// cuáles hay un agente y avisar de lo que parezca peligroso.
+    fn vigilar_procesos(&mut self, ctx: &egui::Context) {
         const CADA: Duration = Duration::from_secs(2);
         const ACTIVO: Duration = Duration::from_secs(10);
         if let Some(resultado) = self.procesos.as_mut().and_then(Consulta::tomar) {
             self.procesos = None;
-            let programas = resultado.unwrap_or_default();
+            let EnPaneles { examen, riesgos } = resultado.unwrap_or_default();
+            self.procesos_vistos = examen.vistos;
+            self.avisar_riesgos(ctx, riesgos);
+            let programas = examen.programas;
             let mut nuevos = Vec::new();
             for (id, panel) in &mut self.paneles {
                 // Los que llegaron de otra ventana después de la consulta no están en ella.
@@ -1594,9 +1611,41 @@ impl AplicacionKrust {
         }
         self.procesos_en = Instant::now();
         let pids: Vec<u32> = self.paneles.values().filter_map(Panel::pid).collect();
+        let vigilar = self.configuracion.vigilar_procesos;
+        let vistos = std::mem::take(&mut self.procesos_vistos);
         self.procesos = Some(Consulta::nueva(ctx, move || {
-            Some(crate::pty::programas_dentro(&pids))
+            let examen = crate::pty::examinar(&pids, vigilar.then_some(vistos));
+            let riesgos = examen
+                .nuevos
+                .iter()
+                .filter_map(|l| Some((l.raiz, riesgos::revisar_proceso(&l.ruta, &l.argumentos)?)))
+                .collect();
+            Some(EnPaneles { examen, riesgos })
         }));
+    }
+
+    /// Avisa de los procesos que parecen peligrosos; el clic lleva a su panel. Solo avisa: detenerlos
+    /// es decisión del usuario.
+    fn avisar_riesgos(&mut self, ctx: &egui::Context, riesgos: Vec<(u32, riesgos::Hallazgo)>) {
+        // Un programa puede lanzar el mismo muchas veces seguidas.
+        const PAUSA: Duration = Duration::from_secs(60);
+        for (pid, hallazgo) in riesgos {
+            let Some((&id, _)) = self.paneles.iter().find(|(_, p)| p.pid() == Some(pid)) else {
+                continue;
+            };
+            let clave = (id, hallazgo.tipo);
+            let reciente = self.riesgos_avisados.get(&clave);
+            if reciente.is_some_and(|antes| antes.elapsed() < PAUSA) {
+                continue;
+            }
+            self.riesgos_avisados.insert(clave, Instant::now());
+            avisos::mostrar(
+                ctx,
+                &format!("Posible riesgo: {}", hallazgo.tipo.titulo()),
+                &format!("{} {}", hallazgo.tipo.motivo(), hallazgo.detalle),
+                id,
+            );
+        }
     }
 
     /// Los cambios del agente de ese panel se cuentan desde ahora.
@@ -2410,7 +2459,7 @@ impl AplicacionKrust {
             }
         }
 
-        self.vigilar_agentes(ctx);
+        self.vigilar_procesos(ctx);
         self.revisar_avisos(ctx, ventana);
         if self.lateral.visible || self.paneles.values().any(|p| p.agente.is_some()) {
             self.filas = self.calcular_filas();

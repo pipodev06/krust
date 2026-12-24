@@ -7,7 +7,7 @@
 mod conexion;
 mod telnet;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -140,32 +140,74 @@ pub fn programas_hijos(pids: &[u32]) -> HashMap<u32, Vec<String>> {
 /// El programa de cada panel y todos los que cuelgan de él, del más cercano al más lejano: un agente
 /// suele correr dentro de `node` o de otro lanzador, o ser el programa del perfil. No incluye los
 /// que ya no existen; si la consulta falla, devuelve vacío.
-pub fn programas_dentro(pids: &[u32]) -> HashMap<u32, Vec<String>> {
+///
+/// Con `vistos`, trae también lo que se lanzó desde el examen que lo devolvió.
+pub fn examinar(pids: &[u32], vistos: Option<HashSet<u32>>) -> Examen {
+    let mut examen = Examen::default();
     if pids.is_empty() {
-        return HashMap::new();
+        return examen;
     }
     let procesos = procesos_del_sistema();
-    pids.iter()
-        .filter_map(|&pid| Some((pid, programa_y_descendientes(&procesos, pid)?)))
-        .collect()
+    for &raiz in pids {
+        let Some(dentro) = programa_y_descendientes(&procesos, raiz) else {
+            continue;
+        };
+        if let Some(vistos) = &vistos {
+            // El primero es el programa del perfil, que lo eligió el usuario.
+            for proceso in &dentro[1..] {
+                examen.vistos.insert(proceso.pid);
+                if !vistos.contains(&proceso.pid)
+                    && let Some((ruta, argumentos)) = detalle_de_proceso(proceso.pid)
+                {
+                    examen.nuevos.push(Lanzado {
+                        raiz,
+                        ruta,
+                        argumentos,
+                    });
+                }
+            }
+        }
+        let nombres = dentro.iter().map(|p| p.nombre.clone()).collect();
+        examen.programas.insert(raiz, nombres);
+    }
+    examen
 }
 
-fn programa_y_descendientes(procesos: &[Proceso], pid: u32) -> Option<Vec<String>> {
+/// Lo que corre en los paneles, según el proceso principal de cada uno.
+#[derive(Default)]
+pub struct Examen {
+    pub programas: HashMap<u32, Vec<String>>,
+    pub nuevos: Vec<Lanzado>,
+    /// Procesos ya mirados, para el examen siguiente.
+    pub vistos: HashSet<u32>,
+}
+
+/// Un proceso que apareció en un panel.
+pub struct Lanzado {
+    /// Proceso principal del panel.
+    pub raiz: u32,
+    /// Ejecutable; vacía si no se pudo leer.
+    pub ruta: String,
+    /// Con el programa en el primer lugar.
+    pub argumentos: Vec<String>,
+}
+
+fn programa_y_descendientes(procesos: &[Proceso], pid: u32) -> Option<Vec<&Proceso>> {
     let propio = procesos.iter().find(|p| p.pid == pid)?;
     let mut vistos = vec![pid];
-    let mut nombres = vec![propio.nombre.clone()];
+    let mut dentro = vec![propio];
     let mut n = 0;
     while n < vistos.len() {
         for p in procesos {
             // Un número de proceso se puede repetir: sin esto, dos podrían ser padres entre sí.
             if p.padre == vistos[n] && !vistos.contains(&p.pid) {
                 vistos.push(p.pid);
-                nombres.push(p.nombre.clone());
+                dentro.push(p);
             }
         }
         n += 1;
     }
-    Some(nombres)
+    Some(dentro)
 }
 
 /// Hay otro Krust abierto aparte de este (no otra ventana suya, sino otro proceso).
@@ -314,6 +356,138 @@ fn procesos_del_sistema() -> Vec<Proceso> {
             })
         })
         .collect()
+}
+
+/// Ejecutable y argumentos de un proceso; `None` si ya terminó o el sistema no deja verlo.
+#[cfg(windows)]
+fn detalle_de_proceso(pid: u32) -> Option<(String, Vec<String>)> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenProcess(permiso: u32, heredar: i32, pid: u32) -> isize;
+        fn QueryFullProcessImageNameW(
+            proceso: isize,
+            formato: u32,
+            ruta: *mut u16,
+            letras: *mut u32,
+        ) -> i32;
+        fn CloseHandle(objeto: isize) -> i32;
+    }
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtQueryInformationProcess(
+            proceso: isize,
+            clase: u32,
+            datos: *mut u64,
+            tamano: u32,
+            usado: *mut u32,
+        ) -> i32;
+    }
+    const CONSULTA_LIMITADA: u32 = 0x1000;
+    const LINEA_DE_COMANDOS: u32 = 60;
+    /// Donde empieza el texto: después de un `UNICODE_STRING`.
+    const CABECERA: usize = 2 * size_of::<usize>();
+
+    let mut ruta = vec![0u16; 32_768];
+    let mut letras = ruta.len() as u32;
+    // La línea más larga que admite Windows (64 KiB) y su cabecera.
+    let mut datos = vec![0u64; 8_200];
+    let tamano = size_of_val(datos.as_slice()) as u32;
+    // SAFETY: los tamaños que se pasan son los de los vectores, así que el sistema no escribe fuera
+    // de ellos; el proceso se comprueba antes de usarlo y se cierra una vez.
+    let leida = unsafe {
+        let proceso = OpenProcess(CONSULTA_LIMITADA, 0, pid);
+        if proceso == 0 {
+            return None;
+        }
+        if QueryFullProcessImageNameW(proceso, 0, ruta.as_mut_ptr(), &mut letras) == 0 {
+            letras = 0;
+        }
+        let estado = NtQueryInformationProcess(
+            proceso,
+            LINEA_DE_COMANDOS,
+            datos.as_mut_ptr(),
+            tamano,
+            &mut 0,
+        );
+        CloseHandle(proceso);
+        estado >= 0
+    };
+    if !leida {
+        return None;
+    }
+    let bytes: Vec<u8> = datos.iter().flat_map(|d| d.to_le_bytes()).collect();
+    // Los primeros dos bytes de `UNICODE_STRING` son el largo del texto en bytes.
+    let largo = usize::from(u16::from_le_bytes([bytes[0], bytes[1]]));
+    let linea: Vec<u16> = bytes
+        .get(CABECERA..CABECERA + largo)?
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|par| u16::from_le_bytes(*par))
+        .collect();
+    Some((
+        String::from_utf16_lossy(&ruta[..letras as usize]),
+        partir_linea(&String::from_utf16_lossy(&linea)),
+    ))
+}
+
+#[cfg(not(windows))]
+fn detalle_de_proceso(pid: u32) -> Option<(String, Vec<String>)> {
+    let ruta = std::fs::read_link(format!("/proc/{pid}/exe"))
+        .map(|r| r.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if let Ok(bytes) = std::fs::read(format!("/proc/{pid}/cmdline")) {
+        let texto = String::from_utf8_lossy(&bytes);
+        let argumentos = texto.trim_end_matches('\0').split('\0');
+        return Some((ruta, argumentos.map(str::to_owned).collect()));
+    }
+    // macOS no tiene `/proc`.
+    let salida = std::process::Command::new("ps")
+        .args(["-o", "args=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    let linea = String::from_utf8_lossy(&salida.stdout);
+    Some((ruta, linea.split_whitespace().map(str::to_owned).collect()))
+}
+
+/// Separa los argumentos como los programas de Windows: las comillas agrupan y `\"` es una comilla.
+#[cfg(any(windows, test))]
+fn partir_linea(linea: &str) -> Vec<String> {
+    let mut argumentos = Vec::new();
+    let mut actual = String::new();
+    // Un argumento vacío entre comillas también cuenta.
+    let (mut empezado, mut entre_comillas) = (false, false);
+    let mut letras = linea.chars().peekable();
+    while let Some(c) = letras.next() {
+        match c {
+            '\\' => {
+                let mut barras = 1;
+                while letras.next_if_eq(&'\\').is_some() {
+                    barras += 1;
+                }
+                let ante_comilla = letras.peek() == Some(&'"');
+                let quedan = if ante_comilla { barras / 2 } else { barras };
+                actual.extend(std::iter::repeat_n('\\', quedan));
+                if ante_comilla && barras % 2 == 1 {
+                    letras.next();
+                    actual.push('"');
+                }
+            }
+            '"' => entre_comillas = !entre_comillas,
+            ' ' | '\t' if !entre_comillas => {
+                if std::mem::take(&mut empezado) {
+                    argumentos.push(std::mem::take(&mut actual));
+                }
+                continue;
+            }
+            c => actual.push(c),
+        }
+        empezado = true;
+    }
+    if empezado {
+        argumentos.push(actual);
+    }
+    argumentos
 }
 
 /// Windows hereda de padres a hijos la orden de ignorar Ctrl+C. Si Krust se abrió desde un programa
@@ -698,6 +872,53 @@ mod pruebas {
         assert!(programas_entre(&procesos, &[10]).is_empty());
         procesos.push(p(13, 11, "vim.exe"));
         assert_eq!(programas_entre(&procesos, &[10])[&10], ["vim.exe"]);
+    }
+
+    #[test]
+    fn separa_los_argumentos_como_windows() {
+        let casos: [(&str, &[&str]); 4] = [
+            (
+                r#""C:\Mis cosas\a.exe" -x  "b c""#,
+                &["C:\\Mis cosas\\a.exe", "-x", "b c"],
+            ),
+            (
+                r#"bash -c "echo \"a b\"" "" fin"#,
+                &["bash", "-c", "echo \"a b\"", "", "fin"],
+            ),
+            (r#"rd "C:\\" /s"#, &["rd", "C:\\", "/s"]),
+            ("  ", &[]),
+        ];
+        for (linea, esperado) in casos {
+            assert_eq!(super::partir_linea(linea), esperado, "{linea}");
+        }
+    }
+
+    #[test]
+    fn trae_una_sola_vez_lo_que_se_lanza_en_un_panel() {
+        #[cfg(windows)]
+        let mut padre = std::process::Command::new("cmd")
+            .args(["/c", "ping -n 8 127.0.0.1 > nul"])
+            .spawn()
+            .unwrap();
+        #[cfg(not(windows))]
+        let mut padre = std::process::Command::new("sh")
+            .args(["-c", "sleep 8; true"])
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        let pids = [padre.id()];
+        let primero = super::examinar(&pids, Some(HashSet::new()));
+        let segundo = super::examinar(&pids, Some(primero.vistos.clone()));
+        let _ = padre.kill();
+        let _ = padre.wait();
+        let lanzado = primero
+            .nuevos
+            .iter()
+            .find(|l| l.argumentos.iter().any(|a| a == "8"))
+            .expect("debe traer el programa con sus argumentos");
+        assert_eq!(lanzado.raiz, pids[0]);
+        assert!(!lanzado.ruta.is_empty());
+        assert!(segundo.nuevos.is_empty() && !segundo.programas.is_empty());
     }
 
     #[test]
