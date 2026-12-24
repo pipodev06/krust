@@ -7,6 +7,7 @@ con la sesión iniciada y `rsign` (cargo install rsign2). La llave privada se le
 ~/.krust/krust.key, o de donde indique KRUST_LLAVE, y nunca sale de este equipo.
 """
 
+import getpass
 import json
 import os
 import re
@@ -24,6 +25,60 @@ def leer(*orden: str) -> str:
     return subprocess.run(
         orden, check=True, capture_output=True, encoding="utf-8"
     ).stdout.strip()
+
+
+def pedir_clave(pregunta: str) -> str:
+    """Pide la contraseña mostrando un asterisco por letra (con Python 3.14 o posterior)."""
+    if sys.version_info >= (3, 14):
+        return getpass.getpass(pregunta, echo_char="*")
+    return getpass.getpass(pregunta)
+
+
+def firmar(orden: list[str]) -> bool:
+    """Ejecuta `rsign`. En Windows la contraseña se pide aquí, porque él no muestra lo que se escribe.
+
+    `rsign` solo la lee del teclado: se le deja escrita en la consola. Así no pasa por la línea de
+    comandos, que otros programas pueden ver.
+    """
+    if os.name != "nt":
+        return subprocess.run(orden).returncode == 0
+
+    import ctypes
+    from ctypes import wintypes
+
+    class Tecla(ctypes.Structure):
+        """`INPUT_RECORD` con un `KEY_EVENT_RECORD`."""
+
+        _fields_ = [
+            ("tipo", wintypes.WORD),
+            ("pulsada", wintypes.BOOL),
+            ("veces", wintypes.WORD),
+            ("tecla", wintypes.WORD),
+            ("codigo", wintypes.WORD),
+            ("letra", wintypes.WORD),
+            ("control", wintypes.DWORD),
+        ]
+
+    clave = pedir_clave("Contraseña de la llave: ") + "\r"
+    unidades = memoryview(clave.encode("utf-16-le")).cast("H")
+    teclas = (Tecla * len(unidades))(*(Tecla(1, 1, 1, 0, 0, u, 0) for u in unidades))
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    leer_y_escribir, compartir, existente = 0xC0000000, 3, 3
+    consola = wintypes.HANDLE(
+        kernel32.CreateFileW("CONIN$", leer_y_escribir, compartir, None, existente, 0, None)
+    )
+    try:
+        escritas = wintypes.DWORD()
+        if not kernel32.WriteConsoleInputW(
+            consola, teclas, len(teclas), ctypes.byref(escritas)
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return subprocess.run(orden).returncode == 0
+    finally:
+        # Si `rsign` no llegó a leerla, no debe quedar escrita para lo que venga después.
+        kernel32.FlushConsoleInputBuffer(consola)
+        kernel32.CloseHandle(consola)
 
 
 def main() -> int:
@@ -78,11 +133,10 @@ def main() -> int:
         nombre = f"krust-{version}-instalador.exe"
         instalador = Path(temporal) / nombre
         firma = Path(temporal) / f"{nombre}.minisig"
-        subprocess.run(
-            ["rsign", "sign", "-s", str(privada), "-t", nombre]
-            + ["-x", str(firma), str(instalador)],
-            check=True,
-        )
+        orden = ["rsign", "sign", "-s", str(privada), "-t", nombre]
+        if not firmar([*orden, "-x", str(firma), str(instalador)]):
+            print("No se pudo firmar: revisa la contraseña.", file=sys.stderr)
+            return 1
         subprocess.run(
             ["rsign", "verify", "-P", publica, "-x", str(firma), str(instalador)],
             check=True,
