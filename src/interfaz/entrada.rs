@@ -149,13 +149,18 @@ fn procesar_tecla(
     }
 }
 
+/// `pwsh` de `C:\...\pwsh.exe`; vacío si el perfil usa el shell del sistema.
+pub fn nombre_de_shell(programa: &str) -> String {
+    std::path::Path::new(programa.trim())
+        .file_stem()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default()
+}
+
 /// Bytes de Ctrl+Retroceso (borrar una palabra) según el shell: PowerShell y cmd esperan
 /// `^H`, como en Windows Terminal; los shells de Unix, `^W`.
 pub fn bytes_ctrl_retroceso(programa: &str) -> &'static [u8] {
-    let nombre = std::path::Path::new(programa.trim())
-        .file_stem()
-        .map(|n| n.to_string_lossy().to_lowercase())
-        .unwrap_or_default();
+    let nombre = nombre_de_shell(programa);
     let de_windows = matches!(nombre.as_str(), "pwsh" | "powershell" | "cmd")
         || (nombre.is_empty() && cfg!(windows));
     if de_windows { &[0x08] } else { &[0x17] }

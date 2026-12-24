@@ -734,7 +734,7 @@ impl Panel {
         if self.perfil.es_remoto() {
             return Err("No se pegó: el otro equipo no puede abrir archivos de este.".to_owned());
         }
-        contenido.en_texto()
+        contenido.en_texto(&self.perfil.programa)
     }
 
     /// Escribe las rutas de unos archivos soltados sobre el panel. Devuelve un mensaje si no se pudo.

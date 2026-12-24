@@ -6,6 +6,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use eframe::egui::ColorImage;
 
+use super::entrada::nombre_de_shell;
+
 /// Las imágenes pegadas se borran pasado este tiempo.
 const CADUCIDAD: Duration = Duration::from_secs(7 * 24 * 3600);
 const PREFIJO: &str = "imagen-";
@@ -56,17 +58,21 @@ impl Contenido {
     }
 
     /// Texto que se escribe en la terminal. Una imagen se guarda antes en la carpeta temporal.
-    pub fn en_texto(self) -> Result<String, String> {
+    /// `programa` es el shell que la recibe: decide cómo van las comillas.
+    pub fn en_texto(self, programa: &str) -> Result<String, String> {
         match self {
             Self::Texto(texto) => Ok(texto),
             Self::Archivos(archivos) => {
-                let rutas: Vec<String> = archivos.iter().map(|r| entre_comillas(r)).collect();
+                let rutas: Vec<String> = archivos
+                    .iter()
+                    .map(|r| entre_comillas(r, programa))
+                    .collect();
                 Ok(rutas.join(" "))
             }
             Self::Imagen { ancho, alto, rgba } => {
                 let carpeta = std::env::temp_dir().join("krust");
                 guardar_png(&carpeta, ancho, alto, &rgba)
-                    .map(|ruta| entre_comillas(&ruta))
+                    .map(|ruta| entre_comillas(&ruta, programa))
                     .map_err(|e| format!("No se pudo pegar la imagen: {e}"))
             }
         }
@@ -74,19 +80,36 @@ impl Contenido {
 }
 
 /// La ruta, entre comillas si el shell la partiría o la interpretaría.
-fn entre_comillas(ruta: &Path) -> String {
+fn entre_comillas(ruta: &Path, programa: &str) -> String {
     let texto = ruta.to_string_lossy();
     let sencilla = texto
         .chars()
         .all(|c| c.is_alphanumeric() || "\\/:._-~".contains(c));
     if sencilla {
-        texto.into_owned()
-    } else if cfg!(windows) {
-        // En Windows un nombre de archivo no puede llevar comillas dobles.
-        format!("\"{texto}\"")
-    } else {
-        format!("'{}'", texto.replace('\'', "'\\''"))
+        return texto.into_owned();
     }
+    // Entre comillas dobles, PowerShell y los shells de Unix ejecutarían un `$(...)` del nombre.
+    match nombre_de_shell(programa).as_str() {
+        // Aquí las simples no agrupan, y un nombre de Windows no puede llevar comillas dobles.
+        "cmd" => format!("\"{texto}\""),
+        "" if !cfg!(windows) => para_unix(&texto),
+        "" | "pwsh" | "powershell" => {
+            // PowerShell también cierra con las tipográficas; dobles, valen por una.
+            let mut dentro = String::with_capacity(texto.len() + 2);
+            for c in texto.chars() {
+                dentro.push(c);
+                if "'\u{2018}\u{2019}\u{201a}\u{201b}".contains(c) {
+                    dentro.push(c);
+                }
+            }
+            format!("'{dentro}'")
+        }
+        _ => para_unix(&texto),
+    }
+}
+
+fn para_unix(texto: &str) -> String {
+    format!("'{}'", texto.replace('\'', "'\\''"))
 }
 
 fn guardar_png(
@@ -143,9 +166,11 @@ mod pruebas {
 
     #[test]
     fn las_rutas_con_espacios_van_entre_comillas() {
-        assert_eq!(entre_comillas(Path::new("a/b.png")), "a/b.png");
-        let con_espacio = entre_comillas(Path::new("a b.png"));
-        assert_eq!(con_espacio.trim_matches(['"', '\'']), "a b.png");
-        assert_ne!(con_espacio, "a b.png");
+        let texto = |ruta: &str, programa| entre_comillas(Path::new(ruta), programa);
+        assert_eq!(texto("a/b.png", "pwsh"), "a/b.png");
+        assert_eq!(texto("a b.png", "cmd.exe"), "\"a b.png\"");
+        // El nombre no puede cerrar las comillas ni ejecutarse.
+        assert_eq!(texto("$(x) d'e’.txt", "C:/pwsh.exe"), "'$(x) d''e’’.txt'");
+        assert_eq!(texto("$(x) d'e.txt", "bash"), "'$(x) d'\\''e.txt'");
     }
 }

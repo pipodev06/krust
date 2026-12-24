@@ -161,6 +161,12 @@ fn leer_imagen(bytes: &[u8], lado_maximo: u32) -> image::ImageResult<Leido> {
     let mut decodificador = lector.into_decoder()?;
     // Las fotos de un teléfono se guardan giradas y lo indican aparte.
     let giro = decodificador.orientation()?;
+    // `limits` solo vale para lo que el decodificador reserva por su cuenta, no para el resultado.
+    if decodificador.total_bytes() > MAX_DESCOMPRIMIDA {
+        return Err(image::ImageError::Limits(
+            image::error::LimitError::from_kind(image::error::LimitErrorKind::InsufficientMemory),
+        ));
+    }
     let mut imagen = image::DynamicImage::from_decoder(decodificador)?;
     imagen.apply_orientation(giro);
     let medidas = (imagen.width(), imagen.height());
@@ -550,6 +556,11 @@ mod pruebas {
         assert_eq!(medidas, (40, 10));
         assert_eq!(imagen.resolution(), [20, 5]);
         assert!(leer_imagen(&png[..30], 20).is_err());
+
+        // Pocos bytes que dicen medir 60000 × 60000: serían 14 GB en memoria.
+        let mut enorme = b"GIF89a\x60\xea\x60\xea\x80\0\0\0\0\0\xff\xff\xff".to_vec();
+        enorme.extend(b",\0\0\0\0\x60\xea\x60\xea\0\x02\x02L\x01\0;");
+        assert!(leer_imagen(&enorme, 20).is_err());
     }
 
     #[test]

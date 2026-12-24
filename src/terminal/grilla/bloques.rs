@@ -87,6 +87,8 @@ impl Grilla {
         let (linea, columna) = (self.linea_eterna_del_cursor(), self.cursor.0);
         if let Some(m) = self.marca_actual()
             && m.comando.is_none()
+            // Un programa puede mover el cursor antes de anunciarlo; más arriba no hay prompt.
+            && linea >= m.inicio
         {
             m.comando = Some(linea);
             m.columna = columna;
@@ -506,6 +508,20 @@ mod pruebas {
         Emulador::nuevo().procesar(&mut g, b"\x1b[2J\x1b[Huno\r\ndos");
         assert_eq!(pantalla(&g)[..3], ["uno", "dos", ""]);
         assert!(g.bloques_visibles().is_empty());
+    }
+
+    #[test]
+    fn un_prompt_que_termina_antes_de_empezar_no_se_pliega_dos_veces() {
+        let mut g = Grilla::nueva(20, 30);
+        let salida = format!(
+            "{}\x1b]133;A\x07\x1b[1;1H\x1b]133;B\x07\x1b[27;1H\x1b]133;A\x07",
+            "x\r\n".repeat(25)
+        );
+        Emulador::nuevo().procesar(&mut g, salida.as_bytes());
+        for _ in 0..3 {
+            g.alternar_ultimo_pliegue();
+            assert_eq!(g.max_desplazamiento(), 0);
+        }
     }
 
     #[test]
