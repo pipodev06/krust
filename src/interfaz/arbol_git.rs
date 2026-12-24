@@ -261,17 +261,11 @@ pub fn fila(
     );
     let ancho_tiempo = tiempo.size().x;
     pintor.galley(
-        egui::pos2(derecha - ancho_tiempo, rect.min.y + 6.0),
+        egui::pos2(derecha - ancho_tiempo, rect.min.y + 24.0),
         tiempo,
         paleta.texto_tenue,
     );
-    let asunto = recortado(
-        ui,
-        &commit.asunto,
-        13.0,
-        paleta.texto,
-        derecha - ancho_tiempo - 10.0 - izquierda,
-    );
+    let asunto = recortado(ui, &commit.asunto, 13.0, paleta.texto, derecha - izquierda);
     pintor.galley(
         egui::pos2(izquierda, rect.min.y + 5.0),
         asunto,
@@ -289,7 +283,7 @@ pub fn fila(
             Referencia::Remota(n) => (n, paleta.texto_tenue),
             Referencia::Etiqueta(n) => (n, paleta.advertencia),
         };
-        let libre = derecha - x - 10.0;
+        let libre = derecha - ancho_tiempo - 8.0 - x - 10.0;
         if libre < 24.0 {
             break;
         }

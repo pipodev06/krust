@@ -344,7 +344,7 @@ impl Lateral {
                     }
                 }
                 Vista::Archivos => {
-                    if let Some(s) = self.archivos(ui) {
+                    if let Some(s) = self.archivos(ui, paleta) {
                         salida = Some(s);
                     }
                 }
@@ -1034,22 +1034,17 @@ impl Lateral {
         salida
     }
 
-    fn archivos(&self, ui: &mut egui::Ui) -> Option<Salida> {
+    fn archivos(&self, ui: &mut egui::Ui, paleta: &Paleta) -> Option<Salida> {
         if self.archivos.is_empty() {
             ui.weak("Aún no hay rutas de archivos en la salida de este panel.");
             return None;
         }
         let mut salida = None;
         ui.weak("Más recientes primero. Clic para abrir.");
-        ui.add_space(4.0);
+        ui.spacing_mut().item_spacing.y = 2.0;
         for archivo in &self.archivos {
-            let respuesta = ui
-                .selectable_label(
-                    false,
-                    format!("{}  {}", egui_phosphor::regular::FILE, archivo.nombre),
-                )
-                .on_hover_text(archivo.ruta.to_string_lossy());
-            ui.weak(&archivo.carpeta);
+            let respuesta =
+                fila_de_ruta(ui, paleta, archivo).on_hover_text(archivo.ruta.to_string_lossy());
             if respuesta.clicked() {
                 salida = Some(Salida::Abrir(Destino::Archivo {
                     ruta: archivo.ruta.clone(),
@@ -1057,10 +1052,60 @@ impl Lateral {
                     columna: archivo.columna,
                 }));
             }
-            ui.add_space(2.0);
         }
         salida
     }
+}
+
+/// Fila clicable de una ruta: el nombre y, debajo, el final de su carpeta.
+fn fila_de_ruta(ui: &mut egui::Ui, paleta: &Paleta, archivo: &Archivo) -> egui::Response {
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), egui::Sense::CLICK);
+    if !ui.is_rect_visible(rect) {
+        return resp;
+    }
+    let pintor = ui.painter_at(rect);
+    if resp.hovered() {
+        pintor.rect_filled(rect, 4.0, paleta.superficie_2);
+    }
+    pintor.text(
+        rect.min + egui::vec2(6.0, 12.0),
+        egui::Align2::LEFT_CENTER,
+        egui_phosphor::regular::FILE,
+        egui::FontId::proportional(14.0),
+        paleta.texto_tenue,
+    );
+    let x = rect.min.x + 26.0;
+    let ancho = rect.max.x - 6.0 - x;
+    let nombre = recortado(ui, &archivo.nombre, 13.0, paleta.texto, ancho);
+    pintor.galley(egui::pos2(x, rect.min.y + 4.0), nombre, paleta.texto);
+    let color = paleta.texto_tenue;
+    let carpeta = final_de_carpeta(&archivo.carpeta, |texto| {
+        recortado(ui, texto, 11.0, color, f32::INFINITY).size().x <= ancho
+    });
+    let carpeta = recortado(ui, &carpeta, 11.0, color, ancho);
+    pintor.galley(egui::pos2(x, rect.min.y + 22.0), carpeta, color);
+    resp
+}
+
+/// Quita carpetas del inicio hasta que `cabe`: `…\interfaz\visor`. Lo que distingue a una ruta
+/// está al final.
+fn final_de_carpeta(carpeta: &str, cabe: impl Fn(&str) -> bool) -> String {
+    let separador = std::path::MAIN_SEPARATOR;
+    let completa = carpeta.replace('/', std::path::MAIN_SEPARATOR_STR);
+    if cabe(&completa) {
+        return completa;
+    }
+    let mut resto = completa.as_str();
+    let mut corta = completa.clone();
+    while let Some((_, siguiente)) = resto.split_once(separador) {
+        resto = siguiente;
+        corta = format!("…{separador}{resto}");
+        if cabe(&corta) {
+            break;
+        }
+    }
+    corta
 }
 
 /// Archivos cambiados. Devuelve el que se eligió.

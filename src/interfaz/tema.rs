@@ -335,10 +335,11 @@ fn visuales(paleta: &Paleta, base: Visuals) -> Visuals {
     w.hovered.weak_bg_fill = paleta.primario_suave;
     w.hovered.bg_stroke = Stroke::new(1.0, paleta.primario);
     w.hovered.fg_stroke = Stroke::new(1.5, paleta.texto);
-    w.active.bg_fill = paleta.primario;
-    w.active.weak_bg_fill = paleta.primario;
+    w.active.bg_fill = paleta.primario_suave;
+    w.active.weak_bg_fill = paleta.primario_suave;
     w.active.bg_stroke = Stroke::new(1.0, paleta.primario);
-    w.active.fg_stroke = Stroke::new(1.5, paleta.primario_contraste);
+    // También es el color de la barra de desplazamiento mientras se arrastra.
+    w.active.fg_stroke = Stroke::new(1.5, paleta.texto);
     w.open.bg_fill = paleta.superficie_2;
     w.open.weak_bg_fill = paleta.superficie_2;
     for estado in [
@@ -374,6 +375,19 @@ pub fn aplicar(ctx: &egui::Context, configuracion: &Configuracion) {
             estilo.spacing.item_spacing = vec2(8.0, 8.0);
             estilo.spacing.button_padding = vec2(12.0, 4.0);
             estilo.spacing.window_margin = Margin::same(16);
+            // Con su propio espacio no tapa el contenido, y el mouse encima solo la aclara un poco.
+            estilo.spacing.scroll = egui::style::ScrollStyle {
+                bar_width: 6.0,
+                floating_width: 4.0,
+                floating_allocated_width: 8.0,
+                handle_min_length: 24.0,
+                active_background_opacity: 0.0,
+                interact_background_opacity: 0.0,
+                dormant_handle_opacity: 0.2,
+                active_handle_opacity: 0.3,
+                interact_handle_opacity: 0.5,
+                ..egui::style::ScrollStyle::floating()
+            };
         });
     }
     // Un esquema con nombre fija si la interfaz es clara u oscura; «krust» sigue la preferencia.
