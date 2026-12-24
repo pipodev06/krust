@@ -1,19 +1,18 @@
 <div align="center">
 
+<p>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="imagenes/banner-oscuro.svg">
   <img src="imagenes/banner.svg" alt="Krust: emulador de terminal para Windows con pestañas, paneles divididos y vista Git" width="100%">
 </picture>
+</p>
 
 ![Rust 2024](https://img.shields.io/badge/Rust-2024-4F7F78?style=flat-square&labelColor=2D3235)
 ![egui 0.38](https://img.shields.io/badge/egui-0.38-4F7F78?style=flat-square&labelColor=2D3235)
-![Windows 10 o superior](https://img.shields.io/badge/Windows-10%2B-4F7F78?style=flat-square&labelColor=2D3235)
-![Licencia MIT](https://img.shields.io/badge/licencia-MIT-4F7F78?style=flat-square&labelColor=2D3235)
 
-[Descargas](#descargas) · [Funciones](#funciones) · [Instalación](#instalación) · [Uso](#uso) · [Configuración](#configuración) · [Seguridad](#seguridad)
+[Descargas](#descargas) · [Funciones](#funciones) · [Cómo funciona](#cómo-funciona) · [Instalación](#instalación) · [Uso](#uso) · [Configuración](#configuración) · [Seguridad](#seguridad)
 
 </div>
-
 
 ![Krust con tres paneles divididos y el panel lateral con las sesiones](imagenes/portada.png)
 
@@ -43,15 +42,12 @@ Aún no hay una versión publicada. Mientras tanto, puedes [compilarlo desde el 
 
 ## Cómo funciona
 
-```mermaid
-%%{init: {'theme':'base','themeVariables':{'primaryColor':'#F0F1EE','primaryBorderColor':'#4F7F78','primaryTextColor':'#2D3235','lineColor':'#4F7F78'}}}%%
-flowchart LR
-  V["Ventana egui"] -- "teclas" --> P["PTY"]
-  P --> S["PowerShell · Git Bash · SSH"]
-  S -- "salida" --> T["Parser vte"]
-  T --> G["Grilla y historial"]
-  G --> V
-```
+<p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="imagenes/flujo-oscuro.svg">
+  <img src="imagenes/flujo.svg" alt="La ventana envía las teclas al shell por el PTY; la salida pasa por el parser a la grilla y vuelve a la ventana" width="100%">
+</picture>
+</p>
 
 | Pieza | Qué hace |
 |---|---|
@@ -65,6 +61,9 @@ flowchart LR
 - Recomendado: [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows). Sin él, Krust usa Windows PowerShell.
 
 ## Instalación
+
+> [!NOTE]
+> Aún no hay un instalador publicado. Estos pasos servirán desde la primera versión; por ahora, [compílalo desde el código](#compilar-desde-el-código).
 
 1. Ejecuta `krust-<versión>-instalador.exe`. Se instala solo para tu usuario, sin permisos de administrador.
 2. Si Windows SmartScreen lo advierte, compara el SHA-256 del archivo con el que GitHub muestra junto al instalador en la versión.
