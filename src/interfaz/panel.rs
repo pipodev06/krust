@@ -92,7 +92,7 @@ fn abrir_sesion(
 }
 
 /// La carpeta existe y está en este equipo o en una unidad asignada.
-fn es_carpeta_local(ruta: &str) -> bool {
+pub fn es_carpeta_local(ruta: &str) -> bool {
     let carpeta = Path::new(ruta);
     !ruta.trim().is_empty() && !enlaces::es_de_red(carpeta) && carpeta.is_dir()
 }
@@ -130,6 +130,8 @@ pub struct Panel {
     /// Cuándo se lanzó el programa y si el usuario ya le escribió algo.
     iniciada: Instant,
     hubo_entrada: bool,
+    /// Comando de un proyecto, que se escribe cuando el shell muestra su prompt.
+    comando_inicial: Option<String>,
     /// Tamaño que tendrá la terminal cuando deje de cambiar, y desde cuándo se pide.
     tamano_pendiente: Option<((usize, usize), Instant)>,
     /// Ya recibió su primer tamaño real.
@@ -254,6 +256,7 @@ impl Panel {
             esperando_reconexion: false,
             iniciada: Instant::now(),
             hubo_entrada: false,
+            comando_inicial: None,
             tamano_pendiente: None,
             medido: false,
         }
@@ -361,6 +364,45 @@ impl Panel {
             }
         }
         false
+    }
+
+    /// Ejecuta `comando` en cuanto el shell esté listo, salvo que el usuario escriba antes.
+    pub fn empezar_con(&mut self, comando: &str) {
+        let comando: String = comando.chars().filter(|c| !c.is_control()).collect();
+        self.comando_inicial = Some(comando).filter(|c| !c.is_empty());
+    }
+
+    #[cfg(test)]
+    pub fn tiene_comando_inicial(&self) -> bool {
+        self.comando_inicial.is_some()
+    }
+
+    /// Escribe el comando inicial si ya toca. Un shell que no anuncia su prompt se da por listo
+    /// cuando deja de escribir.
+    pub fn revisar_comando_inicial(&mut self, ctx: &egui::Context) {
+        const ARRANQUE_MINIMO: Duration = Duration::from_secs(2);
+        const CALMA: Duration = Duration::from_millis(700);
+        if self.comando_inicial.is_none() {
+            return;
+        }
+        if self.sesion.is_none() || self.hubo_entrada {
+            self.comando_inicial = None;
+            return;
+        }
+        let con_prompt = self
+            .grilla
+            .marcas
+            .last()
+            .is_some_and(|m| m.comando.is_some());
+        let en_calma =
+            self.iniciada.elapsed() > ARRANQUE_MINIMO && self.ultima_salida.elapsed() > CALMA;
+        if !(con_prompt || en_calma) {
+            ctx.request_repaint_after(Duration::from_millis(200));
+            return;
+        }
+        if let Some(comando) = self.comando_inicial.take() {
+            self.escribir(format!("{comando}\r").as_bytes());
+        }
     }
 
     /// Actualiza el aviso según si el panel se está viendo. Devuelve `true` si cambió a «lista»

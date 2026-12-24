@@ -5,6 +5,7 @@ mod actualizaciones;
 mod argumentos;
 mod configuracion;
 mod interfaz;
+mod proyectos;
 mod pty;
 mod registro;
 mod sesion;

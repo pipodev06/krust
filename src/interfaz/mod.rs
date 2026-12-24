@@ -18,6 +18,7 @@ mod git;
 mod lateral;
 mod panel;
 mod pegado;
+mod proyectos;
 mod raton;
 pub mod tema;
 mod ventanas;
@@ -37,6 +38,7 @@ use eframe::egui;
 
 use crate::argumentos::Argumentos;
 use crate::configuracion::{AnchoPestanas, Conexion, Configuracion, Perfil, falta_powershell_7};
+use crate::proyectos::Proyecto;
 use crate::sesion::{Guardian, NodoGuardado, PestanaGuardada, Sesion};
 use agentes::Cuenta;
 use atajos::{Orden, Tabla};
@@ -142,6 +144,9 @@ pub struct AplicacionKrust {
     paleta_comandos: Option<comandos::Paleta>,
     /// Identificador de la pestaña que se está renombrando y el texto escrito hasta ahora.
     renombrando: Option<(usize, String)>,
+    /// Proyectos guardados, leídos al abrir la paleta o el menú de perfiles.
+    proyectos: Vec<Proyecto>,
+    dialogo_proyecto: Option<proyectos::Dialogo>,
     /// Programas que cuelgan de los shells al pedir cerrar, para mostrarlos en el aviso.
     programas_en_uso: Vec<String>,
     /// El usuario la cerró y, si hacía falta, lo confirmó.
@@ -293,6 +298,8 @@ impl AplicacionKrust {
             instalar_actualizacion: false,
             paleta_comandos: None,
             renombrando: None,
+            proyectos: Vec::new(),
+            dialogo_proyecto: None,
             programas_en_uso: Vec::new(),
             cerrada: false,
             hay_otras: false,
@@ -902,7 +909,10 @@ impl AplicacionKrust {
             }
             Orden::Ajustes => self.abrir_ajustes(),
             Orden::Lateral => self.lateral.visible = !self.lateral.visible,
-            Orden::Paleta => self.paleta_comandos = Some(comandos::Paleta::nueva()),
+            Orden::Paleta => {
+                self.leer_proyectos();
+                self.paleta_comandos = Some(comandos::Paleta::nueva());
+            }
             Orden::Ampliar => {
                 let pestana = &mut self.pestanas[self.activa];
                 pestana.ampliado = match pestana.ampliado {
@@ -1052,6 +1062,31 @@ impl AplicacionKrust {
                 accion: comandos::Accion::NuevaPestanaCon(n),
             });
         }
+        let mut agregar = |etiqueta: String, accion| {
+            entradas.push(comandos::Entrada {
+                etiqueta,
+                atajo: String::new(),
+                accion,
+            });
+        };
+        for Proyecto { nombre, .. } in &self.proyectos {
+            agregar(
+                format!("Abrir el proyecto {nombre}"),
+                comandos::Accion::AbrirProyecto(nombre.clone()),
+            );
+        }
+        if !self.pestanas[self.activa].ajustes {
+            agregar(
+                "Guardar la pestaña como proyecto".to_owned(),
+                comandos::Accion::GuardarProyecto,
+            );
+        }
+        for Proyecto { nombre, .. } in &self.proyectos {
+            agregar(
+                format!("Quitar el proyecto {nombre}"),
+                comandos::Accion::QuitarProyecto(nombre.clone()),
+            );
+        }
         entradas.push(comandos::Entrada {
             etiqueta: "Abrir el archivo de configuración (config.toml)".to_owned(),
             atajo: String::new(),
@@ -1078,6 +1113,11 @@ impl AplicacionKrust {
                     comandos::Accion::NuevaPestanaCon(n) => {
                         self.aplicar(ctx, Orden::PestanaConPerfil(n));
                     }
+                    comandos::Accion::GuardarProyecto => self.pedir_guardar_proyecto(ctx),
+                    comandos::Accion::AbrirProyecto(nombre) => self.abrir_proyecto(ctx, &nombre),
+                    comandos::Accion::QuitarProyecto(nombre) => {
+                        self.dialogo_proyecto = Some(proyectos::Dialogo::Quitar(nombre));
+                    }
                     comandos::Accion::AbrirConfiguracion => {
                         if let Err(error) = Configuracion::abrir_en_editor() {
                             self.aviso = Some(error);
@@ -1086,6 +1126,116 @@ impl AplicacionKrust {
                 }
             }
         }
+    }
+
+    fn leer_proyectos(&mut self) {
+        match crate::proyectos::leer() {
+            Ok(proyectos) => self.proyectos = proyectos,
+            Err(error) => {
+                self.proyectos.clear();
+                self.aviso = Some(error);
+            }
+        }
+    }
+
+    /// Abre el diálogo para guardar la pestaña activa como proyecto.
+    fn pedir_guardar_proyecto(&mut self, ctx: &egui::Context) {
+        self.leer_proyectos();
+        let pestana = &self.pestanas[self.activa];
+        let Some(contenido) = self.guardar_nodo(&pestana.nodo) else {
+            self.mostrar_nota(ctx, "Esta pestaña no tiene terminales que guardar.");
+            return;
+        };
+        let terminales: Vec<usize> = pestana
+            .nodo
+            .hojas()
+            .into_iter()
+            .filter(|id| self.paneles.contains_key(id))
+            .collect();
+        let paneles = terminales
+            .iter()
+            .filter_map(|id| self.paneles.get(id))
+            .map(|panel| proyectos::PanelDeProyecto {
+                descripcion: match panel.carpeta() {
+                    Some(carpeta) => format!("{} · {carpeta}", panel.perfil.nombre),
+                    None => panel.perfil.nombre.clone(),
+                },
+                admite_comando: !panel.perfil.es_remoto(),
+                comando: String::new(),
+            })
+            .collect();
+        let guardada = PestanaGuardada {
+            nombre: None,
+            enfocado: terminales
+                .iter()
+                .position(|id| *id == pestana.enfocado)
+                .unwrap_or(0),
+            contenido,
+        };
+        self.dialogo_proyecto = Some(proyectos::Dialogo::guardar(
+            self.titulo_de(pestana),
+            guardada,
+            paneles,
+            self.proyectos.clone(),
+        ));
+    }
+
+    /// Abre el proyecto en una pestaña nueva y pone en marcha sus comandos.
+    fn abrir_proyecto(&mut self, ctx: &egui::Context, nombre: &str) {
+        let Some(proyecto) = self.proyectos.iter().find(|p| p.nombre == nombre).cloned() else {
+            return;
+        };
+        let perfiles = self.configuracion.perfiles_disponibles();
+        let nodo = self.recuperar_nodo(ctx, &proyecto.contenido, &perfiles);
+        let hojas = nodo.hojas();
+        let mut omitidos = 0;
+        let comandos = proyecto.comandos.iter().map(|c| c.trim());
+        for ((id, (perfil, carpeta)), comando) in
+            hojas.iter().zip(proyecto.contenido.paneles()).zip(comandos)
+        {
+            let Some(panel) = self.paneles.get_mut(id) else {
+                continue;
+            };
+            if comando.is_empty() || panel.perfil.es_remoto() {
+                continue;
+            }
+            // En otra carpeta o con otro shell, el comando podría hacer algo distinto.
+            let igual = panel.perfil.nombre == perfil
+                && (carpeta.is_empty() || panel::es_carpeta_local(carpeta));
+            if igual {
+                panel.empezar_con(comando);
+            } else {
+                omitidos += 1;
+            }
+        }
+        self.pestanas.push(Pestana {
+            id: Self::nuevo_id(),
+            enfocado: *hojas.get(proyecto.enfocado).unwrap_or(&hojas[0]),
+            nodo,
+            ajustes: false,
+            ampliado: None,
+            nombre: Some(proyecto.nombre),
+        });
+        self.activa = self.pestanas.len() - 1;
+        if omitidos > 0 {
+            self.mostrar_nota(
+                ctx,
+                "Falta una carpeta o un perfil del proyecto: su comando no se ejecutó.",
+            );
+        }
+    }
+
+    fn mostrar_dialogo_proyecto(&mut self, ctx: &egui::Context) {
+        let Some(dialogo) = &mut self.dialogo_proyecto else {
+            return;
+        };
+        match dialogo.mostrar(ctx) {
+            proyectos::Resultado::Abierto => return,
+            proyectos::Resultado::Cerrar => {}
+            proyectos::Resultado::Hecho(texto) => self.mostrar_nota(ctx, &texto),
+            proyectos::Resultado::Fallo(error) => self.aviso = Some(error),
+        }
+        self.dialogo_proyecto = None;
     }
 
     /// Cambia de lugar la pestaña `indice` (-1 a la izquierda, 1 a la derecha); la activa la sigue.
@@ -1186,6 +1336,8 @@ impl AplicacionKrust {
         };
         let perfiles = self.perfiles();
         let mut elegido = None;
+        let mut proyecto = None;
+        let mut guardar = false;
         let area = egui::Area::new(egui::Id::new("menu_perfiles"))
             .order(egui::Order::Foreground)
             .fixed_pos(boton.left_bottom())
@@ -1208,6 +1360,24 @@ impl AplicacionKrust {
                             elegido = Some(i);
                         }
                     }
+                    ui.separator();
+                    for Proyecto { nombre, .. } in &self.proyectos {
+                        let texto = format!("{}  {nombre}", egui_phosphor::regular::STACK);
+                        if ui.selectable_label(false, texto).clicked() {
+                            proyecto = Some(nombre.clone());
+                        }
+                    }
+                    let texto = format!(
+                        "{}  Guardar como proyecto",
+                        egui_phosphor::regular::FLOPPY_DISK
+                    );
+                    let hay_terminal = !self.pestanas[self.activa].ajustes;
+                    if ui
+                        .add_enabled(hay_terminal, egui::Button::selectable(false, texto))
+                        .clicked()
+                    {
+                        guardar = true;
+                    }
                 });
             });
         let fuera = ctx.input(|i| {
@@ -1219,6 +1389,12 @@ impl AplicacionKrust {
         if let Some(i) = elegido {
             self.menu_perfiles = None;
             self.nueva_pestana_con(ctx, perfiles[i].clone());
+        } else if let Some(nombre) = proyecto {
+            self.menu_perfiles = None;
+            self.abrir_proyecto(ctx, &nombre);
+        } else if guardar {
+            self.menu_perfiles = None;
+            self.pedir_guardar_proyecto(ctx);
         } else if fuera || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.menu_perfiles = None;
         }
@@ -1840,6 +2016,7 @@ impl AplicacionKrust {
             Some(Accion::Cerrar(i)) => self.solicitar_cerrar_pestana(&ctx, i),
             Some(Accion::Nueva) => self.nueva_pestana(&ctx),
             Some(Accion::Menu(rect)) => {
+                self.leer_proyectos();
                 self.menu_perfiles = if self.menu_perfiles.is_some() {
                     None
                 } else {
@@ -1986,6 +2163,7 @@ impl AplicacionKrust {
         let sin_dialogos = self.menu_perfiles.is_none()
             && self.paleta_comandos.is_none()
             && self.renombrando.is_none()
+            && self.dialogo_proyecto.is_none()
             && self.confirmacion.is_none()
             && !self.ver_actualizacion
             && !self.lateral.hay_diferencia();
@@ -2154,6 +2332,9 @@ impl AplicacionKrust {
         for id in terminados {
             self.cerrar_panel(ctx, id);
         }
+        for panel in self.paneles.values_mut() {
+            panel.revisar_comando_inicial(ctx);
+        }
         if self.pestanas.is_empty() {
             return;
         }
@@ -2201,6 +2382,7 @@ impl AplicacionKrust {
             || self.ver_actualizacion
             || self.paleta_comandos.is_some()
             || self.renombrando.is_some()
+            || self.dialogo_proyecto.is_some()
             || self.lateral.hay_diferencia();
         // Mientras se graba un atajo en Ajustes, las teclas son para él.
         let grabando = self.ajustes.grabando_atajo()
@@ -2303,6 +2485,7 @@ impl AplicacionKrust {
         }
         self.mostrar_paleta(&ctx);
         self.mostrar_renombrar(&ctx);
+        self.mostrar_dialogo_proyecto(&ctx);
         self.lateral.mostrar_diferencia(&ctx, paleta);
         bordes_de_ventana(ui, paleta);
         if !self.pestanas.is_empty() {
@@ -2750,6 +2933,51 @@ mod pruebas {
         app.cerrar_panel(&ctx, terminal);
         assert_eq!(app.pestanas.len(), 1);
         assert!(app.pestanas_guardadas().0.is_empty());
+    }
+
+    #[test]
+    fn un_proyecto_solo_pone_en_marcha_los_comandos_que_puede() {
+        let ctx = egui::Context::default();
+        let perfil = |nombre: &str, conexion| Perfil {
+            nombre: nombre.to_owned(),
+            programa: "krust-programa-inexistente".to_owned(),
+            conexion,
+            ..Default::default()
+        };
+        let mut app = AplicacionKrust::vacia(Configuracion {
+            perfiles: vec![
+                perfil("Shell", Conexion::Programa),
+                perfil("Router", Conexion::Telnet),
+            ],
+            ssh_desde_config: false,
+            ..Default::default()
+        });
+        let panel = |perfil: &str, carpeta: &str| NodoGuardado::Panel {
+            perfil: perfil.to_owned(),
+            carpeta: carpeta.to_owned(),
+        };
+        let abrir = |app: &mut AplicacionKrust, contenido| {
+            app.proyectos = vec![Proyecto {
+                nombre: "P".to_owned(),
+                enfocado: 0,
+                comandos: vec!["orden".to_owned()],
+                contenido,
+            }];
+            app.abrir_proyecto(&ctx, "P");
+            let panel = app.pestanas[app.activa].enfocado;
+            app.paneles[&panel].tiene_comando_inicial()
+        };
+        assert!(abrir(&mut app, panel("Shell", "")));
+        assert!(app.nota.is_none());
+        assert!(!abrir(&mut app, panel("Router", "")));
+        assert!(app.nota.is_none());
+        assert!(!abrir(
+            &mut app,
+            panel("Shell", "krust-carpeta-inexistente")
+        ));
+        assert!(app.nota.take().is_some());
+        assert!(!abrir(&mut app, panel("Perfil borrado", "")));
+        assert!(app.nota.is_some());
     }
 
     #[test]

@@ -63,6 +63,18 @@ pub enum NodoGuardado {
     },
 }
 
+impl NodoGuardado {
+    /// Perfil y carpeta de cada panel, en orden de lectura.
+    pub fn paneles(&self) -> Vec<(&str, &str)> {
+        match self {
+            Self::Panel { perfil, carpeta } => vec![(perfil, carpeta)],
+            Self::Division {
+                primero, segundo, ..
+            } => [primero.paneles(), segundo.paneles()].concat(),
+        }
+    }
+}
+
 /// Permiso para recuperar y guardar la sesión: lo tiene una sola ventana a la vez y se suelta
 /// al cerrarla, aunque sea por un fallo.
 pub struct Guardian {

@@ -11,6 +11,10 @@ pub enum Accion {
     /// Nueva pestaña con el perfil número `n`.
     NuevaPestanaCon(usize),
     AbrirConfiguracion,
+    /// Guardar la pestaña activa como proyecto.
+    GuardarProyecto,
+    AbrirProyecto(String),
+    QuitarProyecto(String),
 }
 
 pub struct Entrada {
