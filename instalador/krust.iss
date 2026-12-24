@@ -15,6 +15,9 @@ VersionInfoVersion={#Version}
 AppPublisher=pipodev06
 ; Solo para el usuario actual: no pide permisos de administrador.
 PrivilegesRequired=lowest
+; Krust se abre desde el instalador y heredaría esta protección: sus terminales no podrían usar
+; enlaces simbólicos (cargo, pnpm). Sin permisos de administrador, aquí no protege de nada.
+RedirectionGuard=no
 DefaultDirName={localappdata}\Programs\Krust
 DisableProgramGroupPage=yes
 DisableDirPage=auto
