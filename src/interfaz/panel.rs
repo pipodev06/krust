@@ -13,6 +13,7 @@ use super::pegado;
 use super::vista_terminal::EstadoVista;
 use crate::configuracion::{Conexion, Configuracion, Perfil};
 use crate::pty::{EventoPty, Integracion, Prisa, SesionPty};
+use crate::riesgos;
 use crate::terminal::grilla::Grilla;
 use crate::terminal::parser::{Emulador, Rgb};
 
@@ -97,6 +98,13 @@ pub fn es_carpeta_local(ruta: &str) -> bool {
     !ruta.trim().is_empty() && !enlaces::es_de_red(carpeta) && carpeta.is_dir()
 }
 
+pub struct PegadoEnDuda {
+    pub texto: String,
+    pub hallazgos: Vec<riesgos::Hallazgo>,
+    /// El shell ejecutará cada línea en cuanto la reciba.
+    pub se_ejecuta: bool,
+}
+
 pub struct Panel {
     pub grilla: Grilla,
     emulador: Emulador,
@@ -132,6 +140,8 @@ pub struct Panel {
     hubo_entrada: bool,
     /// Comando de un proyecto, que se escribe cuando el shell muestra su prompt.
     comando_inicial: Option<String>,
+    /// Texto pegado que parece peligroso: espera a que el usuario decida.
+    pub pegado_en_duda: Option<PegadoEnDuda>,
     /// Tamaño que tendrá la terminal cuando deje de cambiar, y desde cuándo se pide.
     tamano_pendiente: Option<((usize, usize), Instant)>,
     /// Ya recibió su primer tamaño real.
@@ -257,6 +267,7 @@ impl Panel {
             iniciada: Instant::now(),
             hubo_entrada: false,
             comando_inicial: None,
+            pegado_en_duda: None,
             tamano_pendiente: None,
             medido: false,
         }
@@ -658,7 +669,7 @@ impl Panel {
 
     /// Teclado, copiar y pegar: solo debe llamarse en el panel que tiene el foco. Devuelve un
     /// mensaje para el usuario si algo no se pudo pegar.
-    pub fn enviar_entrada(&mut self, ctx: &egui::Context) -> Option<String> {
+    pub fn enviar_entrada(&mut self, ctx: &egui::Context, revisar_pegado: bool) -> Option<String> {
         let hay_seleccion = self.grilla.hay_seleccion();
         let cursor_aplicacion = self.grilla.teclas_cursor_aplicacion;
         let ctrl_retroceso = entrada::bytes_ctrl_retroceso(&self.perfil.programa);
@@ -711,7 +722,22 @@ impl Panel {
                 Err(error) => nota = Some(error),
             }
         }
+        // A un agente o a un editor se le pega texto que habla de comandos, no para ejecutarlo.
+        let revisar = revisar_pegado && self.agente.is_none() && !self.grilla.en_alterna();
         for texto in textos {
+            let hallazgos = if revisar {
+                riesgos::revisar(&texto)
+            } else {
+                Vec::new()
+            };
+            if !hallazgos.is_empty() {
+                self.pegado_en_duda = Some(PegadoEnDuda {
+                    se_ejecuta: !con_corchetes && texto.contains(['\n', '\r']),
+                    texto,
+                    hallazgos,
+                });
+                continue;
+            }
             bytes.extend(entrada::preparar_pegado(&texto, con_corchetes));
         }
 
@@ -733,6 +759,12 @@ impl Panel {
         }
     }
 
+    /// Pega el texto sin revisarlo.
+    pub fn pegar(&mut self, texto: &str) {
+        let con_corchetes = self.grilla.pegado_con_corchetes;
+        self.escribir(&entrada::preparar_pegado(texto, con_corchetes));
+    }
+
     fn en_texto(&self, contenido: pegado::Contenido) -> Result<String, String> {
         if self.perfil.es_remoto() {
             return Err("No se pegó: el otro equipo no puede abrir archivos de este.".to_owned());
@@ -745,8 +777,7 @@ impl Panel {
         self.sesion.as_ref()?;
         match self.en_texto(pegado::Contenido::Archivos(rutas)) {
             Ok(texto) => {
-                let con_corchetes = self.grilla.pegado_con_corchetes;
-                self.escribir(&entrada::preparar_pegado(&texto, con_corchetes));
+                self.pegar(&texto);
                 None
             }
             Err(error) => Some(error),

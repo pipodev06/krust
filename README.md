@@ -123,6 +123,7 @@ Todo vive en `%APPDATA%\krust`. Ajustes guarda solo, y con Ajustes abierto, lo q
 - **Vista Git:** pide aprobar cada repositorio una vez, porque la configuración de un repo puede ejecutar programas. Las diferencias nunca ejecutan herramientas externas.
 - **Rutas de red:** las rutas `\\equipo\...` que aparecen en la salida no se abren ni se comprueban, para no enviar tus credenciales de Windows.
 - **Enlaces:** Ctrl+clic abre direcciones web y solo tipos de archivo conocidos; los demás se muestran en el Explorador.
+- **Pegado revisado:** Krust pregunta antes de pegar comandos con trucos conocidos (descargar y ejecutar, codificados, borrado masivo). No reemplaza a un antivirus.
 - **Portapapeles (OSC 52):** un programa puede escribir en él solo desde el panel con foco, con aviso; nunca leerlo.
 
 ## Compilar desde el código

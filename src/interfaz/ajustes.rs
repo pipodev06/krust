@@ -1173,6 +1173,10 @@ impl Ajustes {
                 );
                 ui.end_row();
 
+                ui.label("Pegar comandos");
+                ui.checkbox(&mut b.revisar_pegado, "Preguntar si parecen peligrosos");
+                ui.end_row();
+
                 ui.label("Ctrl+clic en un archivo");
                 ui.checkbox(
                     &mut b.visor,
@@ -1206,6 +1210,7 @@ impl Ajustes {
             b.permitir_osc52 = d.permitir_osc52;
             b.avisos = d.avisos;
             b.visor = d.visor;
+            b.revisar_pegado = d.revisar_pegado;
             b.editor = d.editor;
         });
     }

@@ -1234,6 +1234,49 @@ impl AplicacionKrust {
         }
     }
 
+    fn hay_pegado_en_duda(&self) -> bool {
+        self.paneles.values().any(|p| p.pegado_en_duda.is_some())
+    }
+
+    /// Pregunta antes de pegar algo que parece peligroso. Intro no lo pega sin elegir el botón.
+    fn mostrar_pegado_en_duda(&mut self, ctx: &egui::Context) {
+        let mut paneles = self.paneles.values_mut();
+        let Some(panel) = paneles.find(|p| p.pegado_en_duda.is_some()) else {
+            return;
+        };
+        let Some(duda) = &panel.pegado_en_duda else {
+            return;
+        };
+        let escape = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        let decision = proyectos::ventana(ctx, "¿Pegar este comando?", "Pegar", true, |ui| {
+            ui.set_max_width(480.0);
+            let zona = egui::ScrollArea::vertical().max_height(360.0);
+            zona.show(ui, |ui| {
+                for hallazgo in &duda.hallazgos {
+                    let icono = egui_phosphor::regular::WARNING;
+                    let titulo = format!("{icono}  {}", hallazgo.tipo.titulo());
+                    ui.colored_label(ui.visuals().warn_fg_color, titulo);
+                    ui.label(hallazgo.tipo.motivo());
+                    ui.monospace(&hallazgo.detalle);
+                    ui.add_space(8.0);
+                }
+            });
+            ui.weak(if duda.se_ejecuta {
+                "Se ejecutará al pegarlo: lleva saltos de línea."
+            } else {
+                "No se ejecutará hasta que pulses Intro."
+            });
+        });
+        if decision.is_none() && !escape {
+            return;
+        }
+        if let Some(duda) = panel.pegado_en_duda.take()
+            && decision == Some(true)
+        {
+            panel.pegar(&duda.texto);
+        }
+    }
+
     fn mostrar_dialogo_proyecto(&mut self, ctx: &egui::Context) {
         let Some(dialogo) = &mut self.dialogo_proyecto else {
             return;
@@ -2173,6 +2216,7 @@ impl AplicacionKrust {
             && self.paleta_comandos.is_none()
             && self.renombrando.is_none()
             && self.dialogo_proyecto.is_none()
+            && !self.hay_pegado_en_duda()
             && self.confirmacion.is_none()
             && !self.ver_actualizacion
             && !self.lateral.hay_diferencia();
@@ -2392,6 +2436,7 @@ impl AplicacionKrust {
             || self.paleta_comandos.is_some()
             || self.renombrando.is_some()
             || self.dialogo_proyecto.is_some()
+            || self.hay_pegado_en_duda()
             || self.lateral.hay_diferencia();
         // Mientras se graba un atajo en Ajustes, las teclas son para él.
         let grabando = self.ajustes.grabando_atajo()
@@ -2421,7 +2466,7 @@ impl AplicacionKrust {
         if !ajustes_abiertos
             && let Some(panel) = self.paneles.get_mut(&enfocado)
             && panel.busqueda.is_none()
-            && let Some(nota) = panel.enviar_entrada(&ctx)
+            && let Some(nota) = panel.enviar_entrada(&ctx, self.configuracion.revisar_pegado)
         {
             self.nota = Some((nota, Instant::now() + DURACION_DE_NOTA));
             ctx.request_repaint_after(DURACION_DE_NOTA);
@@ -2499,6 +2544,7 @@ impl AplicacionKrust {
         self.mostrar_paleta(&ctx);
         self.mostrar_renombrar(&ctx);
         self.mostrar_dialogo_proyecto(&ctx);
+        self.mostrar_pegado_en_duda(&ctx);
         self.lateral.mostrar_diferencia(&ctx, paleta);
         bordes_de_ventana(ui, paleta);
         if !self.pestanas.is_empty() {

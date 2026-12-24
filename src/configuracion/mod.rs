@@ -215,6 +215,8 @@ pub struct Configuracion {
     pub editor: String,
     /// Las rutas de texto e imágenes se abren en un panel de Krust y no en el editor.
     pub visor: bool,
+    /// Preguntar antes de pegar un comando que parece peligroso.
+    pub revisar_pegado: bool,
     /// Pide confirmación al cerrar si hay algo en uso (un programa corriendo, SSH, varios paneles).
     pub confirmar_cierre: bool,
     /// Deja que los programas copien al portapapeles con OSC 52 (útil por SSH y en tmux).
@@ -261,6 +263,7 @@ impl Default for Configuracion {
             perfil_predeterminado: String::new(),
             editor: String::new(),
             visor: true,
+            revisar_pegado: true,
             confirmar_cierre: true,
             permitir_osc52: true,
             avisos: true,
@@ -331,6 +334,9 @@ reflujo_lineas = true
 
 # Con Ctrl+clic, ver los archivos de texto y las imágenes en un panel de Krust
 visor = true
+
+# Preguntar antes de pegar un comando que parece peligroso.
+revisar_pegado = true
 
 # Editor para las demás rutas, y para el botón «Abrir en el editor» del visor. Vacío: el programa asociado del sistema.
 # Ejemplo: editor = \"code.cmd -g {archivo}:{linea}:{columna}\"

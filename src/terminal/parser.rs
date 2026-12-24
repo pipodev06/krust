@@ -87,9 +87,8 @@ struct Manejador<'a> {
     recien_borrada: &'a mut bool,
 }
 
-/// Ruta que contiene una URL `file://equipo/ruta`, sin codificación de porcentaje.
-/// Texto UTF-8 de un base64 estándar; `None` si no es válido o pasa de 1 MiB.
-fn decodificar_base64(datos: &[u8]) -> Option<String> {
+/// Lo que codifica un base64 estándar; `None` si no es válido o pasa de 1 MiB.
+pub fn bytes_de_base64(datos: &[u8]) -> Option<Vec<u8>> {
     let mut bytes = Vec::with_capacity(datos.len() / 4 * 3);
     let (mut acumulado, mut bits) = (0u32, 0u32);
     for &c in datos {
@@ -114,10 +113,16 @@ fn decodificar_base64(datos: &[u8]) -> Option<String> {
             return None;
         }
     }
-    let texto = String::from_utf8_lossy(&bytes).into_owned();
+    Some(bytes)
+}
+
+/// Texto UTF-8 de un base64; `None` si no es válido o está vacío.
+fn decodificar_base64(datos: &[u8]) -> Option<String> {
+    let texto = String::from_utf8_lossy(&bytes_de_base64(datos)?).into_owned();
     (!texto.is_empty()).then_some(texto)
 }
 
+/// Ruta que contiene una URL `file://equipo/ruta`, sin codificación de porcentaje.
 pub fn ruta_de_url(url: &str) -> Option<String> {
     let resto = url.strip_prefix("file://")?;
     let ruta = &resto[resto.find('/')?..];

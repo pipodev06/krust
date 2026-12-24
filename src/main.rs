@@ -8,6 +8,7 @@ mod interfaz;
 mod proyectos;
 mod pty;
 mod registro;
+mod riesgos;
 mod sesion;
 mod terminal;
 

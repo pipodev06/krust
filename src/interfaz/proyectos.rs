@@ -174,7 +174,7 @@ impl Dialogo {
 }
 
 /// Ventana con un botón de aceptar y otro de cancelar. `None` si no se pulsó ninguno.
-fn ventana(
+pub(super) fn ventana(
     ctx: &egui::Context,
     titulo: &str,
     aceptar: &str,
