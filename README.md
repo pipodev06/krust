@@ -2,7 +2,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="imagenes/banner-oscuro.svg">
-  <img src="imagenes/banner.svg" alt="Krust: emulador de terminal para Windows, hecho en Rust" width="100%">
+  <img src="imagenes/banner.svg" alt="Krust: emulador de terminal para Windows con pestañas, paneles divididos y vista Git" width="100%">
 </picture>
 
 ![Rust 2024](https://img.shields.io/badge/Rust-2024-4F7F78?style=flat-square&labelColor=2D3235)
@@ -19,7 +19,7 @@
 
 ## Descargas
 
-Baja el instalador desde la [última versión](https://github.com/pipodev06/krust/releases/latest).
+Aún no hay una versión publicada. Mientras tanto, puedes [compilarlo desde el código](#compilar-desde-el-código).
 
 | Archivo | Para qué | Estado |
 |---|---|---|
