@@ -1,7 +1,9 @@
 //! Traducción de eventos de teclado de egui a los bytes que espera un shell,
 //! y a las acciones propias de la terminal (copiar, pegar, mover el historial).
 
-use eframe::egui::{Event, Key, Modifiers};
+use std::sync::Arc;
+
+use eframe::egui::{ColorImage, Event, Key, Modifiers};
 
 /// Resultado de interpretar los eventos de un cuadro.
 #[derive(Default)]
@@ -12,6 +14,8 @@ pub struct Entrada {
     pub copiar: bool,
     /// Textos pegados con Ctrl+V (egui ya leyó el portapapeles).
     pub pegar: Vec<String>,
+    /// Imagen pegada con Ctrl+V (egui la entrega si el portapapeles no tiene texto).
+    pub pegar_imagen: Option<Arc<ColorImage>>,
     /// Pegado pedido con Ctrl+Mayús+V: hay que leer el portapapeles.
     pub pegar_del_portapapeles: bool,
     /// Páginas que mover el historial: positivo hacia el pasado.
@@ -185,6 +189,7 @@ pub fn interpretar(
             }
             Event::Text(texto) => entrada.bytes.extend_from_slice(texto.as_bytes()),
             Event::Paste(texto) => entrada.pegar.push(texto.clone()),
+            Event::PasteImage(imagen) => entrada.pegar_imagen = Some(Arc::clone(imagen)),
             // egui convierte Ctrl+C en `Copy` y Ctrl+X en `Cut`.
             Event::Copy if hay_seleccion => entrada.copiar = true,
             Event::Copy => entrada.bytes.push(0x03),

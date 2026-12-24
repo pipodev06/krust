@@ -17,6 +17,7 @@ mod fuentes;
 mod git;
 mod lateral;
 mod panel;
+mod pegado;
 mod raton;
 pub mod tema;
 mod ventanas;
@@ -1902,11 +1903,8 @@ impl AplicacionKrust {
                 con_foco,
             );
             let (columnas, filas) = (medidas.columnas, medidas.filas);
-            if columnas > 0
-                && filas > 0
-                && (columnas, filas) != (panel.grilla.columnas, panel.grilla.filas)
-            {
-                panel.redimensionar(columnas, filas);
+            if columnas > 0 && filas > 0 {
+                panel.pedir_tamano(&ctx, columnas, filas);
             }
             if con_foco
                 && self.menu_perfiles.is_none()
@@ -2102,8 +2100,10 @@ impl AplicacionKrust {
         if !ajustes_abiertos
             && let Some(panel) = self.paneles.get_mut(&enfocado)
             && panel.busqueda.is_none()
+            && let Some(nota) = panel.enviar_entrada(&ctx)
         {
-            panel.enviar_entrada(&ctx);
+            self.nota = Some((nota, Instant::now() + DURACION_DE_NOTA));
+            ctx.request_repaint_after(DURACION_DE_NOTA);
         }
         // Un clic derecho que no se atendió (búsqueda o diálogo abiertos) no debe pegar después.
         for panel in self.paneles.values_mut() {

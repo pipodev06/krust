@@ -225,6 +225,25 @@ fn procesos_del_sistema() -> Vec<Proceso> {
         .collect()
 }
 
+/// Windows hereda de padres a hijos la orden de ignorar Ctrl+C. Si Krust se abrió desde un programa
+/// que la tenía activa, nada de lo que corra en sus terminales podría detenerse con Ctrl+C.
+#[cfg(windows)]
+fn atender_ctrl_c() {
+    // SAFETY: sin manejador, la función solo cambia un indicador de este proceso.
+    unsafe {
+        SetConsoleCtrlHandler(None, 0);
+    }
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn SetConsoleCtrlHandler(
+        manejador: Option<unsafe extern "system" fn(u32) -> i32>,
+        agregar: i32,
+    ) -> i32;
+}
+
 impl SesionPty {
     /// Lanza el shell por defecto. `al_recibir` se llama desde el hilo lector
     /// cada vez que hay algo nuevo (sirve para pedir que se redibuje la ventana); recibe `true`
@@ -253,6 +272,8 @@ impl SesionPty {
         filas: u16,
         al_recibir: impl Fn(bool) + Send + Sync + 'static,
     ) -> Result<Self, String> {
+        #[cfg(windows)]
+        atender_ctrl_c();
         let par = native_pty_system()
             .openpty(PtySize {
                 rows: filas,
@@ -622,6 +643,42 @@ mod pruebas {
             String::from_utf8_lossy(&salida)
         );
         assert!(terminado, "no se informó el fin del proceso");
+    }
+
+    /// Aunque Krust herede la orden de ignorar Ctrl+C, los programas de sus terminales la atienden.
+    #[test]
+    #[cfg(windows)]
+    fn ctrl_c_detiene_un_programa_aunque_krust_lo_ignore() {
+        // SAFETY: igual que en `atender_ctrl_c`.
+        unsafe {
+            SetConsoleCtrlHandler(None, 1);
+        }
+        let mut comando = CommandBuilder::new("ping.exe");
+        comando.args(["-t", "127.0.0.1"]);
+        let mut sesion = SesionPty::iniciar_con(comando, 80, 24, |_| {}).expect("debe iniciar");
+        let limite = Instant::now() + Duration::from_secs(10);
+        let mut enviado = false;
+        let mut salida = Vec::new();
+        while Instant::now() < limite {
+            match sesion.receptor.recv_timeout(Duration::from_millis(200)) {
+                Ok(EventoPty::Datos(bytes)) => {
+                    if bytes.windows(4).any(|v| v == b"\x1b[6n") {
+                        sesion.escribir(b"\x1b[1;1R");
+                    }
+                    salida.extend(bytes);
+                    if !enviado && salida.windows(4).any(|v| v == b"TTL=") {
+                        sesion.escribir(&[0x03]);
+                        enviado = true;
+                    }
+                }
+                Ok(EventoPty::Terminado(_)) => {
+                    assert!(enviado, "ping terminó solo");
+                    return;
+                }
+                Err(_) => {}
+            }
+        }
+        panic!("ping siguió en marcha después de Ctrl+C (enviado: {enviado})");
     }
 
     /// Comprueba de punta a punta que el shell anuncia su carpeta (OSC 9;9) al mostrar el prompt.

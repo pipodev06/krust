@@ -1,0 +1,151 @@
+//! Lectura del portapapeles y conversión a texto de lo que no lo es: de una imagen o de unos
+//! archivos copiados se pega la ruta, que es lo que entienden los shells y los agentes de IA.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use eframe::egui::ColorImage;
+
+/// Las imágenes pegadas se borran pasado este tiempo.
+const CADUCIDAD: Duration = Duration::from_secs(7 * 24 * 3600);
+const PREFIJO: &str = "imagen-";
+
+pub enum Contenido {
+    Texto(String),
+    Archivos(Vec<PathBuf>),
+    /// Píxeles RGBA sin premultiplicar.
+    Imagen {
+        ancho: usize,
+        alto: usize,
+        rgba: Vec<u8>,
+    },
+}
+
+/// Lo que hay en el portapapeles: texto, si no archivos copiados y, si no, una imagen.
+pub fn leer() -> Option<Contenido> {
+    let mut portapapeles = arboard::Clipboard::new().ok()?;
+    if let Ok(texto) = portapapeles.get_text()
+        && !texto.is_empty()
+    {
+        return Some(Contenido::Texto(texto));
+    }
+    if let Ok(archivos) = portapapeles.get().file_list()
+        && !archivos.is_empty()
+    {
+        return Some(Contenido::Archivos(archivos));
+    }
+    let imagen = portapapeles.get_image().ok()?;
+    Some(Contenido::Imagen {
+        ancho: imagen.width,
+        alto: imagen.height,
+        rgba: imagen.bytes.into_owned(),
+    })
+}
+
+impl Contenido {
+    pub fn de_egui(imagen: &ColorImage) -> Self {
+        Self::Imagen {
+            ancho: imagen.resolution()[0],
+            alto: imagen.resolution()[1],
+            rgba: imagen
+                .pixels()
+                .iter()
+                .flat_map(|p| p.to_srgba_unmultiplied())
+                .collect(),
+        }
+    }
+
+    /// Texto que se escribe en la terminal. Una imagen se guarda antes en la carpeta temporal.
+    pub fn en_texto(self) -> Result<String, String> {
+        match self {
+            Self::Texto(texto) => Ok(texto),
+            Self::Archivos(archivos) => {
+                let rutas: Vec<String> = archivos.iter().map(|r| entre_comillas(r)).collect();
+                Ok(rutas.join(" "))
+            }
+            Self::Imagen { ancho, alto, rgba } => {
+                let carpeta = std::env::temp_dir().join("krust");
+                guardar_png(&carpeta, ancho, alto, &rgba)
+                    .map(|ruta| entre_comillas(&ruta))
+                    .map_err(|e| format!("No se pudo pegar la imagen: {e}"))
+            }
+        }
+    }
+}
+
+/// La ruta, entre comillas si el shell la partiría o la interpretaría.
+fn entre_comillas(ruta: &Path) -> String {
+    let texto = ruta.to_string_lossy();
+    let sencilla = texto
+        .chars()
+        .all(|c| c.is_alphanumeric() || "\\/:._-~".contains(c));
+    if sencilla {
+        texto.into_owned()
+    } else if cfg!(windows) {
+        // En Windows un nombre de archivo no puede llevar comillas dobles.
+        format!("\"{texto}\"")
+    } else {
+        format!("'{}'", texto.replace('\'', "'\\''"))
+    }
+}
+
+fn guardar_png(
+    carpeta: &Path,
+    ancho: usize,
+    alto: usize,
+    rgba: &[u8],
+) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    std::fs::create_dir_all(carpeta)?;
+    borrar_antiguas(carpeta);
+    let marca = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
+    let ruta = carpeta.join(format!("{PREFIJO}{marca}.png"));
+    image::save_buffer(
+        &ruta,
+        rgba,
+        ancho.try_into()?,
+        alto.try_into()?,
+        image::ColorType::Rgba8,
+    )?;
+    Ok(ruta)
+}
+
+/// Borra las imágenes que pegó Krust hace tiempo; no toca ningún otro archivo.
+fn borrar_antiguas(carpeta: &Path) {
+    let Ok(entradas) = std::fs::read_dir(carpeta) else {
+        return;
+    };
+    for entrada in entradas.flatten() {
+        let nombre = entrada.file_name().to_string_lossy().into_owned();
+        let vieja = entrada
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|m| m.elapsed().is_ok_and(|t| t > CADUCIDAD));
+        if vieja && nombre.starts_with(PREFIJO) && nombre.ends_with(".png") {
+            let _ = std::fs::remove_file(entrada.path());
+        }
+    }
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+
+    #[test]
+    fn la_imagen_se_guarda_en_png_y_se_puede_leer() {
+        let carpeta = std::env::temp_dir().join(format!("krust-prueba-{}", std::process::id()));
+        let rgba = [255, 0, 0, 255, 0, 0, 255, 128];
+        let ruta = guardar_png(&carpeta, 2, 1, &rgba).unwrap();
+        let leida = image::open(&ruta).unwrap().into_rgba8();
+        std::fs::remove_dir_all(&carpeta).unwrap();
+        assert_eq!(leida.dimensions(), (2, 1));
+        assert_eq!(leida.into_raw(), rgba);
+    }
+
+    #[test]
+    fn las_rutas_con_espacios_van_entre_comillas() {
+        assert_eq!(entre_comillas(Path::new("a/b.png")), "a/b.png");
+        let con_espacio = entre_comillas(Path::new("a b.png"));
+        assert_eq!(con_espacio.trim_matches(['"', '\'']), "a b.png");
+        assert_ne!(con_espacio, "a b.png");
+    }
+}

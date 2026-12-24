@@ -9,6 +9,7 @@ use super::agentes::{self, Agente, Cuenta};
 use super::busqueda::Busqueda;
 use super::enlaces;
 use super::entrada;
+use super::pegado;
 use super::vista_terminal::EstadoVista;
 use crate::configuracion::{Configuracion, Perfil};
 use crate::pty::{EventoPty, Integracion, SesionPty};
@@ -17,10 +18,6 @@ use crate::terminal::parser::{Emulador, Rgb};
 
 const COLUMNAS_INICIALES: usize = 120;
 const FILAS_INICIALES: usize = 32;
-
-fn leer_portapapeles() -> Option<String> {
-    arboard::Clipboard::new().ok()?.get_text().ok()
-}
 
 /// Con salida masiva se dibuja a unos 30 cuadros por segundo, no a cada trozo.
 fn pedir_redibujo(contexto: &egui::Context, ventana: &VentanaActual, rafaga: bool) {
@@ -81,10 +78,22 @@ pub struct Panel {
     /// Cuándo se lanzó el programa y si el usuario ya le escribió algo.
     iniciada: Instant,
     hubo_entrada: bool,
+    /// Tamaño que tendrá la terminal cuando deje de cambiar, y desde cuándo se pide.
+    tamano_pendiente: Option<((usize, usize), Instant)>,
+    /// Ya recibió su primer tamaño real.
+    medido: bool,
 }
 
 /// Tiempo en el que un programa que termina con error se considera que falló al abrirse.
 const ARRANQUE: Duration = Duration::from_secs(10);
+
+/// Lo que se espera, como mucho, el contenido que sigue a un borrado de pantalla.
+const ESPERA_TRAS_BORRAR: Duration = Duration::from_millis(8);
+
+/// Tiempo que un tamaño nuevo debe mantenerse antes de avisar al programa. Con el botón del ratón
+/// pulsado se espera más: quien arrastra un borde suele detenerse un momento sin haber terminado.
+const TAMANO_ESTABLE: Duration = Duration::from_millis(80);
+const TAMANO_ESTABLE_ARRASTRANDO: Duration = Duration::from_millis(400);
 
 /// Lo que pasó en un panel mientras no se miraba.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Debug)]
@@ -186,6 +195,8 @@ impl Panel {
             esperando_reconexion: false,
             iniciada: Instant::now(),
             hubo_entrada: false,
+            tamano_pendiente: None,
+            medido: false,
         }
     }
 
@@ -215,9 +226,24 @@ impl Panel {
         let Some(sesion) = &mut self.sesion else {
             return false;
         };
-        while let Ok(evento) = sesion.receptor.try_recv() {
+        // Sin salida nueva no se espera: la pantalla puede llevar un rato vacía a propósito.
+        let mut espera = Duration::ZERO;
+        loop {
+            let evento = match sesion.receptor.try_recv() {
+                Ok(evento) => evento,
+                // Claude Code y otros borran la pantalla y la reescriben en dos envíos: dibujar
+                // entre ambos se ve como un parpadeo.
+                Err(_) if self.emulador.recien_borrada() && !espera.is_zero() => {
+                    match sesion.receptor.recv_timeout(std::mem::take(&mut espera)) {
+                        Ok(evento) => evento,
+                        Err(_) => break,
+                    }
+                }
+                Err(_) => break,
+            };
             match evento {
                 EventoPty::Datos(bytes) => {
+                    espera = ESPERA_TRAS_BORRAR;
                     let ahora = Instant::now();
                     if ahora.duration_since(self.ultima_salida) >= SILENCIO {
                         self.inicio_de_trabajo = ahora;
@@ -476,7 +502,41 @@ impl Panel {
         }
     }
 
-    pub fn redimensionar(&mut self, columnas: usize, filas: usize) {
+    /// Cambia el tamaño cuando deja de variar. Al arrastrar un borde pasa por decenas de anchos, y en
+    /// cada uno el programa (Claude Code, por ejemplo) borraría y dibujaría toda la pantalla.
+    pub fn pedir_tamano(&mut self, ctx: &egui::Context, columnas: usize, filas: usize) {
+        if !std::mem::replace(&mut self.medido, true) {
+            self.redimensionar(columnas, filas);
+            return;
+        }
+        let pedido = (columnas, filas);
+        if pedido == (self.grilla.columnas, self.grilla.filas) {
+            self.tamano_pendiente = None;
+            return;
+        }
+        let desde = match self.tamano_pendiente {
+            Some((tamano, desde)) if tamano == pedido => desde,
+            _ => {
+                let ahora = Instant::now();
+                self.tamano_pendiente = Some((pedido, ahora));
+                ahora
+            }
+        };
+        let espera = if ctx.input(|i| i.pointer.any_down()) {
+            TAMANO_ESTABLE_ARRASTRANDO
+        } else {
+            TAMANO_ESTABLE
+        };
+        match espera.checked_sub(desde.elapsed()) {
+            Some(falta) if !falta.is_zero() => ctx.request_repaint_after(falta),
+            _ => {
+                self.tamano_pendiente = None;
+                self.redimensionar(columnas, filas);
+            }
+        }
+    }
+
+    fn redimensionar(&mut self, columnas: usize, filas: usize) {
         self.grilla.redimensionar(columnas, filas);
         if let Some(sesion) = &self.sesion {
             sesion.redimensionar(columnas as u16, filas as u16);
@@ -494,8 +554,9 @@ impl Panel {
         }
     }
 
-    /// Teclado, copiar y pegar: solo debe llamarse en el panel que tiene el foco.
-    pub fn enviar_entrada(&mut self, ctx: &egui::Context) {
+    /// Teclado, copiar y pegar: solo debe llamarse en el panel que tiene el foco. Devuelve un
+    /// mensaje para el usuario si algo no se pudo pegar.
+    pub fn enviar_entrada(&mut self, ctx: &egui::Context) -> Option<String> {
         let hay_seleccion = self.grilla.hay_seleccion();
         let cursor_aplicacion = self.grilla.teclas_cursor_aplicacion;
         let ctrl_retroceso = entrada::bytes_ctrl_retroceso(&self.perfil.programa);
@@ -525,15 +586,34 @@ impl Panel {
             if entrada.bytes.contains(&b'\r') {
                 self.reconectar();
             }
-            return;
+            return None;
         }
         let mut bytes = entrada.bytes;
         let con_corchetes = self.grilla.pegado_con_corchetes;
         let mut textos = entrada.pegar;
-        if entrada.pegar_del_portapapeles
-            && let Some(texto) = leer_portapapeles()
-        {
-            textos.push(texto);
+        let mut imagen = entrada
+            .pegar_imagen
+            .as_deref()
+            .map(pegado::Contenido::de_egui);
+        if entrada.pegar_del_portapapeles {
+            match pegado::leer() {
+                Some(pegado::Contenido::Texto(texto)) => textos.push(texto),
+                otro => imagen = otro.or(imagen),
+            }
+        }
+        // Una terminal solo recibe texto: de una imagen se pega la ruta del archivo.
+        let mut nota = None;
+        if let Some(contenido) = imagen {
+            if self.perfil.es_ssh() {
+                nota = Some(
+                    "No se pegó: el servidor no puede abrir archivos de este equipo.".to_owned(),
+                );
+            } else {
+                match contenido.en_texto() {
+                    Ok(texto) => textos.push(texto),
+                    Err(error) => nota = Some(error),
+                }
+            }
         }
         for texto in textos {
             bytes.extend(entrada::preparar_pegado(&texto, con_corchetes));
@@ -549,5 +629,6 @@ impl Panel {
                 sesion.escribir(&bytes);
             }
         }
+        nota
     }
 }

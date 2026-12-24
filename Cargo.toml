@@ -10,6 +10,8 @@ arboard = { version = "3.7.0", default-features = false }
 dirs = "7.0.0"
 eframe = { version = "0.38.0", default-features = false, features = ["clipboard", "default_fonts", "glow", "links", "wayland", "x11"] }
 egui-phosphor = "0.15"
+# Ya la trae arboard: guarda en PNG las imágenes pegadas.
+image = { version = "0.25.10", default-features = false, features = ["png"] }
 minisign-verify = "0.3"
 portable-pty = "0.9.0"
 serde = { version = "1.0.230", features = ["derive"] }

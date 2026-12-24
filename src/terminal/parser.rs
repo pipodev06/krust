@@ -16,6 +16,7 @@ pub struct Emulador {
     pub colores_tema: (Rgb, Rgb),
     /// Bytes recibidos desde la última secuencia completa.
     pendientes: usize,
+    recien_borrada: bool,
 }
 
 /// Máximo que puede ocupar una secuencia sin terminar. `vte` la guarda en memoria sin tope; esto
@@ -29,6 +30,7 @@ impl Emulador {
             respuestas: Vec::new(),
             colores_tema: ((229, 231, 235), (17, 24, 39)),
             pendientes: 0,
+            recien_borrada: false,
         }
     }
 
@@ -38,6 +40,7 @@ impl Emulador {
             respuestas: &mut self.respuestas,
             colores_tema: self.colores_tema,
             hubo_evento: false,
+            recien_borrada: &mut self.recien_borrada,
         };
         self.analizador.advance(&mut manejador, bytes);
         if manejador.hubo_evento {
@@ -48,6 +51,12 @@ impl Emulador {
             self.analizador = vte::Parser::new();
             self.pendientes = 0;
         }
+    }
+
+    /// El programa borró la pantalla y todavía no escribió nada: lo más probable es que el
+    /// contenido nuevo venga en camino.
+    pub fn recien_borrada(&self) -> bool {
+        self.recien_borrada
     }
 
     /// Bytes que hay que enviar de vuelta al shell; vacía la lista.
@@ -62,6 +71,7 @@ struct Manejador<'a> {
     colores_tema: (Rgb, Rgb),
     /// Se completó al menos un carácter o una secuencia.
     hubo_evento: bool,
+    recien_borrada: &'a mut bool,
 }
 
 /// Ruta que contiene una URL `file://equipo/ruta`, sin codificación de porcentaje.
@@ -134,6 +144,7 @@ fn parametro(valores: &[u16], indice: usize, defecto: usize) -> usize {
 impl Perform for Manejador<'_> {
     fn print(&mut self, c: char) {
         self.hubo_evento = true;
+        *self.recien_borrada = false;
         self.grilla.poner_caracter(c);
     }
 
@@ -325,9 +336,11 @@ impl Perform for Manejador<'_> {
                 let nueva_columna = parametro(&valores, 1, 1);
                 self.grilla.mover_a(nueva_columna - 1, nueva_fila - 1);
             }
-            'J' => self
-                .grilla
-                .borrar_pantalla(valores.first().copied().unwrap_or(0) as usize),
+            'J' => {
+                let modo = valores.first().copied().unwrap_or(0);
+                *self.recien_borrada |= modo == 2;
+                self.grilla.borrar_pantalla(usize::from(modo));
+            }
             'K' => self
                 .grilla
                 .borrar_en_linea(valores.first().copied().unwrap_or(0) as usize),
@@ -520,6 +533,19 @@ mod pruebas {
         // Se abandonó la secuencia: lo siguiente vuelve a ser texto.
         e.procesar(&mut g, b"\x1b[H\x1b[2Jhola");
         assert_eq!(g.buscar("hola", false).len(), 1);
+    }
+
+    #[test]
+    fn la_pantalla_cuenta_como_recien_borrada_hasta_que_se_escribe() {
+        let mut g = Grilla::nueva(20, 5);
+        let mut e = escribir(&mut g, "hola");
+        assert!(!e.recien_borrada());
+        e.procesar(&mut g, b"\x1b[?25l\x1b[2J");
+        assert!(e.recien_borrada());
+        e.procesar(&mut g, b"\x1b[H\x1b[K");
+        assert!(e.recien_borrada());
+        e.procesar(&mut g, b"x");
+        assert!(!e.recien_borrada());
     }
 
     fn escribir(grilla: &mut Grilla, texto: &str) -> Emulador {

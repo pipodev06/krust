@@ -157,6 +157,9 @@ Maqueta HTML aprobada el 2026-12-10 (ventana principal oscura y clara, paneles d
 - [x] Actualizaciones: una vez al día se consulta la última release del repositorio con el `curl` del sistema (opción `buscar_actualizaciones`); el aviso sale en la barra de estado. El instalador se descarga y ejecuta solo si el usuario lo pide y si su firma (minisign) es de Krust y de esa versión. Falta crear la llave: sin ella solo se abre la página de la versión.
 - [x] CI en GitHub Actions: cada cambio en `main` pasa formato, clippy y pruebas en Windows y Linux; una etiqueta `vX.Y.Z` genera el instalador como artefacto. Ningún flujo publica releases.
 - [x] Compatibilidad: salto de línea pendiente en la última columna, `CSI b` (repetir), `CSI Z` (tabulador atrás) y SGR 58 (se ignora sin alterar otros atributos).
+- [x] Ctrl+C detiene los programas aunque Krust se abra desde uno que lo ignora (Windows hereda esa orden de padres a hijos).
+- [x] Pegar imágenes: se guardan en PNG en la carpeta temporal (`krust`, se borran a los 7 días) y se pega la ruta, que Claude Code convierte en imagen adjunta. Con Ctrl+Mayús+V o clic derecho también se pegan las rutas de archivos copiados. En SSH no se pega y se avisa.
+- [x] Sin parpadeo al redimensionar: el programa recibe el tamaño nuevo solo cuando deja de cambiar, y tras un borrado de pantalla se esperan hasta 8 ms el contenido antes de dibujar.
 
 Requisito descubierto: ConPTY consulta la posición del cursor (`ESC[6n`) y no continúa hasta recibir `ESC[fila;colR`. El parser de la fase 3 debe seguir respondiendo esa consulta. Además, en Windows la lectura del PTY no termina al salir el shell: el fin se detecta esperando al proceso hijo.
 
