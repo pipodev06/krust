@@ -18,12 +18,12 @@
 
 ## Descargas
 
-Aún no hay una versión publicada. Mientras tanto, puedes [compilarlo desde el código](#compilar-desde-el-código).
+Descárgalo de la [última versión](https://github.com/pipodev06/krust/releases/latest) o [compílalo desde el código](#compilar-desde-el-código).
 
 | Archivo | Para qué | Estado |
 |---|---|---|
-| `krust-<versión>-instalador.exe` | Instalador para Windows 10/11, solo para tu usuario. | Primera versión sin publicar |
-| `krust-<versión>-instalador.exe.minisig` | Firma del instalador. Krust la comprueba al actualizarse. | Primera versión sin publicar |
+| `krust-<versión>-instalador.exe` | Instalador para Windows 10/11, solo para tu usuario. | Disponible |
+| `krust-<versión>-instalador.exe.minisig` | Firma del instalador. Krust la comprueba al actualizarse. | Disponible |
 
 ## Funciones
 
@@ -61,9 +61,6 @@ Aún no hay una versión publicada. Mientras tanto, puedes [compilarlo desde el 
 - Recomendado: [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows). Sin él, Krust usa Windows PowerShell.
 
 ## Instalación
-
-> [!NOTE]
-> Aún no hay un instalador publicado. Estos pasos servirán desde la primera versión; por ahora, [compílalo desde el código](#compilar-desde-el-código).
 
 1. Ejecuta `krust-<versión>-instalador.exe`. Se instala solo para tu usuario, sin permisos de administrador.
 2. Si Windows SmartScreen lo advierte, compara el SHA-256 del archivo con el que GitHub muestra junto al instalador en la versión.
