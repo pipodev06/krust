@@ -1,64 +1,187 @@
-# Krust
+<div align="center">
 
-Emulador de terminal en Rust (egui) para Windows, con pestañas, paneles divididos y un panel lateral que muestra qué hace cada sesión, los archivos mencionados en la salida, el estado de git y los servidores SSH.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="imagenes/banner-oscuro.svg">
+  <img src="imagenes/banner.svg" alt="Krust: emulador de terminal para Windows, hecho en Rust" width="100%">
+</picture>
 
-## Instalar en Windows
+![Rust 2024](https://img.shields.io/badge/Rust-2024-4F7F78?style=flat-square&labelColor=2D3235)
+![egui 0.38](https://img.shields.io/badge/egui-0.38-4F7F78?style=flat-square&labelColor=2D3235)
+![Windows 10 o superior](https://img.shields.io/badge/Windows-10%2B-4F7F78?style=flat-square&labelColor=2D3235)
+![Licencia MIT](https://img.shields.io/badge/licencia-MIT-4F7F78?style=flat-square&labelColor=2D3235)
 
-Ejecuta `krust-X.Y.Z-instalador.exe`. Se instala solo para tu usuario, sin permisos de administrador. Al desinstalar se conserva la configuración.
+[Descargas](#descargas) · [Funciones](#funciones) · [Instalación](#instalación) · [Uso](#uso) · [Configuración](#configuración) · [Seguridad](#seguridad)
 
-El instalador no está firmado: si lo descargas de internet, SmartScreen puede advertirlo. Compara su SHA-256 con el publicado antes de continuar.
+</div>
 
-Se recomienda [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows): `winget install Microsoft.PowerShell`. Sin él, Krust usa Windows PowerShell. El shell se cambia en Ajustes, sección Terminal, «Perfil predeterminado».
 
-## Usar
+![Krust con tres paneles divididos y el panel lateral con las sesiones](imagenes/portada.png)
 
+## Descargas
+
+Baja el instalador desde la [última versión](https://github.com/pipodev06/krust/releases/latest).
+
+| Archivo | Para qué | Estado |
+|---|---|---|
+| `krust-<versión>-instalador.exe` | Instalador para Windows 10/11, solo para tu usuario. | Primera versión sin publicar |
+| `krust-<versión>-instalador.exe.minisig` | Firma del instalador. Krust la comprueba al actualizarse. | Primera versión sin publicar |
+
+## Funciones
+
+| Sesiones | Panel lateral |
+|---|---|
+| **Pestañas y paneles divididos** · mover una pestaña a otra ventana · recuperar la sesión al abrir · perfiles de shell (PowerShell, cmd, Git Bash, WSL) | **Qué hace cada sesión** (trabajando, lista, aviso) · aviso cuando un agente de IA termina o pide permiso · archivos mencionados en la salida |
+| **Git y SSH** | **Herramientas** |
+| **Vista Git** de solo lectura: rama, cambios, árbol de commits y diferencias · **perfiles SSH** leídos de `~/.ssh/config`, con aviso si el servidor responde | **Paleta de comandos** · búsqueda en el historial · marcas de prompt con el resultado de cada comando · enlaces con Ctrl+clic · temas (Dracula, Nord, Gruvbox, Tokyo Night, Solarized) |
+
+<details>
+<summary>Ajustes</summary>
+
+![Ajustes de Krust, sección Apariencia, con la vista previa del tema](imagenes/ajustes.png)
+
+</details>
+
+## Cómo funciona
+
+```mermaid
+%%{init: {'theme':'base','themeVariables':{'primaryColor':'#F0F1EE','primaryBorderColor':'#4F7F78','primaryTextColor':'#2D3235','lineColor':'#4F7F78'}}}%%
+flowchart LR
+  V["Ventana egui"] -- "teclas" --> P["PTY"]
+  P --> S["PowerShell · Git Bash · SSH"]
+  S -- "salida" --> T["Parser vte"]
+  T --> G["Grilla y historial"]
+  G --> V
 ```
-krust                     recupera la sesión anterior
-krust .                   abre una ventana en la carpeta actual
-krust D:\proyectos        abre una ventana en esa carpeta
-krust --perfil "Git Bash" usa ese perfil
+
+| Pieza | Qué hace |
+|---|---|
+| **Ventana** | Dibuja pestañas, paneles, panel lateral y ajustes con egui. |
+| **PTY** | Abre el shell de cada panel y le pasa lo que escribes. |
+| **Parser** | Interpreta la salida (colores, cursor, pantalla alterna, OSC) y la guarda en la grilla, con hasta 10 000 líneas de historial. |
+
+## Requisitos
+
+- Windows 10 (versión 1809) o superior, de 64 bits.
+- Recomendado: [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows). Sin él, Krust usa Windows PowerShell.
+
+## Instalación
+
+1. Ejecuta `krust-<versión>-instalador.exe`. Se instala solo para tu usuario, sin permisos de administrador.
+2. Si Windows SmartScreen lo advierte, compara el SHA-256 del archivo con el que GitHub muestra junto al instalador en la versión.
+
+```powershell
+winget install Microsoft.PowerShell            # opcional, recomendado
+Get-FileHash .\krust-<versión>-instalador.exe  # SHA-256 para comparar
+```
+
+Al desinstalar se conserva tu configuración.
+
+## Uso
+
+```text
+krust                       recupera la sesión anterior
+krust .                     abre una ventana en la carpeta actual
+krust D:\proyectos          abre una ventana en esa carpeta
+krust --perfil "Git Bash"   usa ese perfil (también -p)
+krust --version             muestra la versión
 ```
 
 En el Explorador: clic derecho en una carpeta, «Mostrar más opciones», «Abrir en Krust».
 
 | Atajo | Acción |
 |---|---|
-| Ctrl+Mayús+P | Paleta con todos los comandos |
-| Ctrl+Mayús+B | Panel lateral |
-| Ctrl+Mayús+T / +W | Nueva pestaña / cerrar panel |
-| Ctrl+Mayús+N | Mover la pestaña a una ventana nueva (también arrastrándola fuera de la barra) |
-| Ctrl+Mayús+D / +E | Dividir a la derecha / abajo |
-| Ctrl+Mayús+A | Ir al agente de IA que terminó o pide permiso |
-| Ctrl+Mayús+F | Buscar en el historial |
-| Ctrl+, | Ajustes |
+| <kbd>Ctrl</kbd>+<kbd>Mayús</kbd>+<kbd>P</kbd> | Paleta con todos los comandos |
+| <kbd>Ctrl</kbd>+<kbd>Mayús</kbd>+<kbd>B</kbd> | Panel lateral |
+| <kbd>Ctrl</kbd>+<kbd>Mayús</kbd>+<kbd>T</kbd> / <kbd>W</kbd> | Nueva pestaña / cerrar panel |
+| <kbd>Ctrl</kbd>+<kbd>Mayús</kbd>+<kbd>D</kbd> / <kbd>E</kbd> | Dividir a la derecha / abajo |
+| <kbd>Ctrl</kbd>+<kbd>Mayús</kbd>+<kbd>N</kbd> | Mover la pestaña a una ventana nueva |
+| <kbd>Ctrl</kbd>+<kbd>Mayús</kbd>+<kbd>A</kbd> | Ir al agente de IA que terminó o pide permiso |
+| <kbd>Ctrl</kbd>+<kbd>Mayús</kbd>+<kbd>F</kbd> | Buscar en el historial |
+| <kbd>Ctrl</kbd>+<kbd>,</kbd> | Ajustes |
 
-## Archivos
+Todos los atajos se cambian en Ajustes, sección Atajos.
 
-En `%APPDATA%\krust` (en Linux y macOS, la carpeta de configuración del sistema):
+## Configuración
 
-- `config.toml`: configuración.
-- `sesion.toml`: pestañas, paneles y carpetas. No guarda la salida ni los comandos. Se desactiva con `restaurar_sesion = false`.
-- `fuentes`: fuentes añadidas en Ajustes.
-- `errores.log`: cierres inesperados. Puede incluir fragmentos de lo que había en pantalla.
+Todo vive en `%APPDATA%\krust`. Ajustes guarda solo, y con Ajustes abierto, lo que cambies en `config.toml` con otro programa se aplica al momento.
 
-## Versiones nuevas
+| Archivo | Para qué |
+|---|---|
+| `config.toml` | Tema, fuente, shell, perfiles, atajos y opciones. |
+| `sesion.toml` | Pestañas, paneles y carpetas para recuperar la sesión. No guarda la salida ni los comandos. Se apaga con `restaurar_sesion = false`. |
+| `fuentes` | Fuentes que añades en Ajustes. |
+| `repositorios-de-confianza.txt` | Repos que aprobaste para la vista Git. |
+| `errores.log` | Cierres inesperados. |
 
-Krust consulta una vez al día la última versión publicada en GitHub (se apaga en Ajustes, Avanzado). Si hay una, lo dice en la barra inferior; no descarga nada sin que lo pidas, y solo instala lo que esté firmado con su llave.
+> [!NOTE]
+> `errores.log` puede incluir fragmentos de lo que había en pantalla. Revísalo antes de compartirlo.
 
-Para publicar una versión:
+## Seguridad
 
-1. Subir el número en `Cargo.toml` y la etiqueta `vX.Y.Z`. GitHub Actions genera el instalador, sin publicarlo.
-2. `python instalador/publicar.py X.Y.Z` lo firma en tu equipo y lo publica en GitHub.
+- **Actualizaciones firmadas:** Krust busca una versión nueva una vez al día (se apaga en Ajustes, Avanzado), no descarga nada sin que lo pidas y solo instala lo firmado con su llave.
+- **Vista Git:** pide aprobar cada repositorio una vez, porque la configuración de un repo puede ejecutar programas. Las diferencias nunca ejecutan herramientas externas.
+- **Rutas de red:** las rutas `\\equipo\...` que aparecen en la salida no se abren ni se comprueban, para no enviar tus credenciales de Windows.
+- **Enlaces:** Ctrl+clic abre direcciones web y solo tipos de archivo conocidos; los demás se muestran en el Explorador.
+- **Portapapeles (OSC 52):** un programa puede escribir en él solo desde el panel con foco, con aviso; nunca leerlo.
 
-La primera vez hace falta crear la llave (`cargo install rsign2` y `rsign generate -p ~/.krust/krust.key.pub -s ~/.krust/krust.key`) y copiar la última línea de `krust.key.pub` a `instalador/llave-publica.txt`. Guarda una copia de la llave privada fuera del repositorio: sin ella, los Krust ya instalados no aceptarán más actualizaciones.
+## Compilar desde el código
 
-## Desarrollar
+Requisitos: Rust estable y, para el instalador, [Inno Setup 6](https://jrsoftware.org/isinfo.php) y Python 3.
 
-```
+```powershell
 cargo run
 cargo test
 cargo clippy --all-targets
-python instalador/crear.py    genera el instalador; requiere Inno Setup 6
+python instalador/crear.py      # genera instalador/salida/krust-<versión>-instalador.exe
 ```
 
-Licencia MIT. Incluye JetBrains Mono (Nerd Fonts), con licencia OFL.
+Para publicar una versión:
+
+1. Sube el número en `Cargo.toml` y la etiqueta `vX.Y.Z`. GitHub Actions prueba y genera el instalador, sin publicarlo.
+2. Ejecuta `python instalador/publicar.py X.Y.Z`: firma el instalador en tu equipo y crea la versión en GitHub con el `.exe` y su `.minisig`.
+
+> [!WARNING]
+> La primera vez crea la llave con `cargo install rsign2` y `rsign generate -p ~/.krust/krust.key.pub -s ~/.krust/krust.key`, y copia la última línea de `krust.key.pub` a `instalador/llave-publica.txt`. Guarda una copia de la llave privada fuera del repositorio: sin ella, los Krust instalados no aceptarán más actualizaciones.
+
+## Estructura
+
+```text
+src/
+├── main.rs              # arranque, sesión y ventanas
+├── argumentos.rs        # krust [carpeta] [--perfil]
+├── actualizaciones.rs   # búsqueda y comprobación de versiones firmadas
+├── sesion.rs            # sesion.toml
+├── registro.rs          # errores.log
+├── configuracion/       # config.toml y perfiles SSH
+├── interfaz/            # pestañas, paneles, panel lateral, Git, ajustes y atajos
+├── pty/                 # shell de cada panel
+└── terminal/            # parser vte y grilla
+instalador/              # Inno Setup, crear.py, publicar.py y llave pública
+recursos/                # icono y JetBrains Mono
+```
+
+## Tecnologías
+
+| Pieza | Tecnología |
+|---|---|
+| Interfaz | Rust 2024 · eframe/egui 0.38 (glow) · Phosphor Icons |
+| Terminal | portable-pty · vte |
+| Configuración | serde · toml |
+| Actualizaciones | minisign |
+| Instalador | Inno Setup 6 · GitHub Actions |
+
+## Limitaciones
+
+- Solo hay instalador para Windows. El código compila en Linux, pero no está probado ahí.
+- El instalador no tiene firma digital de Windows, por eso SmartScreen puede advertirlo.
+- Git Bash y WSL no avisan su carpeta actual, así que las pestañas nuevas no la heredan.
+- En Windows 11, «Abrir en Krust» está dentro de «Mostrar más opciones».
+
+## Licencia
+
+[MIT](LICENSE). Incluye JetBrains Mono (Nerd Fonts), con licencia [OFL](recursos/fuentes/OFL-JetBrainsMono.txt).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="imagenes/pie-oscuro.svg">
+  <img src="imagenes/pie.svg" alt="Hecho por pipodev" width="100%">
+</picture>
