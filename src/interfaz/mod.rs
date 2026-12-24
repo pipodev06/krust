@@ -2129,6 +2129,15 @@ impl AplicacionKrust {
             .frame(egui::Frame::NONE)
             .show(ui, |ui| self.dibujar_paneles(ui, paleta));
 
+        let pestana = &self.pestanas[self.activa];
+        let a_la_vista = match pestana.ampliado {
+            Some(ampliado) => vec![ampliado],
+            None => pestana.nodo.hojas(),
+        };
+        for (id, panel) in &self.paneles {
+            panel.poner_a_la_vista(a_la_vista.contains(id));
+        }
+
         let mut pasos_zoom = 0;
         for panel in self.paneles.values_mut() {
             panel.enviar_salida_de_vista();

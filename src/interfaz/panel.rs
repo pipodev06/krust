@@ -2,7 +2,7 @@
 
 use eframe::egui;
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::agentes::{self, Agente, Cuenta};
@@ -12,25 +12,47 @@ use super::entrada;
 use super::pegado;
 use super::vista_terminal::EstadoVista;
 use crate::configuracion::{Configuracion, Perfil};
-use crate::pty::{EventoPty, Integracion, SesionPty};
+use crate::pty::{EventoPty, Integracion, Prisa, SesionPty};
 use crate::terminal::grilla::Grilla;
 use crate::terminal::parser::{Emulador, Rgb};
 
 const COLUMNAS_INICIALES: usize = 120;
 const FILAS_INICIALES: usize = 32;
 
-/// Con salida masiva se dibuja a unos 30 cuadros por segundo, no a cada trozo.
-fn pedir_redibujo(contexto: &egui::Context, ventana: &VentanaActual, rafaga: bool) {
-    let ventana = *ventana.lock().unwrap_or_else(PoisonError::into_inner);
-    if rafaga {
-        contexto.request_repaint_after_for(Duration::from_millis(33), ventana);
-    } else {
-        contexto.request_repaint_of(ventana);
+/// Cuánto puede esperar el cuadro que lea la salida nueva. Con salida masiva se dibuja a unos 30
+/// cuadros por segundo, no a cada trozo; si el panel no se ve, basta con mantener al día su estado.
+fn espera_para_redibujar(prisa: Prisa, a_la_vista: bool) -> Duration {
+    match (prisa, a_la_vista) {
+        // Con una espera de cero, egui dibuja dos cuadros en vez de uno.
+        (Prisa::Urgente, _) | (Prisa::Normal, true) => Duration::from_millis(1),
+        (Prisa::Rafaga, true) => Duration::from_millis(33),
+        (Prisa::Normal | Prisa::Rafaga, false) => Duration::from_millis(250),
     }
 }
 
-/// Ventana en la que está un panel. La consulta también el hilo que lee del shell.
-type VentanaActual = Arc<Mutex<egui::ViewportId>>;
+fn pedir_redibujo(contexto: &egui::Context, lugar: &LugarActual, prisa: Prisa) {
+    let lugar = *lugar.lock().unwrap_or_else(PoisonError::into_inner);
+    let espera = espera_para_redibujar(prisa, lugar.a_la_vista);
+    contexto.request_repaint_after_for(espera, lugar.ventana);
+}
+
+/// Dónde está un panel.
+#[derive(Clone, Copy)]
+struct Lugar {
+    ventana: egui::ViewportId,
+    /// Está en la pestaña activa de su ventana.
+    a_la_vista: bool,
+}
+
+/// La consulta también el hilo que lee del shell.
+type LugarActual = Arc<Mutex<Lugar>>;
+
+fn lugar_inicial(contexto: &egui::Context) -> LugarActual {
+    Arc::new(Mutex::new(Lugar {
+        ventana: contexto.viewport_id(),
+        a_la_vista: true,
+    }))
+}
 
 fn integracion_de(configuracion: &Configuracion) -> Integracion {
     Integracion {
@@ -71,7 +93,7 @@ pub struct Panel {
     ultimo_mensaje: Option<(Instant, String)>,
     campana_avisada: bool,
     contexto: egui::Context,
-    ventana: VentanaActual,
+    lugar: LugarActual,
     integracion: Integracion,
     /// La conexión SSH se cayó o el programa falló al abrirse: Intro vuelve a lanzarlo.
     esperando_reconexion: bool,
@@ -129,8 +151,8 @@ impl Panel {
     ) -> Self {
         let carpeta_inicial = carpeta.unwrap_or_else(|| perfil.directorio.clone());
         let para_redibujar = contexto.clone();
-        let ventana = VentanaActual::new(Mutex::new(contexto.viewport_id()));
-        let donde = Arc::clone(&ventana);
+        let lugar = lugar_inicial(contexto);
+        let donde = Arc::clone(&lugar);
         let resultado = SesionPty::iniciar(
             &perfil.programa,
             &perfil.argumentos,
@@ -138,7 +160,7 @@ impl Panel {
             integracion_de(configuracion),
             COLUMNAS_INICIALES as u16,
             FILAS_INICIALES as u16,
-            move |rafaga| pedir_redibujo(&para_redibujar, &donde, rafaga),
+            move |prisa| pedir_redibujo(&para_redibujar, &donde, prisa),
         );
         let (sesion, aviso) = match resultado {
             Ok(sesion) => (Some(sesion), None),
@@ -152,13 +174,22 @@ impl Panel {
             sesion,
             aviso,
         );
-        panel.ventana = ventana;
+        panel.lugar = lugar;
         panel
     }
 
     /// El panel se ve desde ahora en otra ventana.
     pub fn pasar_a(&mut self, ventana: egui::ViewportId) {
-        *self.ventana.lock().unwrap_or_else(PoisonError::into_inner) = ventana;
+        self.lugar().ventana = ventana;
+    }
+
+    /// Si el panel se ve en su ventana: de eso depende cuánto se redibuja por su salida.
+    pub fn poner_a_la_vista(&self, a_la_vista: bool) {
+        self.lugar().a_la_vista = a_la_vista;
+    }
+
+    fn lugar(&self) -> MutexGuard<'_, Lugar> {
+        self.lugar.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn con_sesion(
@@ -190,7 +221,7 @@ impl Panel {
             ultimo_mensaje: None,
             campana_avisada: false,
             contexto: contexto.clone(),
-            ventana: VentanaActual::new(Mutex::new(contexto.viewport_id())),
+            lugar: lugar_inicial(contexto),
             integracion: integracion_de(configuracion),
             esperando_reconexion: false,
             iniciada: Instant::now(),
@@ -461,7 +492,7 @@ impl Panel {
     /// Lanza de nuevo el programa del perfil en este mismo panel.
     fn reconectar(&mut self) {
         let contexto = self.contexto.clone();
-        let ventana = Arc::clone(&self.ventana);
+        let lugar = Arc::clone(&self.lugar);
         let resultado = SesionPty::iniciar(
             &self.perfil.programa,
             &self.perfil.argumentos,
@@ -469,7 +500,7 @@ impl Panel {
             self.integracion,
             self.grilla.columnas as u16,
             self.grilla.filas as u16,
-            move |rafaga| pedir_redibujo(&contexto, &ventana, rafaga),
+            move |prisa| pedir_redibujo(&contexto, &lugar, prisa),
         );
         self.esperando_reconexion = false;
         match resultado {
@@ -630,5 +661,19 @@ impl Panel {
             }
         }
         nota
+    }
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+
+    #[test]
+    fn un_panel_oculto_redibuja_poco_salvo_que_su_programa_este_detenido() {
+        let ms = |prisa, a_la_vista| espera_para_redibujar(prisa, a_la_vista).as_millis();
+        assert!(ms(Prisa::Normal, false) >= 200 && ms(Prisa::Rafaga, false) >= 200);
+        assert!(ms(Prisa::Urgente, false) <= 1);
+        // Nunca cero: egui dibujaría dos veces.
+        assert_eq!(ms(Prisa::Normal, true), 1);
     }
 }

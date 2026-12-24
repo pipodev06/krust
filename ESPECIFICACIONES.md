@@ -160,6 +160,7 @@ Maqueta HTML aprobada el 2026-12-10 (ventana principal oscura y clara, paneles d
 - [x] Ctrl+C detiene los programas aunque Krust se abra desde uno que lo ignora (Windows hereda esa orden de padres a hijos).
 - [x] Pegar imágenes: se guardan en PNG en la carpeta temporal (`krust`, se borran a los 7 días) y se pega la ruta, que Claude Code convierte en imagen adjunta. Con Ctrl+Mayús+V o clic derecho también se pegan las rutas de archivos copiados. En SSH no se pega y se avisa.
 - [x] Sin parpadeo al redimensionar: el programa recibe el tamaño nuevo solo cuando deja de cambiar, y tras un borrado de pantalla se esperan hasta 8 ms el contenido antes de dibujar.
+- [x] Optimización: la salida de un panel que no se ve pide como mucho 4 cuadros por segundo (de 20 % a 3 % de un núcleo con un agente trabajando en otra pestaña), salvo que su programa esté detenido esperando a la terminal; la de un panel visible pide un cuadro por trozo y no dos.
 
 Requisito descubierto: ConPTY consulta la posición del cursor (`ESC[6n`) y no continúa hasta recibir `ESC[fila;colR`. El parser de la fase 3 debe seguir respondiendo esa consulta. Además, en Windows la lectura del PTY no termina al salir el shell: el fin se detecta esperando al proceso hijo.
 

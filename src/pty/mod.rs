@@ -8,7 +8,7 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, TrySendError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -19,6 +19,24 @@ const RAFAGA: usize = 1_024;
 
 /// Trozos de salida que esperan a la interfaz, como mucho (de hasta 64 KiB cada uno).
 const COLA: usize = 64;
+
+/// Con qué prisa tiene que leer la interfaz lo que acaba de llegar.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Prisa {
+    Normal,
+    /// Llega mucha salida seguida: no hace falta dibujar cada trozo.
+    Rafaga,
+    /// El programa está detenido hasta que se lea: la cola se llenó o espera una respuesta.
+    Urgente,
+}
+
+/// El trozo termina con una consulta que la terminal debe contestar (posición del cursor o
+/// atributos): quien la hace no sigue hasta recibir la respuesta.
+fn espera_respuesta(trozo: &[u8]) -> bool {
+    [&b"\x1b[6n"[..], b"\x1b[c", b"\x1b[0c", b"\x1b[5n"]
+        .iter()
+        .any(|consulta| trozo.ends_with(consulta))
+}
 
 /// Lo que el hilo lector le informa a la interfaz.
 pub enum EventoPty {
@@ -246,8 +264,7 @@ unsafe extern "system" {
 
 impl SesionPty {
     /// Lanza el shell por defecto. `al_recibir` se llama desde el hilo lector
-    /// cada vez que hay algo nuevo (sirve para pedir que se redibuje la ventana); recibe `true`
-    /// si llegó una ráfaga grande, para que la interfaz no redibuje a cada trozo.
+    /// cada vez que hay algo nuevo (sirve para pedir que se redibuje la ventana).
     /// `programa` vacío usa el shell por defecto del sistema; `directorio` vacío, la carpeta personal.
     pub fn iniciar(
         programa: &str,
@@ -256,7 +273,7 @@ impl SesionPty {
         integracion: Integracion,
         columnas: u16,
         filas: u16,
-        al_recibir: impl Fn(bool) + Send + Sync + 'static,
+        al_recibir: impl Fn(Prisa) + Send + Sync + 'static,
     ) -> Result<Self, String> {
         Self::iniciar_con(
             comando_shell(programa, argumentos, directorio, integracion),
@@ -270,7 +287,7 @@ impl SesionPty {
         comando: CommandBuilder,
         columnas: u16,
         filas: u16,
-        al_recibir: impl Fn(bool) + Send + Sync + 'static,
+        al_recibir: impl Fn(Prisa) + Send + Sync + 'static,
     ) -> Result<Self, String> {
         #[cfg(windows)]
         atender_ctrl_c();
@@ -329,16 +346,27 @@ impl SesionPty {
                     break;
                 }
                 leidos_lector.fetch_add(1, Ordering::SeqCst);
-                let datos = EventoPty::Datos(bufer[..n].to_vec());
-                if emisor_datos.send(datos).is_err() {
-                    break;
+                let responder = espera_respuesta(&bufer[..n]);
+                match emisor_datos.try_send(EventoPty::Datos(bufer[..n].to_vec())) {
+                    Ok(()) => {}
+                    Err(TrySendError::Full(datos)) => {
+                        aviso_datos(Prisa::Urgente);
+                        if emisor_datos.send(datos).is_err() {
+                            break;
+                        }
+                    }
+                    Err(TrySendError::Disconnected(_)) => break,
                 }
                 entregados_lector.fetch_add(1, Ordering::SeqCst);
                 // Trozos seguidos con pocos milisegundos de diferencia son una ráfaga aunque
                 // sean pequeños (ConPTY entrega la salida masiva en muchos trozos chicos).
                 let rafaga = n >= RAFAGA || ultimo_aviso.elapsed() < Duration::from_millis(20);
                 ultimo_aviso = Instant::now();
-                aviso_datos(rafaga);
+                aviso_datos(match (responder, rafaga) {
+                    (true, _) => Prisa::Urgente,
+                    (false, true) => Prisa::Rafaga,
+                    (false, false) => Prisa::Normal,
+                });
             }
         });
 
@@ -359,7 +387,7 @@ impl SesionPty {
                 }
             }
             let _ = emisor.send(EventoPty::Terminado(codigo));
-            al_recibir(false);
+            al_recibir(Prisa::Normal);
         });
 
         Ok(Self {
