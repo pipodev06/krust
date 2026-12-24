@@ -26,6 +26,8 @@ const RAFAGA: usize = 1_024;
 
 /// Trozos de salida que esperan a la interfaz, como mucho (de hasta 64 KiB cada uno).
 const COLA: usize = 64;
+/// Envíos en espera hacia el programa: teclas, pegados y respuestas de la terminal.
+const COLA_DE_ESCRITURA: usize = 1024;
 
 /// Con qué prisa tiene que leer la interfaz lo que acaba de llegar.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -120,7 +122,7 @@ enum Extremo {
 pub struct SesionPty {
     extremo: Extremo,
     /// Canal hacia el hilo que escribe en el shell: así un pegado grande no bloquea la ventana.
-    escritor: mpsc::Sender<Vec<u8>>,
+    escritor: SyncSender<Vec<u8>>,
     pub receptor: Receiver<EventoPty>,
     pid: Option<u32>,
 }
@@ -386,7 +388,7 @@ impl SesionPty {
             .master
             .take_writer()
             .map_err(|e| format!("No se pudo escribir en el pseudoterminal: {e}"))?;
-        let (escritor, entradas) = mpsc::channel::<Vec<u8>>();
+        let (escritor, entradas) = mpsc::sync_channel::<Vec<u8>>(COLA_DE_ESCRITURA);
         thread::spawn(move || {
             while let Ok(bytes) = entradas.recv() {
                 if destino.write_all(&bytes).is_err() {
@@ -463,7 +465,13 @@ impl SesionPty {
             Extremo::Telnet(enlace) => enlace.enviar(bytes),
             Extremo::Proceso { .. } | Extremo::Serie => bytes.to_vec(),
         };
-        let _ = self.escritor.send(bytes);
+        self.encolar(bytes);
+    }
+
+    /// Con la cola llena, el otro lado dejó de leer: lo que no cabe se pierde en vez de acumularse
+    /// sin fin o de detener la ventana.
+    fn encolar(&self, bytes: Vec<u8>) {
+        let _ = self.escritor.try_send(bytes);
     }
 
     /// Avisa al shell del nuevo tamaño de la ventana.
@@ -478,7 +486,7 @@ impl SesionPty {
                 });
             }
             Extremo::Telnet(enlace) => {
-                let _ = self.escritor.send(enlace.redimensionar(columnas, filas));
+                self.encolar(enlace.redimensionar(columnas, filas));
             }
             Extremo::Serie => {}
         }

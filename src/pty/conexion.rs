@@ -9,7 +9,7 @@ use std::thread;
 use std::time::Duration;
 
 use super::telnet::Telnet;
-use super::{COLA, Entrega, Extremo, Prisa, SesionPty};
+use super::{COLA, COLA_DE_ESCRITURA, Entrega, Extremo, Prisa, SesionPty};
 
 const ESPERA_DE_CONEXION: Duration = Duration::from_secs(10);
 
@@ -87,7 +87,7 @@ impl SesionPty {
             return Err("Falta el servidor en el perfil telnet.".to_owned());
         }
         let (emisor, receptor) = mpsc::sync_channel(COLA);
-        let (escritor, entradas) = mpsc::channel::<Vec<u8>>();
+        let (escritor, entradas) = mpsc::sync_channel::<Vec<u8>>(COLA_DE_ESCRITURA);
         let mut entrega = Entrega::nueva(emisor, Arc::new(al_recibir));
         let enlace = Arc::new(EnlaceTelnet {
             protocolo: Mutex::new(Telnet::nuevo(columnas, filas)),
@@ -126,7 +126,7 @@ impl SesionPty {
             return Err("Falta el puerto en el perfil serie.".to_owned());
         }
         let (emisor, receptor) = mpsc::sync_channel(COLA);
-        let (escritor, entradas) = mpsc::channel::<Vec<u8>>();
+        let (escritor, entradas) = mpsc::sync_channel::<Vec<u8>>(COLA_DE_ESCRITURA);
         let mut entrega = Entrega::nueva(emisor, Arc::new(al_recibir));
         // Al soltar la sesión se cierra `escritor`, y con eso termina el hilo.
         thread::spawn(move || {
@@ -207,11 +207,14 @@ fn atender_serie(
 ) {
     /// Lo que se escribe de una vez, para no dejar de leer mientras se pega un texto largo.
     const TROZO: usize = 256;
+    const MAXIMO_PENDIENTE: usize = 1 << 20;
     let mut pendiente: Vec<u8> = Vec::new();
     let mut bufer = vec![0u8; 4_096];
     loop {
         loop {
             match entradas.try_recv() {
+                // Un equipo que no recibe no puede hacer que esto crezca sin fin.
+                Ok(_) if pendiente.len() > MAXIMO_PENDIENTE => {}
                 Ok(bytes) => pendiente.extend(bytes),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => return,

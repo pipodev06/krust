@@ -1,13 +1,18 @@
 //! Grilla de celdas: lo que la terminal muestra en pantalla.
 
 mod bloques;
+mod historial;
+mod pantalla;
 
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use unicode_width::UnicodeWidthChar;
 
 pub use bloques::{Bloque, Marca};
+use historial::LineaGuardada;
+use pantalla::Pantalla;
 
 /// Color de una celda; se resuelve contra la paleta del tema al dibujar.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
@@ -112,14 +117,14 @@ pub enum FormaCursor {
 
 /// Pantalla principal guardada mientras se usa la pantalla alterna.
 struct PrincipalGuardada {
-    celdas: Vec<Celda>,
+    celdas: Pantalla,
     cursor: (usize, usize),
 }
 
 pub struct Grilla {
     pub columnas: usize,
     pub filas: usize,
-    celdas: Vec<Celda>,
+    celdas: Pantalla,
     /// Posición del cursor: (columna, fila).
     pub cursor: (usize, usize),
     pub cursor_visible: bool,
@@ -132,7 +137,7 @@ pub struct Grilla {
     /// Último carácter escrito, para repetirlo (`CSI b`).
     ultimo_caracter: Option<char>,
     /// Líneas que salieron por arriba de la pantalla, de la más antigua a la más reciente.
-    historial: VecDeque<Vec<Celda>>,
+    historial: VecDeque<LineaGuardada>,
     limite_historial: usize,
     /// Cuántas líneas hacia atrás está mirando el usuario (0 = pantalla en vivo).
     desplazamiento: usize,
@@ -266,7 +271,7 @@ impl Grilla {
         Self {
             columnas,
             filas,
-            celdas: vec![Celda::VACIA; columnas * filas],
+            celdas: vec![Celda::VACIA; columnas * filas].into(),
             cursor: (0, 0),
             cursor_visible: true,
             estilo_actual: Estilo::default(),
@@ -311,21 +316,15 @@ impl Grilla {
 
     /// Celda tal como se ve ahora, teniendo en cuenta lo que el usuario retrocedió.
     pub fn celda_visible(&self, columna: usize, fila: usize) -> Celda {
-        self.linea(self.linea_absoluta(fila))
-            .and_then(|celdas| celdas.get(columna))
+        self.fila_visible(fila)
+            .get(columna)
             .copied()
             .unwrap_or(Celda::VACIA)
     }
 
-    /// Ancho en celdas del carácter visible en esa posición: 2 si es ancho, 1 si no.
-    pub fn ancho_visible(&self, columna: usize, fila: usize) -> usize {
-        if columna + 1 < self.columnas
-            && self.celda_visible(columna + 1, fila).caracter == CONTINUACION
-        {
-            2
-        } else {
-            1
-        }
+    /// Celdas de una fila tal como se ve ahora; las que falten al final están vacías.
+    pub fn fila_visible(&self, fila: usize) -> Cow<'_, [Celda]> {
+        self.linea(self.linea_absoluta(fila)).unwrap_or_default()
     }
 
     /// Busca `consulta` en el historial y la pantalla (solo la pantalla si hay una alterna).
@@ -427,24 +426,16 @@ impl Grilla {
         self.desplazamiento = 0;
     }
 
-    fn guardar_en_historial(&mut self, mut linea: Vec<Celda>) {
+    fn guardar_en_historial(&mut self, linea: &[Celda]) {
         if self.limite_historial == 0 {
             self.descartar_linea();
             return;
         }
-        // Las celdas vacías del final no se guardan: ahorran memoria y se leen como vacías.
-        while linea
-            .last()
-            .is_some_and(|c| c.caracter == ' ' && c.estilo == Estilo::default())
-        {
-            linea.pop();
-        }
-        linea.shrink_to_fit();
-        self.historial.push_back(linea);
-        if self.historial.len() > self.limite_historial {
+        if self.historial.len() >= self.limite_historial {
             self.historial.pop_front();
             self.descartar_linea();
         }
+        self.historial.push_back(LineaGuardada::nueva(linea));
     }
 
     /// Se perdió la línea más antigua: todas las líneas absolutas retroceden un lugar.
@@ -468,7 +459,7 @@ impl Grilla {
             return;
         }
         self.salto_pendiente = None;
-        let en_blanco = vec![Celda::VACIA; self.celdas.len()];
+        let en_blanco = vec![Celda::VACIA; self.celdas.len()].into();
         let principal = std::mem::replace(&mut self.celdas, en_blanco);
         self.principal_guardada = Some(PrincipalGuardada {
             celdas: principal,
@@ -509,7 +500,7 @@ impl Grilla {
             self.principal_guardada = Some(PrincipalGuardada {
                 celdas: std::mem::replace(
                     &mut self.celdas,
-                    ajustar_simple(&alterna, antes, despues),
+                    ajustar_simple(&alterna, antes, despues).into(),
                 ),
                 cursor: self.cursor,
             });
@@ -567,11 +558,11 @@ impl Grilla {
         let mut actual: Vec<Celda> = Vec::new();
         let mut cursor_logico: Option<(usize, usize)> = None;
         for absoluta in 0..en_historial + ultima + 1 {
-            let fila: &[Celda] = if absoluta < en_historial {
-                &self.historial[absoluta]
+            let fila: Cow<[Celda]> = if absoluta < en_historial {
+                self.historial[absoluta].celdas().into()
             } else {
                 let f = absoluta - en_historial;
-                &self.celdas[f * anteriores..(f + 1) * anteriores]
+                self.celdas[f * anteriores..(f + 1) * anteriores].into()
             };
             if absoluta == en_historial + self.cursor.1 {
                 cursor_logico = Some((logicas.len(), actual.len() + columna_cursor));
@@ -635,7 +626,7 @@ impl Grilla {
         let pantalla = nuevas.split_off(inicio_pantalla);
         self.historial.clear();
         self.olvidar_bloques();
-        for linea in nuevas {
+        for linea in &nuevas {
             self.guardar_en_historial(linea);
         }
         let mut celdas = Vec::with_capacity(columnas * filas);
@@ -645,7 +636,7 @@ impl Grilla {
             }
             celdas.resize((f + 1) * columnas, Celda::VACIA);
         }
-        self.celdas = celdas;
+        self.celdas = celdas.into();
         self.fijar_columna_logica(cursor_nuevo.0, cursor_nuevo.1 - inicio_pantalla, columnas);
         self.desplazamiento = 0;
     }
@@ -668,7 +659,7 @@ impl Grilla {
             lineas.truncate(lineas.len() - quitar_abajo);
             let quitar_arriba = exceso - quitar_abajo;
             let salientes: Vec<Vec<Celda>> = lineas.drain(..quitar_arriba).collect();
-            for linea in salientes {
+            for linea in &salientes {
                 self.guardar_en_historial(linea);
             }
             fila_cursor -= quitar_arriba;
@@ -676,7 +667,7 @@ impl Grilla {
             while lineas.len() < filas {
                 match self.historial.pop_back() {
                     Some(linea) => {
-                        lineas.insert(0, linea);
+                        lineas.insert(0, linea.celdas());
                         fila_cursor += 1;
                     }
                     None => lineas.push(Vec::new()),
@@ -687,7 +678,7 @@ impl Grilla {
         for linea in &mut lineas {
             linea.resize(columnas, Celda::VACIA);
         }
-        self.celdas = lineas.concat();
+        self.celdas = lineas.concat().into();
         let fila = fila_cursor.min(filas.saturating_sub(1));
         self.fijar_columna_logica(columna_cursor, fila, columnas);
     }
@@ -745,7 +736,10 @@ impl Grilla {
         } else {
             caracter
         };
-        let ancho = caracter.width().unwrap_or(0);
+        let ancho = match caracter {
+            ' '..='~' => 1,
+            _ => caracter.width().unwrap_or(0),
+        };
         if ancho == 0 || ancho > self.columnas {
             return;
         }
@@ -781,6 +775,38 @@ impl Grilla {
         } else {
             self.cursor.0 = self.columnas - 1;
             self.salto_pendiente = self.autoajuste.then_some(self.cursor);
+        }
+    }
+
+    /// Lo mismo que `poner_caracter` con cada carácter de un texto ASCII imprimible.
+    pub fn poner_tramo(&mut self, mut texto: &[u8]) {
+        while let [primero, resto @ ..] = texto {
+            if self.juego_graficos || self.salto_pendiente.is_some() || self.columnas == 0 {
+                self.poner_caracter(char::from(*primero));
+                texto = resto;
+                continue;
+            }
+            let (columna, fila) = self.cursor;
+            let (aqui, luego) = texto.split_at(texto.len().min(self.columnas - columna));
+            let fin = columna + aqui.len();
+            self.liberar_ancho(columna, fila);
+            self.liberar_ancho(fin - 1, fila);
+            let base = fila * self.columnas;
+            let estilo = self.estilo_actual;
+            for (celda, &c) in self.celdas[base + columna..base + fin].iter_mut().zip(aqui) {
+                *celda = Celda {
+                    caracter: char::from(c),
+                    estilo,
+                };
+            }
+            self.ultimo_caracter = aqui.last().map(|&c| char::from(c));
+            if fin < self.columnas {
+                self.cursor.0 = fin;
+            } else {
+                self.cursor.0 = self.columnas - 1;
+                self.salto_pendiente = self.autoajuste.then_some(self.cursor);
+            }
+            texto = luego;
         }
     }
 
@@ -835,17 +861,23 @@ impl Grilla {
         let (arriba, abajo) = self.region;
         let columnas = self.columnas;
         if arriba == 0 && !self.en_alterna() {
-            let primera = self.celdas[..columnas].to_vec();
-            self.guardar_en_historial(primera);
+            // Se aparta la pantalla para leer su fila mientras cambia el historial.
+            let celdas = std::mem::replace(&mut self.celdas, Vec::new().into());
+            self.guardar_en_historial(&celdas[..columnas]);
+            self.celdas = celdas;
             if self.desplazamiento > 0 {
                 self.desplazamiento = (self.desplazamiento + 1).min(self.max_desplazamiento());
             }
+        }
+        let blanco = self.celda_borrada();
+        if arriba == 0 && abajo + 1 == self.filas {
+            self.celdas.subir(columnas, blanco);
+            return;
         }
         self.celdas.copy_within(
             (arriba + 1) * columnas..(abajo + 1) * columnas,
             arriba * columnas,
         );
-        let blanco = self.celda_borrada();
         self.celdas[abajo * columnas..(abajo + 1) * columnas].fill(blanco);
     }
 
@@ -1016,12 +1048,13 @@ impl Grilla {
     // --- Selección ---
 
     /// Celdas de una línea absoluta (del historial o de la pantalla en vivo).
-    fn linea(&self, absoluta: usize) -> Option<&[Celda]> {
+    fn linea(&self, absoluta: usize) -> Option<Cow<'_, [Celda]>> {
         if absoluta < self.historial.len() {
-            return Some(&self.historial[absoluta]);
+            return Some(self.historial[absoluta].celdas().into());
         }
         let fila = absoluta - self.historial.len();
-        (fila < self.filas).then(|| &self.celdas[fila * self.columnas..(fila + 1) * self.columnas])
+        (fila < self.filas)
+            .then(|| self.celdas[fila * self.columnas..(fila + 1) * self.columnas].into())
     }
 
     // --- Hipervínculos (OSC 8) ---
@@ -1069,15 +1102,11 @@ impl Grilla {
     /// Recupera los identificadores que ninguna celda usa.
     fn liberar_enlaces(&mut self) {
         let mut en_uso = vec![false; self.enlaces.len() + 1];
-        let guardada = self.principal_guardada.iter().flat_map(|p| &p.celdas);
-        for celda in self
-            .historial
-            .iter()
-            .flatten()
-            .chain(&self.celdas)
-            .chain(guardada)
-        {
-            en_uso[usize::from(celda.estilo.enlace)] = true;
+        let guardada = self.principal_guardada.iter().flat_map(|p| p.celdas.iter());
+        let en_pantalla = self.celdas.iter().chain(guardada).map(|c| c.estilo);
+        let en_historial = self.historial.iter().flat_map(LineaGuardada::estilos);
+        for estilo in en_pantalla.chain(en_historial) {
+            en_uso[usize::from(estilo.enlace)] = true;
         }
         self.id_de_enlace.retain(|_, id| en_uso[usize::from(*id)]);
         self.enlaces_libres = (1..=self.enlaces.len() as u16)
@@ -1097,8 +1126,11 @@ impl Grilla {
 
     /// La fila absoluta continúa en la siguiente porque el texto se partió por el ancho.
     pub fn fila_envuelta(&self, absoluta: usize) -> bool {
+        if let Some(linea) = self.historial.get(absoluta) {
+            return linea.envuelta();
+        }
         self.linea(absoluta)
-            .and_then(|l| l.last())
+            .and_then(|l| l.last().copied())
             .is_some_and(|c| c.estilo.tiene(atributo::ENVUELTA))
     }
 
@@ -1187,7 +1219,7 @@ impl Grilla {
         let ((c0, l0), (c1, l1)) = self.rango_seleccion()?;
         let mut texto = String::new();
         for absoluta in l0..=l1 {
-            let celdas = self.linea(absoluta).unwrap_or(&[]);
+            let celdas = self.linea(absoluta).unwrap_or_default();
             let desde = if absoluta == l0 { c0 } else { 0 };
             let hasta = if absoluta == l1 { c1 + 1 } else { celdas.len() };
             let hasta = hasta.min(celdas.len());
@@ -1337,6 +1369,35 @@ mod pruebas {
         escribir(&mut g, "Yz");
         assert_eq!(texto_fila(&g, 0), "abcXY");
         assert_eq!((texto_fila(&g, 1).as_str(), g.cursor), ("z", (1, 1)));
+    }
+
+    #[test]
+    fn escribir_por_tramos_da_lo_mismo_que_por_caracteres() {
+        let previo = "日本日本日本日本\x1b[1;1H";
+        for (columnas, autoajuste, texto) in [
+            (7, true, "abcdefghijklmnopqrstu"),
+            (7, false, "abcdefghij"),
+            (7, true, "abcdefg"),
+            (1, true, "abc"),
+        ] {
+            let mut grillas = [(); 2].map(|()| {
+                let mut g = Grilla::nueva(columnas, 3);
+                escribir(&mut g, previo);
+                g.autoajuste = autoajuste;
+                g.mover_a(1, 0);
+                g
+            });
+            grillas[0].poner_tramo(texto.as_bytes());
+            texto.chars().for_each(|c| grillas[1].poner_caracter(c));
+            let [a, b] = &grillas;
+            let celdas = |g: &Grilla| -> Vec<_> {
+                g.celdas.iter().map(|c| (c.caracter, c.estilo)).collect()
+            };
+            assert!(celdas(a) == celdas(b), "{columnas} {autoajuste} {texto}");
+            assert_eq!(a.cursor, b.cursor);
+            assert_eq!(a.salto_pendiente, b.salto_pendiente);
+            assert_eq!(a.historial.len(), b.historial.len());
+        }
     }
 
     #[test]
@@ -1552,8 +1613,6 @@ mod pruebas {
         assert_eq!(g.celda(0, 0).caracter, '漢');
         assert_eq!(g.celda(1, 0).caracter, CONTINUACION);
         assert_eq!(g.celda(2, 0).caracter, 'a');
-        assert_eq!(g.ancho_visible(0, 0), 2);
-        assert_eq!(g.ancho_visible(2, 0), 1);
     }
 
     #[test]

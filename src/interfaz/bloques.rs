@@ -7,7 +7,7 @@ use eframe::egui::{self, Align2, FontId, Pos2, Rect, Vec2, vec2};
 use egui_phosphor::regular as iconos;
 
 use super::tema::Paleta;
-use super::vista_terminal::{EstadoVista, Geometria};
+use super::vista_terminal::{EstadoVista, Geometria, se_lee};
 use crate::terminal::grilla::{Bloque, Grilla, ModoRaton};
 
 /// Lo que tarda un comando para que se muestre sin acercar el puntero.
@@ -135,7 +135,8 @@ fn dibujar_resumen(
     let izquierda = derecha - galeria.size().x;
     // La duración no tapa texto; lo plegado se avisa siempre.
     let primera = ((izquierda - g.origen.x) / g.ancho_celda).floor().max(0.0) as usize;
-    let libre = (primera..g.columnas).all(|c| grilla.celda_visible(c, bloque.fila).caracter == ' ');
+    let celdas = grilla.fila_visible(bloque.fila);
+    let libre = celdas.iter().skip(primera).all(|c| c.caracter == ' ');
     if !libre && bloque.plegadas.is_none() {
         return;
     }
@@ -164,15 +165,22 @@ fn botones(
 ) -> Option<Pedido> {
     let indice = bloque.indice;
     let con_salida = grilla.tiene_salida(indice);
-    let comando = grilla.texto_de_comando(indice);
+    // Con partes que no se ven no se ofrece: el usuario no sabría qué está repitiendo.
+    let comando = grilla
+        .celdas_de_comando(indice)
+        .filter(|celdas| {
+            let mut visibles = celdas.iter().filter(|c| c.caracter != ' ');
+            visibles.all(|c| se_lee(c.estilo, paleta))
+        })
+        .map(|celdas| celdas.iter().map(|c| c.caracter).collect::<String>());
     let terminado = indice + 1 < grilla.marcas.len();
     let mut lista = Vec::new();
     if terminado && let Some(comando) = comando {
         let puede = grilla.prompt_vacio();
         let ayuda = if puede {
-            "Escribir de nuevo este comando"
+            format!("Escribir de nuevo, sin ejecutar:\n{comando}")
         } else {
-            "Para repetirlo, el prompt debe estar vacío"
+            "Para repetirlo, el prompt debe estar vacío".to_owned()
         };
         let pedido = puede.then_some(Pedido::Repetir(comando));
         lista.push((iconos::ARROW_CLOCKWISE, ayuda, pedido));
@@ -180,7 +188,7 @@ fn botones(
     if con_salida {
         lista.push((
             iconos::COPY,
-            "Copiar la salida",
+            "Copiar la salida".to_owned(),
             Some(Pedido::Copiar(indice)),
         ));
     }
@@ -189,7 +197,7 @@ fn botones(
             Some(_) => (iconos::CARET_RIGHT, "Mostrar la salida"),
             None => (iconos::CARET_DOWN, "Plegar la salida"),
         };
-        lista.push((icono, ayuda, Some(Pedido::Plegar(indice))));
+        lista.push((icono, ayuda.to_owned(), Some(Pedido::Plegar(indice))));
     }
     let detalle: Vec<String> = [
         bloque.plegadas.map(texto_de_lineas),
@@ -265,5 +273,22 @@ mod pruebas {
         assert_eq!(texto(59_990), "59.9 s");
         assert_eq!(texto(185_000), "3 min 5 s");
         assert_eq!(texto(3_725_000), "1 h 2 min");
+    }
+
+    #[test]
+    fn un_texto_del_color_del_fondo_no_se_lee() {
+        use crate::interfaz::tema::PALETA_OSCURA;
+        use crate::terminal::grilla::{Color, Estilo, atributo};
+        let con = |primer_plano, atributos| Estilo {
+            primer_plano,
+            atributos,
+            ..Default::default()
+        };
+        let se_lee = |estilo| se_lee(estilo, &PALETA_OSCURA);
+        let fondo = PALETA_OSCURA.fondo;
+        let igual_al_fondo = Color::Rgb(fondo.r(), fondo.g(), fondo.b());
+        assert!(se_lee(con(Color::Predeterminado, 0)));
+        assert!(se_lee(con(Color::Predeterminado, atributo::TENUE)));
+        assert!(!se_lee(con(igual_al_fondo, 0)));
     }
 }

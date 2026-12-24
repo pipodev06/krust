@@ -7,7 +7,7 @@
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
-use super::{CONTINUACION, Grilla, Seleccion};
+use super::{CONTINUACION, Celda, Grilla, Seleccion};
 
 /// Marcas que se conservan, como mucho.
 const MAX_MARCAS: usize = 5000;
@@ -362,15 +362,15 @@ impl Grilla {
                 .any(|indice| self.seleccionar_salida(indice))
     }
 
-    /// El texto de un comando de una sola línea, para volver a usarlo.
-    pub fn texto_de_comando(&self, indice: usize) -> Option<String> {
+    /// Lo escrito en un comando de una sola línea, sin espacios al inicio ni al final, para volver a
+    /// usarlo.
+    pub fn celdas_de_comando(&self, indice: usize) -> Option<Vec<Celda>> {
         let marca = self.marcas.get(indice)?;
         let mut linea = marca.comando?.checked_sub(self.descartadas)?;
         let mut columna = marca.columna;
-        let mut texto = String::new();
+        let mut celdas = Vec::new();
         loop {
-            let celdas = self.linea(linea)?.iter().skip(columna);
-            texto.extend(celdas.map(|c| c.caracter).filter(|&c| c != CONTINUACION));
+            celdas.extend(self.linea(linea)?.iter().skip(columna).copied());
             if !self.fila_envuelta(linea) {
                 break;
             }
@@ -379,8 +379,15 @@ impl Grilla {
         }
         // Si la salida no empieza justo después, el comando tenía más líneas.
         let siguiente = self.descartadas + linea + 1;
-        let texto = texto.trim();
-        (!texto.is_empty() && marca.salida.is_none_or(|s| s <= siguiente)).then(|| texto.to_owned())
+        if marca.salida.is_some_and(|s| s > siguiente) {
+            return None;
+        }
+        let desde = celdas.iter().position(|c| c.caracter != ' ')?;
+        let hasta = celdas.iter().rposition(|c| c.caracter != ' ')?;
+        celdas.truncate(hasta + 1);
+        celdas.drain(..desde);
+        celdas.retain(|c| c.caracter != CONTINUACION);
+        Some(celdas)
     }
 
     /// El shell espera un comando y todavía no se escribió nada.
@@ -613,7 +620,13 @@ mod pruebas {
         e.procesar(&mut g, b"cargo test");
         assert!(!g.prompt_vacio());
         e.procesar(&mut g, b"\r\n\x1b]133;C\x07ok\r\n");
-        assert_eq!(g.texto_de_comando(0).as_deref(), Some("cargo test"));
+        let comando: String = g
+            .celdas_de_comando(0)
+            .unwrap()
+            .iter()
+            .map(|c| c.caracter)
+            .collect();
+        assert_eq!(comando, "cargo test");
         assert!(g.seleccionar_ultima_salida());
         assert_eq!(g.texto_seleccionado().as_deref(), Some("ok"));
         // Un comando de varias líneas no se ofrece: se repetiría a medias.
@@ -621,7 +634,7 @@ mod pruebas {
             &mut g,
             b"\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07a {\r\n>> }\r\n\x1b]133;C\x07",
         );
-        assert_eq!(g.texto_de_comando(1), None);
+        assert!(g.celdas_de_comando(1).is_none());
         assert!(g.bloques_visibles().iter().any(|b| b.duracion.is_some()));
     }
 }

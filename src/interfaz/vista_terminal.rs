@@ -93,6 +93,17 @@ fn colores_de(estilo: Estilo, paleta: &Paleta) -> (Color32, Option<Color32>) {
     (texto, fondo)
 }
 
+/// El texto se distingue del fondo. Un programa puede esconder lo que escribe dándole su color.
+pub(super) fn se_lee(estilo: Estilo, paleta: &Paleta) -> bool {
+    let (texto, fondo) = colores_de(estilo, paleta);
+    let luz = |color: Color32| {
+        let c = egui::Rgba::from(color);
+        0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b() + 0.05
+    };
+    let (a, b) = (luz(texto), luz(fondo.unwrap_or(paleta.fondo)));
+    a.max(b) / a.min(b) >= 1.5
+}
+
 /// Dibuja la grilla ocupando todo el espacio disponible y devuelve cuántas
 /// columnas y filas caben.
 pub fn dibujar(
@@ -180,23 +191,30 @@ pub fn dibujar(
         let y = origen.y + fila as f32 * alto_celda;
         // Se agrupan celdas contiguas con el mismo estilo para dibujar menos textos.
         // Un carácter ancho (emoji, CJK) va solo: su glifo no siempre mide dos celdas.
+        // Lo que falte al final está vacío y no se dibuja.
+        let celdas = grilla.fila_visible(fila);
+        let columnas = columnas.min(celdas.len());
+        let es_ancho = |columna: usize| {
+            celdas
+                .get(columna + 1)
+                .is_some_and(|c| c.caracter == CONTINUACION)
+        };
         let mut columna = 0;
         while columna < columnas {
-            if grilla.celda_visible(columna, fila).caracter == CONTINUACION {
+            if celdas[columna].caracter == CONTINUACION {
                 columna += 1;
                 continue;
             }
-            let estilo = grilla.celda_visible(columna, fila).estilo;
+            let estilo = celdas[columna].estilo;
             let inicio = columna;
             let mut tramo = String::new();
-            if grilla.ancho_visible(columna, fila) == 2 {
-                tramo.push(grilla.celda_visible(columna, fila).caracter);
+            if es_ancho(columna) {
+                tramo.push(celdas[columna].caracter);
                 columna += 2;
             } else {
                 while columna < columnas {
-                    let celda = grilla.celda_visible(columna, fila);
-                    let es_sencilla =
-                        celda.caracter != CONTINUACION && grilla.ancho_visible(columna, fila) == 1;
+                    let celda = celdas[columna];
+                    let es_sencilla = celda.caracter != CONTINUACION && !es_ancho(columna);
                     if celda.estilo != estilo || !es_sencilla {
                         break;
                     }
@@ -421,23 +439,20 @@ fn enlace_bajo_el_puntero(
     while inferior + 1 < g.filas && envuelta(inferior) {
         inferior += 1;
     }
-    let mut celdas: Vec<char> = Vec::with_capacity((inferior - superior + 1) * g.columnas);
+    let cuantas = (inferior - superior + 1) * g.columnas;
+    let mut celdas: Vec<char> = Vec::with_capacity(cuantas);
+    let mut ids: Vec<u16> = Vec::with_capacity(cuantas);
     for f in superior..=inferior {
-        celdas.extend(
-            (0..g.columnas).map(|c| match grilla.celda_visible(c, f).caracter {
-                CONTINUACION => '\0',
-                otro => otro,
-            }),
-        );
+        let visibles = grilla.fila_visible(f);
+        celdas.extend(visibles.iter().map(|c| c.caracter).take(g.columnas));
+        ids.extend(visibles.iter().map(|c| c.estilo.enlace).take(g.columnas));
+        celdas.resize((f + 1 - superior) * g.columnas, ' ');
+        ids.resize(celdas.len(), 0);
     }
     let posicion = (fila - superior) * g.columnas + columna;
     // Un hipervínculo declarado por el programa (OSC 8) manda sobre lo que parezca texto enlazable.
-    let id = grilla.celda_visible(columna, fila).estilo.enlace;
+    let id = ids[posicion];
     let enlace = if id != 0 {
-        let ids: Vec<u16> = (superior..=inferior)
-            .flat_map(|f| (0..g.columnas).map(move |c| (f, c)))
-            .map(|(f, c)| grilla.celda_visible(c, f).estilo.enlace)
-            .collect();
         let inicio = ids[..posicion]
             .iter()
             .rposition(|i| *i != id)

@@ -16,12 +16,16 @@ pub struct Emulador {
     pub colores_tema: (Rgb, Rgb),
     /// Bytes recibidos desde la última secuencia completa.
     pendientes: usize,
+    tramo: Vec<u8>,
     recien_borrada: bool,
 }
 
 /// Máximo que puede ocupar una secuencia sin terminar. `vte` la guarda en memoria sin tope; esto
 /// deja pasar el mayor OSC 52 admitido (1 MiB, que en base64 son 1,4).
 const MAXIMO_PENDIENTE: usize = 2 << 20;
+
+/// Lo que se contesta, como mucho, a cada trozo de salida.
+const MAXIMO_RESPUESTAS: usize = 16 << 10;
 
 impl Emulador {
     pub fn nuevo() -> Self {
@@ -30,6 +34,7 @@ impl Emulador {
             respuestas: Vec::new(),
             colores_tema: ((229, 231, 235), (17, 24, 39)),
             pendientes: 0,
+            tramo: Vec::new(),
             recien_borrada: false,
         }
     }
@@ -39,10 +44,16 @@ impl Emulador {
             grilla,
             respuestas: &mut self.respuestas,
             colores_tema: self.colores_tema,
+            tramo: &mut self.tramo,
             hubo_evento: false,
             recien_borrada: &mut self.recien_borrada,
         };
         self.analizador.advance(&mut manejador, bytes);
+        if !manejador.tramo.is_empty() {
+            manejador.anotar_evento();
+        }
+        // Miles de consultas seguidas no son de un programa que espere las respuestas.
+        manejador.respuestas.truncate(MAXIMO_RESPUESTAS);
         if manejador.hubo_evento {
             self.pendientes = 0;
         }
@@ -69,6 +80,8 @@ struct Manejador<'a> {
     grilla: &'a mut Grilla,
     respuestas: &'a mut Vec<u8>,
     colores_tema: (Rgb, Rgb),
+    /// Texto ASCII seguido que falta escribir en la grilla: de una vez cuesta mucho menos.
+    tramo: &'a mut Vec<u8>,
     /// Se completó al menos un carácter o una secuencia.
     hubo_evento: bool,
     recien_borrada: &'a mut bool,
@@ -141,15 +154,31 @@ fn parametro(valores: &[u16], indice: usize, defecto: usize) -> usize {
     }
 }
 
+impl Manejador<'_> {
+    /// Hay que llamarlo antes de atender cualquier cosa que no sea texto sencillo: escribe el que
+    /// esté pendiente.
+    fn anotar_evento(&mut self) {
+        self.hubo_evento = true;
+        if !self.tramo.is_empty() {
+            self.grilla.poner_tramo(self.tramo);
+            self.tramo.clear();
+        }
+    }
+}
+
 impl Perform for Manejador<'_> {
     fn print(&mut self, c: char) {
-        self.hubo_evento = true;
         *self.recien_borrada = false;
-        self.grilla.poner_caracter(c);
+        if let ' '..='~' = c {
+            self.tramo.push(c as u8);
+        } else {
+            self.anotar_evento();
+            self.grilla.poner_caracter(c);
+        }
     }
 
     fn execute(&mut self, byte: u8) {
-        self.hubo_evento = true;
+        self.anotar_evento();
         match byte {
             0x07 => self.grilla.campana = true,
             0x0a..=0x0c => self.grilla.salto_linea(),
@@ -168,7 +197,7 @@ impl Perform for Manejador<'_> {
     }
 
     fn osc_dispatch(&mut self, params: &[&[u8]], terminado_con_campana: bool) {
-        self.hubo_evento = true;
+        self.anotar_evento();
         // OSC 10 y 11 con «?» preguntan el color de texto y de fondo.
         if let [numero @ (b"10" | b"11"), b"?", ..] = params {
             let (texto, fondo) = self.colores_tema;
@@ -260,7 +289,7 @@ impl Perform for Manejador<'_> {
     }
 
     fn esc_dispatch(&mut self, intermedios: &[u8], _ignorar: bool, byte: u8) {
-        self.hubo_evento = true;
+        self.anotar_evento();
         if intermedios == b"(" {
             // Juego G0: `0` es el de dibujo de líneas; `B` y los demás, ASCII.
             self.grilla.juego_graficos = byte == b'0';
@@ -284,7 +313,7 @@ impl Perform for Manejador<'_> {
     }
 
     fn csi_dispatch(&mut self, params: &Params, intermedios: &[u8], _ignorar: bool, accion: char) {
-        self.hubo_evento = true;
+        self.anotar_evento();
         if intermedios == b"?" {
             self.modo_privado(params, accion);
             return;
@@ -313,7 +342,11 @@ impl Perform for Manejador<'_> {
             return;
         }
 
-        let valores: Vec<u16> = params.iter().map(|sub| sub[0]).collect();
+        // Ninguna secuencia de aquí usa más de dos valores.
+        let mut valores = [0; 2];
+        for (valor, sub) in valores.iter_mut().zip(params.iter()) {
+            *valor = sub[0];
+        }
         let n = parametro(&valores, 0, 1);
         let (columna, fila) = self.grilla.cursor;
         match accion {
@@ -426,7 +459,14 @@ fn aplicar_sgr(estilo: &mut Estilo, params: &Params) {
 }
 
 fn aplicar_sgr_sin_enlace(estilo: &mut Estilo, params: &Params) {
-    let lista: Vec<&[u16]> = params.iter().collect();
+    // `vte` entrega 32 valores como máximo.
+    let mut lista: [&[u16]; 32] = [&[]; 32];
+    let mut cuantos = 0;
+    for (lugar, sub) in lista.iter_mut().zip(params.iter()) {
+        *lugar = sub;
+        cuantos += 1;
+    }
+    let lista = &lista[..cuantos];
     if lista.is_empty() {
         *estilo = Estilo::default();
         return;
@@ -756,6 +796,14 @@ mod pruebas {
     }
 
     #[test]
+    fn miles_de_consultas_no_acumulan_respuestas() {
+        let mut g = Grilla::nueva(30, 3);
+        let mut e = Emulador::nuevo();
+        e.procesar(&mut g, &b"\x1b[c".repeat(50_000));
+        assert_eq!(e.tomar_respuestas().len(), MAXIMO_RESPUESTAS);
+    }
+
+    #[test]
     fn osc52_entrega_el_texto_a_copiar_y_no_contesta_consultas() {
         let mut g = Grilla::nueva(30, 3);
         let e = escribir(&mut g, "\x1b]52;c;aG9sYSDDsQ==\x1b\\");
@@ -943,21 +991,30 @@ mod rendimiento {
     /// Medición manual: `cargo test --release rendimiento -- --ignored --nocapture`.
     #[test]
     #[ignore]
-    fn procesa_30_mb_de_texto() {
+    fn procesa_texto_colores_y_redibujos() {
         let linea = "linea de prueba con texto repetido para llenar la terminal 0123456789 abcdefghijklmnopqrstuvwxyz\r\n";
-        let datos: Vec<u8> = linea.as_bytes().repeat(300_000);
-        let mut grilla = Grilla::nueva(120, 32);
-        let mut emulador = Emulador::nuevo();
-        let inicio = std::time::Instant::now();
-        for trozo in datos.chunks(8192) {
-            emulador.procesar(&mut grilla, trozo);
+        let colores = "\x1b[32m✔\x1b[0m prueba \x1b[38;5;208mmódulo\x1b[0m::\x1b[1mcaso\x1b[0m … \x1b[2m12 ms\x1b[0m\r\n";
+        let redibujo: String = (1..=32)
+            .map(|f| format!("\x1b[{f};1H\x1b[2K│ \x1b[36m●\x1b[0m fila {f} de un programa de pantalla completa"))
+            .collect();
+        for (caso, trozo) in [
+            ("texto", linea),
+            ("colores", colores),
+            ("redibujo", &redibujo),
+        ] {
+            let datos = trozo.as_bytes().repeat(12_000_000 / trozo.len());
+            let mejor = (0..3)
+                .map(|_| {
+                    let mut grilla = Grilla::nueva(120, 32);
+                    let mut emulador = Emulador::nuevo();
+                    let inicio = std::time::Instant::now();
+                    for trozo in datos.chunks(8192) {
+                        emulador.procesar(&mut grilla, trozo);
+                    }
+                    inicio.elapsed().as_secs_f64()
+                })
+                .fold(f64::MAX, f64::min);
+            println!("{caso}: {:.0} MB/s", datos.len() as f64 / 1e6 / mejor);
         }
-        let t = inicio.elapsed();
-        println!(
-            "{} MB en {:?} ({:.0} MB/s)",
-            datos.len() / 1_000_000,
-            t,
-            datos.len() as f64 / 1e6 / t.as_secs_f64()
-        );
     }
 }
