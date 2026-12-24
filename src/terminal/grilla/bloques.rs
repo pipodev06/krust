@@ -30,6 +30,25 @@ pub struct Marca {
     duracion: Option<Duration>,
 }
 
+impl Marca {
+    fn nueva(inicio: usize) -> Self {
+        Self {
+            inicio,
+            comando: None,
+            columna: 0,
+            salida: None,
+            codigo: None,
+            empezo: None,
+            duracion: None,
+        }
+    }
+
+    /// Línea en la que se ve el comando. Hay shells que no anuncian dónde se escribe.
+    fn fila_del_comando(&self) -> usize {
+        self.comando.unwrap_or(self.inicio)
+    }
+}
+
 /// Un comando que está a la vista.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bloque {
@@ -62,15 +81,7 @@ impl Grilla {
         if self.marcas.len() >= MAX_MARCAS {
             self.marcas.remove(0);
         }
-        self.marcas.push(Marca {
-            inicio,
-            comando: None,
-            columna: 0,
-            salida: None,
-            codigo: None,
-            empezo: None,
-            duracion: None,
-        });
+        self.marcas.push(Marca::nueva(inicio));
     }
 
     /// La marca del comando en curso, salvo en la pantalla alterna.
@@ -120,7 +131,18 @@ impl Grilla {
             return;
         }
         let desde = self.descartadas + self.historial.len() + fila;
+        // El comando en curso sigue: lo que escriba desde aquí es suyo y no del anterior.
+        let en_curso = self
+            .marcas
+            .last()
+            .filter(|m| m.inicio >= desde && m.codigo.is_none() && m.duracion.is_none())
+            .map(|m| Marca {
+                salida: Some(desde),
+                empezo: m.empezo,
+                ..Marca::nueva(desde)
+            });
         self.marcas.retain(|m| m.inicio < desde);
+        self.marcas.extend(en_curso);
         self.pliegues.retain(|p| p.end <= desde);
     }
 
@@ -235,7 +257,7 @@ impl Grilla {
         let primera = self.descartadas + self.linea_absoluta(0);
         let mut bloques = Vec::new();
         for (indice, m) in self.marcas.iter().enumerate().rev() {
-            let linea = m.comando.unwrap_or(m.inicio);
+            let linea = m.fila_del_comando();
             if linea < primera {
                 break;
             }
@@ -276,11 +298,15 @@ impl Grilla {
     /// Líneas eternas de la salida de un comando, sin las vacías del final.
     fn salida_de(&self, indice: usize) -> Option<Range<usize>> {
         let marca = self.marcas.get(indice)?;
-        let mut desde = marca.comando?;
-        while self.fila_envuelta(desde.checked_sub(self.descartadas)?) {
-            desde += 1;
-        }
-        desde = (desde + 1).max(marca.salida.unwrap_or(0));
+        marca.inicio.checked_sub(self.descartadas)?;
+        let desde = if let Some(mut linea) = marca.comando {
+            while self.fila_envuelta(linea - self.descartadas) {
+                linea += 1;
+            }
+            (linea + 1).max(marca.salida.unwrap_or(0))
+        } else {
+            marca.salida?.max(marca.inicio)
+        };
         let mut hasta = self
             .marcas
             .get(indice + 1)
@@ -297,6 +323,20 @@ impl Grilla {
 
     pub fn tiene_salida(&self, indice: usize) -> bool {
         self.salida_de(indice).is_some()
+    }
+
+    /// La salida que se puede plegar: la de un comando terminado cuya fila sigue a la vista.
+    fn plegable(&self, indice: usize) -> Option<Range<usize>> {
+        // El último todavía puede estar escribiendo.
+        if self.en_alterna() || indice + 1 >= self.marcas.len() {
+            return None;
+        }
+        self.salida_de(indice)
+            .filter(|s| s.start > self.marcas[indice].fila_del_comando())
+    }
+
+    pub fn se_puede_plegar(&self, indice: usize) -> bool {
+        self.plegable(indice).is_some()
     }
 
     /// Selecciona la salida de un comando; devuelve si tenía alguna.
@@ -353,6 +393,15 @@ impl Grilla {
             })
     }
 
+    /// A la izquierda del cursor hay algo que parece un prompt, para los shells que no lo anuncian.
+    pub fn parece_prompt(&self) -> bool {
+        let antes = (0..self.cursor.0).rev();
+        let ultimo = antes
+            .map(|columna| self.celda(columna, self.cursor.1).caracter)
+            .find(|c| *c != ' ');
+        !self.en_alterna() && ultimo.is_some_and(|c| "$#%>❯➜»λ".contains(c))
+    }
+
     fn pliegue_de(&self, indice: usize) -> Option<&Range<usize>> {
         let marca = self.marcas.get(indice)?;
         let hasta = self.marcas.get(indice + 1)?.inicio;
@@ -367,7 +416,7 @@ impl Grilla {
         let Some(comando) = self
             .marcas
             .get(indice)
-            .and_then(|m| m.comando?.checked_sub(self.descartadas))
+            .and_then(|m| m.fila_del_comando().checked_sub(self.descartadas))
         else {
             return false;
         };
@@ -375,11 +424,7 @@ impl Grilla {
         if let Some(pliegue) = self.pliegue_de(indice).cloned() {
             self.pliegues.retain(|p| *p != pliegue);
         } else {
-            // El último todavía puede estar escribiendo.
-            if self.en_alterna() || indice + 1 >= self.marcas.len() {
-                return false;
-            }
-            let Some(salida) = self.salida_de(indice) else {
+            let Some(salida) = self.plegable(indice) else {
                 return false;
             };
             let lugar = self.pliegues.partition_point(|p| p.start < salida.start);
@@ -507,7 +552,7 @@ mod pruebas {
         g.alternar_pliegue(0);
         Emulador::nuevo().procesar(&mut g, b"\x1b[2J\x1b[Huno\r\ndos");
         assert_eq!(pantalla(&g)[..3], ["uno", "dos", ""]);
-        assert!(g.bloques_visibles().is_empty());
+        assert!(g.bloques_visibles().iter().all(|b| b.plegadas.is_none()));
     }
 
     #[test]
@@ -522,6 +567,41 @@ mod pruebas {
             g.alternar_ultimo_pliegue();
             assert_eq!(g.max_desplazamiento(), 0);
         }
+    }
+
+    #[test]
+    fn lo_que_escribe_un_comando_que_limpia_la_pantalla_no_es_del_anterior() {
+        let mut g = Grilla::nueva(10, 6);
+        let texto = "\x1b]133;A\x07$ \x1b]133;B\x07a\r\n\x1b]133;C\x07uno\r\n\x1b]133;D;0\x07\
+                     \x1b]133;A\x07$ \x1b]133;B\x07b\r\n\x1b]133;C\x07\x1b[3;1H\x1b[J\x1b[2J\x1b[H\
+                     dos\r\ntres\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07";
+        Emulador::nuevo().procesar(&mut g, texto.as_bytes());
+        assert!(g.seleccionar_ultima_salida());
+        assert_eq!(g.texto_seleccionado().as_deref(), Some("dos\ntres"));
+        assert_eq!(g.marcas.len(), 2);
+    }
+
+    #[test]
+    fn un_shell_que_no_anuncia_el_fin_del_prompt_tambien_se_copia_y_se_pliega() {
+        let mut g = Grilla::nueva(10, 6);
+        let texto = "\x1b]133;A\x07> ls\r\n\x1b]133;C\x07uno\r\n\x1b]133;D;0\x07\x1b]133;A\x07> ";
+        Emulador::nuevo().procesar(&mut g, texto.as_bytes());
+        assert!(g.seleccionar_ultima_salida());
+        assert_eq!(g.texto_seleccionado().as_deref(), Some("uno"));
+        assert!(g.alternar_ultimo_pliegue());
+        assert_eq!(pantalla(&g)[..2], ["> ls", ">"]);
+    }
+
+    #[test]
+    fn una_pregunta_del_arranque_no_parece_un_prompt() {
+        let parece = |texto: &str| {
+            let mut g = Grilla::nueva(40, 3);
+            Emulador::nuevo().procesar(&mut g, texto.as_bytes());
+            g.parece_prompt()
+        };
+        assert!(parece("ana@pc:~$ ") && parece("~\r\n❯ "));
+        assert!(!parece("Enter passphrase for id_rsa: ") && !parece("¿Actualizar? [S/n] "));
+        assert!(!parece(""));
     }
 
     #[test]

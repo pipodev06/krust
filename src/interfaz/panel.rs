@@ -378,14 +378,16 @@ impl Panel {
     }
 
     /// Escribe el comando inicial si ya toca. Un shell que no anuncia su prompt se da por listo
-    /// cuando deja de escribir.
+    /// cuando se detiene en algo que lo parece: el arranque puede estar pidiendo una contraseña.
     pub fn revisar_comando_inicial(&mut self, ctx: &egui::Context) {
         const ARRANQUE_MINIMO: Duration = Duration::from_secs(2);
         const CALMA: Duration = Duration::from_millis(700);
+        const PACIENCIA: Duration = Duration::from_secs(30);
         if self.comando_inicial.is_none() {
             return;
         }
-        if self.sesion.is_none() || self.hubo_entrada {
+        let vencio = self.iniciada.elapsed() > PACIENCIA;
+        if self.sesion.is_none() || self.hubo_entrada || vencio {
             self.comando_inicial = None;
             return;
         }
@@ -394,8 +396,9 @@ impl Panel {
             .marcas
             .last()
             .is_some_and(|m| m.comando.is_some());
-        let en_calma =
-            self.iniciada.elapsed() > ARRANQUE_MINIMO && self.ultima_salida.elapsed() > CALMA;
+        let en_calma = self.iniciada.elapsed() > ARRANQUE_MINIMO
+            && self.ultima_salida.elapsed() > CALMA
+            && self.grilla.parece_prompt();
         if !(con_prompt || en_calma) {
             ctx.request_repaint_after(Duration::from_millis(200));
             return;

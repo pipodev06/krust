@@ -178,15 +178,19 @@ impl Telnet {
     /// envía completa al pulsar Intro.
     pub fn enviar(&mut self, bytes: &[u8]) -> Resultado {
         let mut r = Resultado::default();
-        // Las teclas especiales y las respuestas de la terminal empiezan con ESC: van tal cual.
-        if self.suyas.contains(&ECO) || bytes.first() == Some(&0x1b) {
+        if self.suyas.contains(&ECO) || es_respuesta(bytes) {
             for &b in bytes {
                 agregar(b, &mut r.red);
             }
             return r;
         }
-        for &b in bytes {
-            match b {
+        let mut resto = bytes;
+        while let [b, siguientes @ ..] = resto {
+            resto = siguientes;
+            match *b {
+                // Las flechas y demás teclas especiales no editan esta línea: enviarlas la
+                // estropearía.
+                0x1b => resto = tras_la_tecla(resto),
                 b'\r' => {
                     r.red.append(&mut self.linea);
                     r.red.extend(b"\r\n");
@@ -214,6 +218,29 @@ impl Telnet {
             }
         }
         r
+    }
+}
+
+/// Lo que la terminal contesta sola, y no una tecla: posición, identidad, foco o un color.
+fn es_respuesta(bytes: &[u8]) -> bool {
+    match bytes {
+        [0x1b, b']' | b'P', _, ..] => true,
+        [0x1b, b'[', .., fin] => b"RcnytuIOMm".contains(fin),
+        _ => false,
+    }
+}
+
+/// Lo que sigue a una tecla especial, de la que ya se leyó el ESC.
+fn tras_la_tecla(bytes: &[u8]) -> &[u8] {
+    match bytes {
+        [b'[', resto @ ..] => {
+            let fin = resto.iter().position(|b| (0x40..=0x7e).contains(b));
+            &resto[fin.map_or(resto.len(), |f| f + 1)..]
+        }
+        [b'O', _, resto @ ..] => resto,
+        // Alt con una letra, o Esc sola.
+        [_, resto @ ..] => resto,
+        [] => bytes,
     }
 }
 
@@ -277,6 +304,12 @@ mod pruebas {
         assert!(r.red.is_empty());
         assert_eq!(r.texto, "añ\u{8} \u{8}b".as_bytes());
         assert_eq!(t.enviar(b"\r").red, b"ab\r\n");
+        // Las flechas y F1 no llegan al servidor en medio de la línea; las respuestas, sí.
+        for tecla in ["\x1b[D", "\x1b[1;5C", "\x1b[3~", "\x1bOP", "\x1b"] {
+            assert!(t.enviar(tecla.as_bytes()).red.is_empty(), "{tecla:?}");
+        }
+        assert_eq!(t.enviar(b"\x1b[1;1R").red, b"\x1b[1;1R");
+        assert_eq!(t.enviar(b"a\x1b[Hb\r").red, b"ab\r\n");
         // Al encargarse el servidor, recibe lo que estaba a medias y después cada tecla.
         t.enviar(b"x");
         assert_eq!(t.recibir(&[IAC, WILL, ECO]).red, [IAC, DO, ECO, b'x']);

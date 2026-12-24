@@ -70,7 +70,9 @@ impl Contenido {
                 Ok(rutas.join(" "))
             }
             Self::Imagen { ancho, alto, rgba } => {
-                let carpeta = std::env::temp_dir().join("krust");
+                // En Linux la carpeta temporal es de todos los usuarios.
+                let base = dirs::cache_dir().filter(|_| cfg!(target_os = "linux"));
+                let carpeta = base.unwrap_or_else(std::env::temp_dir).join("krust");
                 guardar_png(&carpeta, ancho, alto, &rgba)
                     .map(|ruta| entre_comillas(&ruta, programa))
                     .map_err(|e| format!("No se pudo pegar la imagen: {e}"))
@@ -82,18 +84,20 @@ impl Contenido {
 /// La ruta, entre comillas si el shell la partiría o la interpretaría.
 fn entre_comillas(ruta: &Path, programa: &str) -> String {
     let texto = ruta.to_string_lossy();
+    let shell = nombre_de_shell(programa);
+    let de_windows = matches!(shell.as_str(), "cmd" | "pwsh" | "powershell")
+        || (shell.is_empty() && cfg!(windows));
     let sencilla = texto
         .chars()
-        .all(|c| c.is_alphanumeric() || "\\/:._-~".contains(c));
+        .all(|c| c.is_alphanumeric() || "/:._-~".contains(c) || (c == '\\' && de_windows));
     if sencilla {
         return texto.into_owned();
     }
     // Entre comillas dobles, PowerShell y los shells de Unix ejecutarían un `$(...)` del nombre.
-    match nombre_de_shell(programa).as_str() {
+    match shell.as_str() {
         // Aquí las simples no agrupan, y un nombre de Windows no puede llevar comillas dobles.
         "cmd" => format!("\"{texto}\""),
-        "" if !cfg!(windows) => para_unix(&texto),
-        "" | "pwsh" | "powershell" => {
+        _ if de_windows => {
             // PowerShell también cierra con las tipográficas; dobles, valen por una.
             let mut dentro = String::with_capacity(texto.len() + 2);
             for c in texto.chars() {
@@ -168,6 +172,8 @@ mod pruebas {
     fn las_rutas_con_espacios_van_entre_comillas() {
         let texto = |ruta: &str, programa| entre_comillas(Path::new(ruta), programa);
         assert_eq!(texto("a/b.png", "pwsh"), "a/b.png");
+        assert_eq!(texto("C:\\a.png", "cmd"), "C:\\a.png");
+        assert_eq!(texto("C:\\a.png", "bash.exe"), "'C:\\a.png'");
         assert_eq!(texto("a b.png", "cmd.exe"), "\"a b.png\"");
         // El nombre no puede cerrar las comillas ni ejecutarse.
         assert_eq!(texto("$(x) d'e’.txt", "C:/pwsh.exe"), "'$(x) d''e’’.txt'");

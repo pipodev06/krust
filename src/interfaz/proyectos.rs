@@ -60,9 +60,11 @@ impl Dialogo {
     }
 
     pub fn mostrar(&mut self, ctx: &egui::Context) -> Resultado {
+        // Con el foco en un botón, Intro es suyo: puede ser «Cancelar».
+        let en_boton = ctx.memory(|m| m.focused().is_some()) && !ctx.text_edit_focused();
         let (intro, escape) = ctx.input_mut(|i| {
             (
-                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+                !en_boton && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
                 i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
             )
         });

@@ -184,7 +184,7 @@ fn botones(
             Some(Pedido::Copiar(indice)),
         ));
     }
-    if con_salida && terminado {
+    if grilla.se_puede_plegar(indice) {
         let (icono, ayuda) = match bloque.plegadas {
             Some(_) => (iconos::CARET_RIGHT, "Mostrar la salida"),
             None => (iconos::CARET_DOWN, "Plegar la salida"),

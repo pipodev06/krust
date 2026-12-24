@@ -328,15 +328,18 @@ impl Visor {
             }
             Contenido::Texto { texto, ir_a } => {
                 let marcada = self.linea.map(|l| l.saturating_sub(1) as usize);
-                mostrar_texto(
-                    &mut dentro,
-                    texto,
-                    marcada,
-                    ir_a.take(),
-                    paleta,
-                    tamano_fuente,
-                    teclado,
-                );
+                // Cada archivo recuerda su posición; si no, uno nuevo se abriría donde quedó el otro.
+                dentro.push_id(&self.ruta, |ui| {
+                    mostrar_texto(
+                        ui,
+                        texto,
+                        marcada,
+                        ir_a.take(),
+                        paleta,
+                        tamano_fuente,
+                        teclado,
+                    );
+                });
             }
             Contenido::Imagen {
                 textura,

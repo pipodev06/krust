@@ -2452,6 +2452,10 @@ impl AplicacionKrust {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| self.dibujar_paneles(ui, paleta));
+        // Cerrar un visor también puede cerrar la última pestaña.
+        if self.pestanas.is_empty() {
+            return;
+        }
 
         let pestana = &self.pestanas[self.activa];
         let a_la_vista = match pestana.ampliado {
