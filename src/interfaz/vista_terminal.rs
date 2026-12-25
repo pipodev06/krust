@@ -258,6 +258,12 @@ pub fn dibujar(
             if glifos::es_union(primero) {
                 glifos::dibujar_union(&pintor, lugar, primero, color_texto);
             } else if glifos::es_icono(primero) {
+                let con_espacio = columna - inicio == 2 && !es_ancho(inicio);
+                let lugar = if con_espacio {
+                    glifos::con_aire(lugar)
+                } else {
+                    lugar
+                };
                 glifos::dibujar_icono(&pintor, lugar, primero, &fuente, color_texto);
             } else if !tramo.trim().is_empty() {
                 let posicion = Pos2::new(x, y);

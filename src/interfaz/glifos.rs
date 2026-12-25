@@ -19,10 +19,16 @@ pub fn es_emoji(c: char) -> bool {
     matches!(c, '\u{1f000}'..='\u{1faff}')
 }
 
+/// Sitio de un icono que aprovecha el espacio de detrás: casi todo, para no pegarse al texto.
+pub fn con_aire(mut lugar: Rect) -> Rect {
+    lugar.set_width(lugar.width() * 0.8);
+    lugar
+}
+
 /// Dibuja el icono centrado en `lugar`, sin salirse.
 pub fn dibujar_icono(pintor: &Painter, lugar: Rect, c: char, fuente: &FontId, color: Color32) {
     /// Aire que deja con los bordes, y cuánto puede crecer sobre el tamaño del texto.
-    const OCUPA: Vec2 = Vec2::new(0.86, 0.78);
+    const OCUPA: Vec2 = Vec2::new(0.95, 0.78);
     const MAX_AUMENTO: f32 = 1.7;
     let galera = pintor.layout_no_wrap(c.to_string(), fuente.clone(), color);
     let tamano = galera.mesh_bounds.size();
@@ -43,6 +49,8 @@ pub fn dibujar_icono(pintor: &Painter, lugar: Rect, c: char, fuente: &FontId, co
 pub fn dibujar_union(pintor: &Painter, celda: Rect, c: char, color: Color32) {
     /// Tramos con los que se aproxima el medio círculo.
     const TRAMOS: u8 = 16;
+    // El borde se suaviza hacia fuera: sin este recorte asomaría en las filas vecinas.
+    let celda = celda.shrink2(Vec2::new(0.0, 0.5));
     let hacia_la_derecha = matches!(c, '\u{e0b0}' | '\u{e0b4}');
     // El lado recto entra un poco en el bloque vecino: así no queda una raya entre ambos.
     let (recto, punta) = if hacia_la_derecha {

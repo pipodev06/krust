@@ -77,7 +77,7 @@ fn dibujar_trozo(
             glifos::dibujar_union(pintor, zona(n, 1), letra, color);
         } else if glifos::es_icono(letra) {
             // En los ejemplos, a un icono siempre le sigue un espacio.
-            glifos::dibujar_icono(pintor, zona(n, 2), letra, fuente, color);
+            glifos::dibujar_icono(pintor, glifos::con_aire(zona(n, 2)), letra, fuente, color);
         } else if letra != ' ' {
             let donde = zona(n, 1).min;
             pintor.text(donde, egui::Align2::LEFT_TOP, letra, fuente.clone(), color);
