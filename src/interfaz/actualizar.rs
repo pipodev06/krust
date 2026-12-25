@@ -29,7 +29,7 @@ pub fn mostrar(ctx: &egui::Context, zona: egui::Rect, abierto: &mut bool) -> boo
     let mut instalar = false;
     let mut cerrar = ctx.input(|i| i.key_pressed(egui::Key::Escape));
     let titulo = format!("Krust {version}");
-    dialogo::marco(ctx, zona, &titulo, 400.0, |ui| {
+    dialogo::marco(ctx, zona, "actualizar", &titulo, 400.0, |ui| {
         match &estado {
             Estado::Disponible(_, error) => {
                 ui.label(format!(

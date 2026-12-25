@@ -1101,6 +1101,14 @@ impl Ajustes {
                 );
                 ui.end_row();
 
+                ui.label("Pestañas nuevas");
+                ui.checkbox(
+                    &mut self.borrador.misma_carpeta,
+                    "Empezar en la carpeta de la pestaña actual",
+                )
+                .on_hover_text("Sin marcar, empiezan en tu carpeta personal");
+                ui.end_row();
+
                 ui.label("Integración con el shell");
                 ui.checkbox(
                     &mut self.borrador.integracion_shell,
@@ -1139,6 +1147,7 @@ impl Ajustes {
             b.perfil_predeterminado = d.perfil_predeterminado;
             b.shell = d.shell;
             b.ssh_desde_config = d.ssh_desde_config;
+            b.misma_carpeta = d.misma_carpeta;
             b.integracion_shell = d.integracion_shell;
             b.lineas_historial = d.lineas_historial;
             b.reflujo_lineas = d.reflujo_lineas;

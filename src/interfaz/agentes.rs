@@ -24,6 +24,14 @@ const CONOCIDOS: [(&str, &str); 9] = [
 const INTERPRETES: [&str; 4] = ["node", "bun", "python", "python3"];
 const CONEXIONES: [&str; 4] = ["ssh", "wsl", "wslhost", "docker"];
 
+/// Nombres de programa con los que se conoce a un agente.
+pub fn programas_de(agente: &str) -> impl Iterator<Item = &'static str> {
+    CONOCIDOS
+        .iter()
+        .filter(move |(_, nombre)| *nombre == agente)
+        .map(|(programa, _)| *programa)
+}
+
 /// Desde qué momento se cuentan los cambios del repositorio.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Cuenta {

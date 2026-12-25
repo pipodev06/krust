@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
+use unicode_width::UnicodeWidthChar;
 
 use super::agentes::{Agente, Cuenta};
 use super::arbol_git::{self, recortado};
@@ -1204,18 +1205,22 @@ fn tarjeta(ui: &mut egui::Ui, paleta: &Paleta, fila: &FilaSesion) -> egui::Respo
     resp
 }
 
-/// Corta cada línea en trozos de `columnas` caracteres, con el primer byte de la línea entera: dice
+/// Corta cada línea en trozos de `columnas` celdas (un ideograma o un emoji ocupa dos), con el primer byte de la línea entera: dice
 /// de qué tipo es.
 fn partir_lineas(lineas: &[String], columnas: usize) -> Vec<(u8, &str)> {
     let mut filas = Vec::new();
     for linea in lineas {
         let tipo = linea.as_bytes().first().copied().unwrap_or(b' ');
-        let mut resto = linea.as_str();
-        while let Some((corte, _)) = resto.char_indices().nth(columnas) {
-            filas.push((tipo, &resto[..corte]));
-            resto = &resto[corte..];
+        let (mut inicio, mut ocupado) = (0, 0);
+        for (i, letra) in linea.char_indices() {
+            let ancho = letra.width().unwrap_or(0);
+            if ocupado + ancho > columnas && i > inicio {
+                filas.push((tipo, &linea[inicio..i]));
+                (inicio, ocupado) = (i, 0);
+            }
+            ocupado += ancho;
         }
-        filas.push((tipo, resto));
+        filas.push((tipo, &linea[inicio..]));
     }
     filas
 }
@@ -1230,5 +1235,7 @@ mod pruebas {
         let esperado = [(b'+', "+aña"), (b'+', "dida"), (b' ', ""), (b'-', "-ab")];
         assert_eq!(partir_lineas(&lineas, 4), esperado);
         assert_eq!(partir_lineas(&lineas, usize::MAX).len(), 3);
+        let anchas = [" 漢字漢".to_owned()];
+        assert_eq!(partir_lineas(&anchas, 4), [(b' ', " 漢"), (b' ', "字漢")]);
     }
 }

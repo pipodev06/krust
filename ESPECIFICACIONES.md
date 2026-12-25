@@ -186,3 +186,6 @@ Requisito descubierto: ConPTY consulta la posición del cursor (`ESC[6n`) y no c
 - [x] Monitor (Ctrl+Mayús+M o el pulso de la barra superior): CPU y memoria de todo el equipo o solo de lo que corre en Krust, por terminal. Se mide cada 2 s y únicamente con su pestaña a la vista. «Detener» pide confirmación y rechaza los procesos del sistema y el propio Krust.
 - [x] Explorador en «Archivos» del panel lateral, en lugar de la lista de rutas de la salida (que se siguen abriendo con Ctrl+clic): árbol de la carpeta de la terminal con foco. Solo mira: abre en el visor, copia la ruta o abre una terminal ahí.
 - [x] Diferencias: «Ajustar líneas» (Alt+Z) parte el texto largo. Si Windows no avisa de que se soltó el botón del ratón, Krust lo comprueba y termina el arrastre.
+- [x] Pestaña «Avisos», desde la campana o la paleta de comandos: la lista y, al lado, el detalle del elegido. Con un panel ampliado, los avisos de los ocultos también se anotan.
+- [x] Una pestaña nueva empieza en la carpeta personal, salvo que su perfil fije otra; con `misma_carpeta = true`, en la de la pestaña actual. Dividir y duplicar conservan la carpeta.
+- [x] El explorador no consulta el destino de los enlaces que llevan a otro equipo: en Windows bastaría para enviar las credenciales del usuario.

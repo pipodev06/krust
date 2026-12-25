@@ -67,12 +67,17 @@ fn historial() -> MutexGuard<'static, VecDeque<Pasado>> {
 static CLIC: Mutex<Option<usize>> = Mutex::new(None);
 static CONTEXTO: OnceLock<egui::Context> = OnceLock::new();
 
+/// Quita también las marcas invisibles que cambian el orden en que se lee el texto.
 fn limpiar(texto: &str, maximo: usize) -> String {
     texto
         .chars()
-        .filter(|c| !c.is_control())
+        .filter(|c| !c.is_control() && !es_marca_de_orden(*c))
         .take(maximo)
         .collect()
+}
+
+fn es_marca_de_orden(c: char) -> bool {
+    matches!(c, '\u{61C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
 /// Muestra un aviso. El texto puede venir de un programa: se limpia y se corta.

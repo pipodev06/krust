@@ -63,6 +63,7 @@ use visor::Visor;
 enum Especial {
     Ajustes,
     Monitor,
+    Avisos,
 }
 
 impl Especial {
@@ -70,6 +71,7 @@ impl Especial {
         match self {
             Self::Ajustes => "Ajustes",
             Self::Monitor => "Monitor",
+            Self::Avisos => "Avisos",
         }
     }
 
@@ -78,6 +80,7 @@ impl Especial {
         match self {
             Self::Ajustes => SIN_PANEL,
             Self::Monitor => SIN_PANEL - 1,
+            Self::Avisos => SIN_PANEL - 2,
         }
     }
 }
@@ -108,6 +111,9 @@ struct Traslado {
     pestana: Pestana,
     paneles: Vec<(usize, Panel)>,
     visores: Vec<(usize, Visor)>,
+    /// Lo que su ventana ya miró, para no repetir los avisos de riesgo en la otra.
+    procesos_vistos: HashSet<u32>,
+    riesgos_avisados: HashMap<(usize, riesgos::Tipo), Instant>,
 }
 
 /// Siguiente identificador de panel o pestaña. Es común a todas las ventanas para que al pasar de
@@ -212,6 +218,8 @@ pub struct AplicacionKrust {
     procesos_vistos: HashSet<u32>,
     /// Cuándo se avisó por última vez de cada riesgo en cada panel.
     riesgos_avisados: HashMap<(usize, riesgos::Tipo), Instant>,
+    /// Pestaña de la última terminal que se vio: ahí se abren los archivos elegidos desde otras.
+    ultima_terminal: usize,
     /// Sesiones de esta ventana en este cuadro, y las que tienen un agente.
     filas: Vec<lateral::FilaSesion>,
     agentes: Vec<lateral::FilaSesion>,
@@ -228,6 +236,8 @@ struct Renombrado {
     /// Identificador de la pestaña.
     pestana: usize,
     texto: String,
+    /// El que tenía al abrirse.
+    inicial: String,
     /// Recién abierto: falta darle el teclado.
     nuevo: bool,
 }
@@ -400,6 +410,7 @@ impl AplicacionKrust {
             procesos_en: Instant::now(),
             procesos_vistos: HashSet::new(),
             riesgos_avisados: HashMap::new(),
+            ultima_terminal: 0,
             filas: Vec::new(),
             agentes: Vec::new(),
             agentes_de_otras: Vec::new(),
@@ -441,7 +452,16 @@ impl AplicacionKrust {
             pestana,
             paneles,
             visores,
+            procesos_vistos: self.procesos_vistos.clone(),
+            riesgos_avisados: self.riesgos_avisados.clone(),
         })
+    }
+
+    /// La ventana se cierra: sus avisos ya no llevan a ninguna terminal.
+    fn soltar_avisos(&self) {
+        for id in self.paneles.keys() {
+            avisos::terminal_cerrada(*id);
+        }
     }
 
     /// Recibe una pestaña de otra ventana. `ventana` es la propia.
@@ -457,6 +477,8 @@ impl AplicacionKrust {
         self.activa = posicion;
         self.paneles.extend(traslado.paneles);
         self.visores.extend(traslado.visores);
+        self.procesos_vistos.extend(traslado.procesos_vistos);
+        self.riesgos_avisados.extend(traslado.riesgos_avisados);
         self.pasar_a(ctx, ventana);
     }
 
@@ -698,9 +720,11 @@ impl AplicacionKrust {
         self.nueva_pestana_con(ctx, perfil);
     }
 
-    /// Abre una pestaña en la carpeta del perfil o, si no fija ninguna, en la del panel con foco.
+    /// Abre una pestaña en la carpeta del perfil o, si no fija ninguna, en la personal (o en la del
+    /// panel con foco, si así se eligió).
     fn nueva_pestana_con(&mut self, ctx: &egui::Context, perfil: Perfil) {
-        let carpeta = if perfil.directorio.trim().is_empty() {
+        let hereda = self.configuracion.misma_carpeta;
+        let carpeta = if hereda && perfil.directorio.trim().is_empty() {
             self.carpeta_actual()
         } else {
             None
@@ -798,10 +822,14 @@ impl AplicacionKrust {
 
     /// Muestra el archivo junto al panel con foco, o en el visor que la pestaña ya tenga.
     fn ver_archivo(&mut self, ctx: &egui::Context, ruta: PathBuf, linea: Option<u32>) {
-        let pestana = &mut self.pestanas[self.activa];
-        if pestana.especial.is_some() {
-            return;
+        if self.pestanas[self.activa].especial.is_some() {
+            let Some(indice) = self.posicion_de(self.ultima_terminal) else {
+                self.mostrar_nota(ctx, "Abre una terminal para ver archivos.");
+                return;
+            };
+            self.activa = indice;
         }
+        let pestana = &mut self.pestanas[self.activa];
         pestana.ampliado = None;
         let hojas = pestana.nodo.hojas();
         if let Some(id) = hojas.into_iter().find(|id| self.visores.contains_key(id)) {
@@ -929,6 +957,13 @@ impl AplicacionKrust {
                 let solo_apuntados = !suyos.is_empty() && importan.peek().is_none();
                 ocupada |= panel.ocupado() && (!solo_apuntados || panel.perfil.es_remoto());
                 programas.extend(importan.cloned());
+                // Un agente puede correr dentro de un programa apuntado, como `node`.
+                if solo_apuntados
+                    && let Some(agente) = &panel.agente
+                    && !agentes::programas_de(agente.nombre).any(|p| esta_en_lista(sin_aviso, p))
+                {
+                    programas.push(agente.nombre.to_owned());
+                }
             }
             programas.sort();
             programas.dedup();
@@ -959,6 +994,8 @@ impl AplicacionKrust {
             // La pregunta sale en su pestaña.
             self.activa = indice;
         } else {
+            // Si hay otra pregunta abierta, `en_uso` debe volver a ser lo suyo.
+            self.confirmacion_oculta |= self.confirmacion.is_some();
             self.cerrar_pestana(ctx, indice);
         }
     }
@@ -1010,6 +1047,8 @@ impl AplicacionKrust {
                 .posicion_de(id)
                 .map(|n| self.pestanas[n].nodo.hojas())
                 .unwrap_or_default(),
+            // Sin la que iba a quedar, se cerrarían todas.
+            Confirmacion::Demas(queda) if self.posicion_de(queda).is_none() => Vec::new(),
             Confirmacion::Demas(queda) => self.paneles_de_las_demas(queda),
             Confirmacion::Panel(id) if self.paneles.contains_key(&id) => vec![id],
             Confirmacion::Panel(_) => Vec::new(),
@@ -1059,6 +1098,7 @@ impl AplicacionKrust {
         }
         let dialogo = Dialogo {
             titulo: &titulo,
+            clave: "cerrar",
             aceptar: "Cerrar",
             peligro: true,
             ..Dialogo::default()
@@ -1148,6 +1188,9 @@ impl AplicacionKrust {
                 }
             }
             Orden::Ajustes => self.abrir_ajustes(),
+            Orden::Avisos => {
+                self.abrir_especial(Especial::Avisos);
+            }
             Orden::Monitor => {
                 self.abrir_especial(Especial::Monitor);
             }
@@ -1257,6 +1300,7 @@ impl AplicacionKrust {
         self.renombrando = Some(Renombrado {
             pestana: pestana.id,
             texto: self.titulo_de(pestana),
+            inicial: self.titulo_de(pestana),
             nuevo: true,
         });
         self.activa = indice;
@@ -1466,6 +1510,7 @@ impl AplicacionKrust {
         let titulo = format!("¿Pegar este comando en «{}»?", titulo_panel(panel));
         let dialogo = Dialogo {
             titulo: &titulo,
+            clave: "pegar",
             aceptar: "Pegar",
             peligro: true,
             intro: false,
@@ -1545,7 +1590,11 @@ impl AplicacionKrust {
             )
         });
         let a_la_vista = if ventana_activa {
-            self.pestanas[self.activa].nodo.hojas()
+            let activa = &self.pestanas[self.activa];
+            // Con uno ampliado, los demás no se ven.
+            activa
+                .ampliado
+                .map_or_else(|| activa.nodo.hojas(), |a| vec![a])
         } else {
             Vec::new()
         };
@@ -1882,9 +1931,8 @@ impl AplicacionKrust {
             self.riesgos_avisados.insert(clave, Instant::now());
             let titulo = format!("Posible riesgo: {}", hallazgo.tipo.titulo());
             let texto = format!("{} {}", hallazgo.tipo.motivo(), hallazgo.detalle);
-            let nombre = std::path::Path::new(&proceso.ruta).file_name();
             let riesgo = avisos::Riesgo {
-                programa: nombre.map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+                programa: proceso.nombre,
                 detalle: hallazgo.detalle,
                 pid: proceso.pid,
             };
@@ -1958,6 +2006,7 @@ impl AplicacionKrust {
         if let Some(panel) = self.paneles.get(&enfocado) {
             let inicial = panel.carpeta().unwrap_or_default();
             self.lateral.refrescar(&ctx, &panel.grilla, &inicial);
+            self.ultima_terminal = self.pestanas[self.activa].id;
         }
         let perfiles = self.perfiles();
         let mut salida = None;
@@ -2068,6 +2117,7 @@ impl AplicacionKrust {
             /// Ir a esa terminal.
             Ir(usize),
             Monitor,
+            Avisos,
         }
         let mut accion = None;
         let titulos: Vec<String> = self.pestanas.iter().map(|p| self.titulo_de(p)).collect();
@@ -2231,7 +2281,7 @@ impl AplicacionKrust {
                                 {
                                     let texto = hecho.texto.trim();
                                     // Sin cambios, el título sigue siendo automático.
-                                    if texto != titulo.as_str() {
+                                    if texto != hecho.inicial.trim() {
                                         self.pestanas[i].nombre =
                                             (!texto.is_empty()).then(|| texto.to_owned());
                                     }
@@ -2445,8 +2495,10 @@ impl AplicacionKrust {
                         accion = Some(Accion::Monitor);
                     }
 
-                    if let Some(panel) = self.lista_avisos.mostrar(ui, paleta) {
-                        accion = Some(Accion::Ir(panel));
+                    match self.lista_avisos.mostrar(ui, paleta) {
+                        Some(lista_avisos::Pedido::Ir(panel)) => accion = Some(Accion::Ir(panel)),
+                        Some(lista_avisos::Pedido::Pestana) => accion = Some(Accion::Avisos),
+                        None => {}
                     }
 
                     let (rect, resp) =
@@ -2517,6 +2569,9 @@ impl AplicacionKrust {
                 } else {
                     Some(rect)
                 };
+            }
+            Some(Accion::Avisos) => {
+                self.abrir_especial(Especial::Avisos);
             }
             Some(Accion::Monitor) => {
                 self.abrir_especial(Especial::Monitor);
@@ -2646,6 +2701,12 @@ impl AplicacionKrust {
     fn dibujar_paneles(&mut self, ui: &mut egui::Ui, paleta: &tema::Paleta) {
         match self.pestanas[self.activa].especial {
             Some(Especial::Ajustes) => return self.dibujar_ajustes(ui),
+            Some(Especial::Avisos) => {
+                if let Some(panel) = self.lista_avisos.pestana(ui, paleta) {
+                    self.saltar_a(panel);
+                }
+                return;
+            }
             Some(Especial::Monitor) => {
                 let paneles = self.paneles.values();
                 let mut terminales: Vec<(u32, String)> = paneles

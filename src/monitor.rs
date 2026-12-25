@@ -68,7 +68,7 @@ impl Muestra {
 }
 
 /// Terminal a la que pertenece cada proceso: la del antepasado más cercano que sea una de `raices`.
-pub fn duenos<'a>(usos: &[Uso], raices: &'a [(u32, String)]) -> HashMap<u32, &'a str> {
+pub fn duenos<'a>(usos: &[Uso], raices: &'a [(u32, String)]) -> HashMap<u32, &'a (u32, String)> {
     /// Más niveles que cualquier cadena real de procesos.
     const NIVELES: usize = 64;
     let por_pid: HashMap<u32, &Medido> = usos.iter().map(|u| (u.proceso.pid, &u.proceso)).collect();
@@ -76,8 +76,8 @@ pub fn duenos<'a>(usos: &[Uso], raices: &'a [(u32, String)]) -> HashMap<u32, &'a
     for uso in usos {
         let mut actual = &uso.proceso;
         for _ in 0..NIVELES {
-            if let Some((_, nombre)) = raices.iter().find(|(pid, _)| *pid == actual.pid) {
-                duenos.insert(uso.proceso.pid, nombre.as_str());
+            if let Some(raiz) = raices.iter().find(|(pid, _)| *pid == actual.pid) {
+                duenos.insert(uso.proceso.pid, raiz);
                 break;
             }
             match por_pid.get(&actual.padre) {
@@ -330,7 +330,12 @@ mod sistema {
     #[cfg(not(target_os = "linux"))]
     pub fn procesos() -> Vec<Medido> {
         let salida = Command::new("ps")
-            .args(["-A", "-o", "pid=,ppid=,rss=,time=,comm="])
+            // Cada columna por separado: en macOS, lo que sigue a un `=` es el título hasta el final.
+            .arg("-A")
+            .args(["-o", "pid=", "-o", "ppid=", "-o", "rss="])
+            .args(["-o", "time=", "-o", "comm="])
+            // Sin esto, los decimales salen con coma en algunos idiomas.
+            .env("LC_ALL", "C")
             .output();
         let Ok(salida) = salida else {
             return Vec::new();

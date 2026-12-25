@@ -10,6 +10,8 @@ const MARGEN: i8 = 16;
 /// Pregunta con un botón principal y «Cancelar».
 pub struct Dialogo<'a> {
     pub titulo: &'a str,
+    /// Lo distingue de los demás aunque el título cambie mientras está abierto; vacía, usa el título.
+    pub clave: &'a str,
     /// Texto del botón principal.
     pub aceptar: &'a str,
     /// Cierra o quita algo: el botón principal va en rojo.
@@ -25,6 +27,7 @@ impl Default for Dialogo<'_> {
     fn default() -> Self {
         Self {
             titulo: "",
+            clave: "",
             aceptar: "Aceptar",
             peligro: false,
             listo: true,
@@ -42,7 +45,12 @@ impl Dialogo<'_> {
         zona: egui::Rect,
         contenido: impl FnOnce(&mut egui::Ui),
     ) -> Option<bool> {
-        let (mut decision, en_cancelar) = marco(ctx, zona, self.titulo, self.ancho, |ui| {
+        let clave = if self.clave.is_empty() {
+            self.titulo
+        } else {
+            self.clave
+        };
+        let (mut decision, en_cancelar) = marco(ctx, zona, clave, self.titulo, self.ancho, |ui| {
             contenido(ui);
             botones(ui, |ui| {
                 let mut decision = None;
@@ -97,12 +105,13 @@ pub fn botones<R>(ui: &mut egui::Ui, agregar: impl FnOnce(&mut egui::Ui) -> R) -
 pub fn marco<R>(
     ctx: &egui::Context,
     zona: egui::Rect,
+    clave: &str,
     titulo: &str,
     ancho: f32,
     contenido: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
     let paleta = tema::paleta_actual(ctx);
-    let id = egui::Id::unique(("dialogo", titulo));
+    let id = egui::Id::unique(("dialogo", clave));
     let cuadro = ctx.cumulative_frame_nr();
     let anterior = ctx.data_mut(|d| {
         let anterior = d.get_temp::<u64>(id);

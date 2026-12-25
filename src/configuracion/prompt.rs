@@ -326,6 +326,8 @@ impl Prompt {
                 ("error_symbol", format!("[{simbolo}](bold red)").into()),
             ])),
         );
+        // Con los 30 ms de fábrica, Starship escribe una advertencia si el disco está ocupado.
+        raiz.insert("scan_timeout".to_owned(), 200.into());
         raiz.insert("add_newline".to_owned(), self.linea_en_blanco.into());
         raiz.insert("format".to_owned(), formato.into());
         let cuerpo =

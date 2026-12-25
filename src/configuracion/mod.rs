@@ -235,6 +235,8 @@ pub struct Configuracion {
     pub buscar_actualizaciones: bool,
     /// Al abrir, recupera las pestañas, paneles y carpetas de la vez anterior.
     pub restaurar_sesion: bool,
+    /// Una pestaña nueva empieza en la carpeta de la actual, y no en la personal.
+    pub misma_carpeta: bool,
     /// Muestra el panel lateral (sesiones y archivos) al iniciar.
     pub panel_lateral: bool,
     /// Al cambiar el ancho de la ventana, vuelve a repartir las líneas largas.
@@ -281,6 +283,7 @@ impl Default for Configuracion {
             aviso_de_comando: 30,
             buscar_actualizaciones: true,
             restaurar_sesion: true,
+            misma_carpeta: false,
             panel_lateral: false,
             reflujo_lineas: true,
             ssh_desde_config: true,
@@ -344,6 +347,9 @@ buscar_actualizaciones = true
 
 # Al abrir, recuperar las pestañas, paneles y carpetas de la vez anterior (no la salida)
 restaurar_sesion = true
+
+# Empezar las pestañas nuevas en la carpeta de la actual, y no en la personal
+misma_carpeta = false
 
 # Mostrar al iniciar el panel lateral (sesiones y archivos); Ctrl+Mayús+B lo alterna
 panel_lateral = false

@@ -2,13 +2,14 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
 
 use super::arbol_git::recortado;
 use super::consulta::Consulta;
-use super::enlaces::Destino;
+use super::enlaces::{self, Destino};
 use super::lateral::Salida;
 use super::tema::Paleta;
 
@@ -25,8 +26,8 @@ struct Entrada {
     es_carpeta: bool,
 }
 
-/// `None` si no se pudo leer.
-type Contenido = Option<Vec<Entrada>>;
+/// Lo que se lista de una carpeta y cuántos elementos quedaron fuera. `None` si no se pudo leer.
+type Contenido = Option<(Arc<[Entrada]>, usize)>;
 
 #[derive(Default)]
 pub struct Explorador {
@@ -41,10 +42,10 @@ pub struct Explorador {
 }
 
 impl Explorador {
-    /// Pasa a la carpeta de la terminal si cambió.
+    /// Pasa a la carpeta de la terminal si cambió. Vacía si no es de este equipo, como en SSH.
     pub fn seguir(&mut self, carpeta: &str) {
         let carpeta = Path::new(carpeta);
-        if !carpeta.as_os_str().is_empty() && carpeta != self.de_la_terminal {
+        if carpeta != self.de_la_terminal {
             self.de_la_terminal = carpeta.to_owned();
             self.ir_a(carpeta.to_owned());
         }
@@ -66,7 +67,7 @@ impl Explorador {
             let raiz = self.raiz.clone();
             let mut carpetas = vec![raiz.clone()];
             let abiertas = self.abiertas.iter();
-            carpetas.extend(abiertas.filter(|a| a.starts_with(&raiz)).cloned());
+            carpetas.extend(abiertas.filter(|a| self.a_la_vista(a)).cloned());
             self.consulta = Some(Consulta::nueva(ctx, move || {
                 let leer = |c: PathBuf| {
                     let contenido = contenido_de(&c);
@@ -76,6 +77,15 @@ impl Explorador {
             }));
         }
         ctx.request_repaint_after(REFRESCO);
+    }
+
+    /// Está bajo la raíz y no hay ninguna carpeta cerrada en medio.
+    fn a_la_vista(&self, carpeta: &Path) -> bool {
+        carpeta.starts_with(&self.raiz)
+            && carpeta
+                .ancestors()
+                .take_while(|c| *c != self.raiz)
+                .all(|c| self.abiertas.contains(c))
     }
 
     pub fn mostrar(&mut self, ui: &mut egui::Ui, paleta: &Paleta) -> Option<Salida> {
@@ -137,13 +147,13 @@ impl Explorador {
                 ui.weak(texto);
             });
         };
-        let entradas = match self.leidas.get(carpeta) {
+        let (entradas, fuera) = match self.leidas.get(carpeta) {
             None => return nota(ui, "Leyendo…"),
             Some(None) => return nota(ui, "No se pudo leer."),
-            Some(Some(entradas)) if entradas.is_empty() => return nota(ui, "Vacía"),
-            Some(Some(entradas)) => entradas.clone(),
+            Some(Some((entradas, _))) if entradas.is_empty() => return nota(ui, "Vacía"),
+            Some(Some((entradas, fuera))) => (Arc::clone(entradas), *fuera),
         };
-        for entrada in entradas.iter().take(MAXIMO) {
+        for entrada in entradas.iter() {
             let abierta = entrada.es_carpeta && self.abiertas.contains(&entrada.ruta);
             let resp = fila(ui, paleta, entrada, nivel, abierta);
             if resp.clicked() {
@@ -159,6 +169,12 @@ impl Explorador {
                     self.abiertas.insert(entrada.ruta.clone());
                     self.consultado = None;
                 }
+            }
+            if abierta {
+                self.rama(ui, paleta, &entrada.ruta, nivel + 1, salida);
+            }
+            if !ui.is_rect_visible(resp.rect) {
+                continue;
             }
             // Bajo la fila y no en el puntero, como el de las pestañas.
             let donde = resp.rect.left_bottom() + egui::vec2(sangria(nivel) + 34.0, 0.0);
@@ -180,12 +196,9 @@ impl Explorador {
                     ui.close();
                 }
             });
-            if abierta {
-                self.rama(ui, paleta, &entrada.ruta, nivel + 1, salida);
-            }
         }
-        if entradas.len() > MAXIMO {
-            nota(ui, &format!("y {} más", entradas.len() - MAXIMO));
+        if fuera > 0 {
+            nota(ui, &format!("y {fuera} más"));
         }
     }
 }
@@ -202,7 +215,10 @@ fn fila(
     abierta: bool,
 ) -> egui::Response {
     let tam = egui::vec2(ui.available_width(), ALTO_FILA);
-    let (rect, resp) = ui.allocate_exact_size(tam, egui::Sense::CLICK);
+    let (_, rect) = ui.allocate_space(tam);
+    // Con la ruta y no con la posición: si aparece otro archivo, el menú abierto sigue en el suyo.
+    let id = ui.scope_id().with(&entrada.ruta);
+    let resp = ui.interact(rect, id, egui::Sense::CLICK);
     if !ui.is_rect_visible(rect) {
         return resp;
     }
@@ -252,7 +268,13 @@ fn fila(
 }
 
 /// Primero las carpetas, y cada grupo por nombre sin distinguir mayúsculas.
+///
+/// Windows envía las credenciales del usuario con solo consultar una ruta de otro equipo, así que un
+/// enlace que lleve a la red se lista como un archivo, sin tocar su destino.
 fn contenido_de(carpeta: &Path) -> Contenido {
+    if enlaces::es_de_red(carpeta) {
+        return None;
+    }
     let mut entradas: Vec<Entrada> = std::fs::read_dir(carpeta)
         .ok()?
         .flatten()
@@ -263,12 +285,14 @@ fn contenido_de(carpeta: &Path) -> Contenido {
                 es_carpeta: match e.file_type() {
                     // De un enlace importa a dónde lleva.
                     Ok(tipo) if !tipo.is_symlink() => tipo.is_dir(),
-                    _ => ruta.is_dir(),
+                    _ => !enlaces::es_de_red(&ruta) && ruta.is_dir(),
                 },
                 ruta,
             }
         })
         .collect();
     entradas.sort_by_cached_key(|e| (!e.es_carpeta, e.nombre.to_lowercase()));
-    Some(entradas)
+    let fuera = entradas.len().saturating_sub(MAXIMO);
+    entradas.truncate(MAXIMO);
+    Some((entradas.into(), fuera))
 }

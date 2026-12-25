@@ -381,14 +381,21 @@ impl Ventanas {
     fn cerrar_ventanas(&mut self, ctx: &egui::Context) -> bool {
         self.cerradas.retain(|(c, _)| c.elapsed() < CIERRE_SEGUIDO);
         let cerradas = &mut self.cerradas;
+        // Se podrán reabrir desde otra ventana.
+        let mut para_reabrir = Vec::new();
         self.separadas.retain(|separada| {
-            let aplicacion = separada.abrir();
+            let mut aplicacion = separada.abrir();
             let termino = aplicacion.termino();
+            if termino {
+                aplicacion.soltar_avisos();
+                para_reabrir.append(&mut aplicacion.cerradas);
+            }
             if termino && !aplicacion.pestanas.is_empty() {
                 cerradas.push((Instant::now(), aplicacion.pestanas_guardadas().0));
             }
             !termino
         });
+        self.principal.cerradas.append(&mut para_reabrir);
         if !self.principal.termino() {
             return false;
         }
@@ -412,7 +419,11 @@ impl Ventanas {
             self.cerradas
                 .push((Instant::now(), self.principal.pestanas_guardadas().0));
         }
+        self.principal.soltar_avisos();
+        let mut para_reabrir = std::mem::take(&mut self.principal.cerradas);
         self.reemplazar_principal(ctx, indice);
+        para_reabrir.append(&mut self.principal.cerradas);
+        self.principal.cerradas = para_reabrir;
         false
     }
 

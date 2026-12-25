@@ -162,6 +162,7 @@ pub fn examinar(pids: &[u32], vistos: Option<HashSet<u32>>) -> Examen {
                     examen.nuevos.push(Lanzado {
                         raiz,
                         pid: proceso.pid,
+                        nombre: proceso.nombre.clone(),
                         ruta,
                         argumentos,
                     });
@@ -201,6 +202,8 @@ pub struct Lanzado {
     /// Proceso principal del panel.
     pub raiz: u32,
     pub pid: u32,
+    /// Como sale en la lista de procesos.
+    pub nombre: String,
     /// Ejecutable; vacía si no se pudo leer.
     pub ruta: String,
     /// Con el programa en el primer lugar.

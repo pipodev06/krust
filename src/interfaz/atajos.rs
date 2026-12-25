@@ -37,6 +37,7 @@ pub enum Orden {
     Separar,
     /// Va al siguiente agente que terminó o pide permiso.
     SiguienteAgente,
+    Avisos,
     /// Salta al prompt anterior (-1) o al siguiente (1) según las marcas del shell.
     Marca(i8),
     /// Selecciona y copia la salida del último comando.
@@ -111,6 +112,7 @@ const DEFINICIONES: &[Definicion] = &[
     ),
     d("ajustes", "ctrl+coma", Orden::Ajustes),
     d("monitor", "ctrl+shift+m", Orden::Monitor),
+    d("avisos", "", Orden::Avisos),
     d("buscar", "ctrl+shift+f", Orden::Buscar),
     d("panel_lateral", "ctrl+shift+b", Orden::Lateral),
     d("paleta_comandos", "ctrl+shift+p", Orden::Paleta),
@@ -202,6 +204,7 @@ fn etiqueta(orden: Orden) -> Option<&'static str> {
         Orden::Foco(Direccion::Arriba) => "Foco al panel de arriba",
         Orden::Foco(Direccion::Abajo) => "Foco al panel de abajo",
         Orden::Monitor => "Monitor de procesador y memoria",
+        Orden::Avisos => "Ver los avisos",
         Orden::Ajustes => "Abrir los ajustes",
         Orden::Buscar => "Buscar en el historial",
         Orden::Lateral => "Mostrar u ocultar el panel lateral",
@@ -369,6 +372,7 @@ pub struct Tabla {
 impl Tabla {
     pub fn nueva(personalizados: &BTreeMap<String, String>) -> Self {
         let mut entradas = Vec::new();
+        let mut propios = Vec::new();
         for definicion in DEFINICIONES {
             let texto = personalizados
                 .get(definicion.nombre)
@@ -376,13 +380,18 @@ impl Tabla {
                 .trim();
             if let Ok((modificadores, tecla)) = parsear(texto) {
                 entradas.push((modificadores, tecla, definicion.orden));
+                propios.push(personalizados.contains_key(definicion.nombre));
             }
         }
         // `consume_key` ignora Mayús y Alt de más: los atajos con más modificadores van primero
         // para que Ctrl+Mayús+Tab no lo consuma Ctrl+Tab.
         let peso = |m: Modifiers| usize::from(m.ctrl) + usize::from(m.shift) + usize::from(m.alt);
-        entradas.sort_by_key(|(m, _, _)| std::cmp::Reverse(peso(*m)));
-        Self { entradas }
+        // Y si dos coinciden, gana el que eligió el usuario.
+        let mut entradas: Vec<_> = propios.into_iter().zip(entradas).collect();
+        entradas.sort_by_key(|(propio, (m, _, _))| std::cmp::Reverse((peso(*m), *propio)));
+        Self {
+            entradas: entradas.into_iter().map(|(_, e)| e).collect(),
+        }
     }
 
     /// Órdenes pedidas en este cuadro; las teclas usadas se quitan de la entrada.

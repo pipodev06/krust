@@ -44,6 +44,8 @@ pub struct Monitor {
     elegido: Option<(u32, u64)>,
     orden: Option<Consulta<Orden>>,
     por_detener: Option<Uso>,
+    /// Su dato es el error; si se detuvo, no trae nada.
+    deteniendo: Option<Consulta<String>>,
     error: Option<String>,
 }
 
@@ -61,6 +63,7 @@ impl Default for Monitor {
             elegido: None,
             orden: None,
             por_detener: None,
+            deteniendo: None,
             error: None,
         }
     }
@@ -102,9 +105,6 @@ impl Monitor {
     }
 
     fn medir(&mut self, ctx: &egui::Context) {
-        if self.anterior.as_ref().is_some_and(|m| m.edad() > VIEJA) {
-            self.anterior = None;
-        }
         if let Some(muestra) = self.consulta.as_mut().and_then(Consulta::tomar) {
             self.consulta = None;
             if let Some(muestra) = muestra {
@@ -113,6 +113,11 @@ impl Monitor {
                 }
                 self.anterior = Some(muestra);
             }
+        }
+        // Al volver después de un rato, lo que se midió ya no vale.
+        if self.anterior.as_ref().is_some_and(|m| m.edad() > VIEJA) {
+            self.anterior = None;
+            self.usos.clear();
         }
         let espera = if self.usos.is_empty() { PRIMERA } else { CADA };
         let pasado = self.pedido.map_or(espera, |p| p.elapsed());
@@ -156,9 +161,13 @@ impl Monitor {
         });
     }
 
-    fn filas<'a>(&self, usos: &'a [Uso], duenos: &HashMap<u32, &'a str>) -> Vec<Fila<'a>> {
+    fn filas<'a>(
+        &self,
+        usos: &'a [Uso],
+        duenos: &HashMap<u32, &'a (u32, String)>,
+    ) -> Vec<Fila<'a>> {
         let buscado = self.filtro.trim().to_lowercase();
-        let dueno = |u: &Uso| duenos.get(&u.proceso.pid).copied().unwrap_or("");
+        let dueno = |u: &Uso| duenos.get(&u.proceso.pid).map_or("", |(_, n)| n);
         let mut lista: Vec<&Uso> = usos
             .iter()
             .filter(|u| !self.solo_krust || !dueno(u).is_empty())
@@ -193,15 +202,19 @@ impl Monitor {
                 .map(|u| Fila::Proceso(u, dueno(u)))
                 .collect();
         }
-        let mut grupos: Vec<(&str, Vec<&Uso>)> = Vec::new();
+        // Por proceso y no por nombre: dos terminales de la misma carpeta se llaman igual.
+        let mut grupos: Vec<(&(u32, String), Vec<&Uso>)> = Vec::new();
         for uso in lista {
-            match grupos.iter_mut().find(|(nombre, _)| *nombre == dueno(uso)) {
+            let Some(&terminal) = duenos.get(&uso.proceso.pid) else {
+                continue;
+            };
+            match grupos.iter_mut().find(|(otra, _)| otra.0 == terminal.0) {
                 Some((_, suyos)) => suyos.push(uso),
-                None => grupos.push((dueno(uso), vec![uso])),
+                None => grupos.push((terminal, vec![uso])),
             }
         }
         let mut filas = Vec::new();
-        for (nombre, suyos) in grupos {
+        for ((_, nombre), suyos) in grupos {
             let cpu = suyos.iter().map(|u| u.cpu).sum();
             let memoria = suyos.iter().map(|u| u.proceso.memoria).sum();
             filas.push(Fila::Grupo(nombre, cpu, memoria));
@@ -374,6 +387,10 @@ impl Monitor {
     }
 
     fn confirmar(&mut self, ctx: &egui::Context, zona: egui::Rect) {
+        if let Some(error) = self.deteniendo.as_mut().and_then(Consulta::tomar) {
+            self.deteniendo = None;
+            self.error = error;
+        }
         let Some(uso) = &self.por_detener else {
             return;
         };
@@ -391,7 +408,10 @@ impl Monitor {
             ui.weak("Se pierde lo que no se haya guardado.");
         });
         if decision == Some(true) {
-            self.error = monitor::detener(&uso.proceso).err();
+            let proceso = uso.proceso.clone();
+            self.deteniendo = Some(Consulta::nueva(ctx, move || {
+                monitor::detener(&proceso).err()
+            }));
             self.elegido = None;
         }
         if decision.is_some() {

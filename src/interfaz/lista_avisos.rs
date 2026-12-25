@@ -13,6 +13,15 @@ use super::tema::Paleta;
 
 /// Cada cuánto se comprueba, con la lista abierta, si los procesos avisados siguen en marcha.
 const REVISION: Duration = Duration::from_secs(2);
+const SIN_AVISOS: &str = "Sin avisos. Aquí quedan hasta que cierres Krust.";
+
+/// Lo que se pide desde la campana.
+pub enum Pedido {
+    /// Ir a esa terminal.
+    Ir(usize),
+    /// Ver los avisos en su pestaña.
+    Pestana,
+}
 
 #[derive(Default)]
 pub struct ListaDeAvisos {
@@ -34,8 +43,8 @@ impl ListaDeAvisos {
         ctx.request_repaint();
     }
 
-    /// La campana y, si está abierta, su lista. Devuelve la terminal a la que se quiere ir.
-    pub fn mostrar(&mut self, ui: &mut egui::Ui, paleta: &Paleta) -> Option<usize> {
+    /// La campana y, si está abierta, su lista.
+    pub fn mostrar(&mut self, ui: &mut egui::Ui, paleta: &Paleta) -> Option<Pedido> {
         let id = egui::Id::unique("lista_avisos");
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(32.0, 28.0), egui::Sense::CLICK);
         if self.abrir {
@@ -72,13 +81,18 @@ impl ListaDeAvisos {
         destino.and_then(|d| d.inner)
     }
 
-    fn contenido(&mut self, ui: &mut egui::Ui, paleta: &Paleta) -> Option<usize> {
+    fn contenido(&mut self, ui: &mut egui::Ui, paleta: &Paleta) -> Option<Pedido> {
         ui.set_width(360.0);
+        let mut pedido = None;
         let pasados = avisos::ver_historial();
         self.revisar_procesos(ui.ctx(), &pasados);
         ui.horizontal(|ui| {
             ui.label("Avisos");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Abrir en pestaña").clicked() {
+                    pedido = Some(Pedido::Pestana);
+                    ui.close();
+                }
                 if !pasados.is_empty() && ui.button("Vaciar").clicked() {
                     avisos::vaciar_historial();
                 }
@@ -86,76 +100,123 @@ impl ListaDeAvisos {
         });
         ui.separator();
         if pasados.is_empty() {
-            ui.weak("Sin avisos. Aquí quedan hasta que cierres Krust.");
-            return None;
+            ui.weak(SIN_AVISOS);
+            return pedido;
         }
-        let mut destino = None;
         egui::ScrollArea::vertical()
             .max_height((ui.ctx().content_rect().height() - 140.0).clamp(120.0, 420.0))
             .show(ui, |ui| {
                 for aviso in &pasados {
                     if self.fila(ui, paleta, aviso) {
-                        destino = Some(aviso.panel);
+                        pedido = Some(Pedido::Ir(aviso.panel));
                         ui.close();
                     }
                 }
             });
+        pedido
+    }
+
+    /// Los avisos en su propia pestaña: la lista y, al lado si cabe, el detalle del elegido.
+    /// Devuelve la terminal a la que se quiere ir.
+    pub fn pestana(&mut self, ui: &mut egui::Ui, paleta: &Paleta) -> Option<usize> {
+        /// Ancho desde el que caben las dos partes.
+        const DOS_PARTES: f32 = 640.0;
+        let pasados = avisos::ver_historial();
+        self.revisar_procesos(ui.ctx(), &pasados);
+        let fondo = ui.visuals().panel_fill;
+        ui.painter().rect_filled(ui.max_rect(), 0.0, fondo);
+        let mut destino = None;
+        let marco = egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 12));
+        marco.show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Avisos").size(18.0));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if !pasados.is_empty() && ui.button("Vaciar").clicked() {
+                        avisos::vaciar_historial();
+                    }
+                });
+            });
+            ui.add_space(8.0);
+            if pasados.is_empty() {
+                ui.weak(SIN_AVISOS);
+                return;
+            }
+            let zona = ui.available_rect_before_wrap();
+            let lista = egui::ScrollArea::vertical().auto_shrink([false, false]);
+            if zona.width() < DOS_PARTES {
+                lista.show(ui, |ui| {
+                    for aviso in &pasados {
+                        if self.fila(ui, paleta, aviso) {
+                            destino = Some(aviso.panel);
+                        }
+                    }
+                });
+                return;
+            }
+            let elegido = pasados
+                .iter()
+                .find(|a| self.desplegado == Some(a.id))
+                .unwrap_or(&pasados[0]);
+            let corte = zona.min.x + (zona.width() * 0.4).clamp(280.0, 440.0);
+            let izquierda = zona.with_max_x(corte - 12.0);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(izquierda), |ui| {
+                lista.id_salt("lista").show(ui, |ui| {
+                    for aviso in &pasados {
+                        if renglon(ui, paleta, aviso, aviso.id == elegido.id).clicked() {
+                            self.desplegado = Some(aviso.id);
+                        }
+                    }
+                });
+            });
+            let borde = ui.visuals().widgets.noninteractive.bg_stroke;
+            ui.painter().vline(corte, zona.y_range(), borde);
+            let derecha = zona.with_min_x(corte + 16.0);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(derecha), |ui| {
+                let detalle = egui::ScrollArea::vertical().auto_shrink([false, false]);
+                detalle.id_salt(("detalle", elegido.id)).show(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(&elegido.titulo).size(15.0)).wrap(),
+                    );
+                    let hace = arbol_git::hace(elegido.cuando.elapsed().as_secs());
+                    ui.weak(if elegido.terminal.is_empty() {
+                        hace
+                    } else {
+                        format!("{} · {hace}", elegido.terminal)
+                    });
+                    ui.add_space(8.0);
+                    if self.detalle(ui, paleta, elegido) {
+                        destino = Some(elegido.panel);
+                    }
+                });
+            });
+            // «Hace 2 min» debe avanzar aunque no pase nada más.
+            ui.ctx().request_repaint_after(Duration::from_secs(30));
+        });
         destino
     }
 
     /// `true` si se pidió ir a su terminal.
     fn fila(&mut self, ui: &mut egui::Ui, paleta: &Paleta, aviso: &Pasado) -> bool {
-        let ancho = ui.available_width();
         let desplegado = self.desplegado == Some(aviso.id);
-        let (rect, resp) = ui.allocate_exact_size(egui::vec2(ancho, 42.0), egui::Sense::CLICK);
-        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-        if resp.hovered() || desplegado {
-            ui.painter().rect_filled(rect, 6.0, paleta.superficie_2);
-        }
-        let (icono, color) = icono_de(aviso, paleta);
-        ui.painter().text(
-            egui::pos2(rect.min.x + 16.0, rect.center().y),
-            egui::Align2::CENTER_CENTER,
-            icono,
-            egui::FontId::proportional(16.0),
-            color,
-        );
-        let hace = ui.painter().text(
-            egui::pos2(rect.max.x - 8.0, rect.min.y + 13.0),
-            egui::Align2::RIGHT_CENTER,
-            arbol_git::hace(aviso.cuando.elapsed().as_secs()),
-            egui::FontId::proportional(11.0),
-            paleta.texto_tenue,
-        );
-        let x = rect.min.x + 32.0;
-        let titulo =
-            arbol_git::recortado(ui, &aviso.titulo, 13.0, paleta.texto, hace.min.x - 8.0 - x);
-        ui.painter()
-            .galley(egui::pos2(x, rect.min.y + 5.0), titulo, paleta.texto);
-        let debajo = if aviso.riesgo.is_some() {
-            &aviso.terminal
-        } else {
-            &aviso.texto
-        };
-        let debajo =
-            arbol_git::recortado(ui, debajo, 12.0, paleta.texto_tenue, rect.max.x - 8.0 - x);
-        ui.painter()
-            .galley(egui::pos2(x, rect.min.y + 23.0), debajo, paleta.texto_tenue);
-        if resp.clicked() {
+        if renglon(ui, paleta, aviso, desplegado).clicked() {
             self.desplegado = (!desplegado).then_some(aviso.id);
         }
-        desplegado && self.detalle(ui, paleta, aviso)
-    }
-
-    fn detalle(&self, ui: &mut egui::Ui, paleta: &Paleta, aviso: &Pasado) -> bool {
-        let mut ir = false;
         let margen = egui::Margin {
             left: 32,
             right: 8,
             top: 4,
             bottom: 8,
         };
-        egui::Frame::new().inner_margin(margen).show(ui, |ui| {
+        desplegado
+            && egui::Frame::new()
+                .inner_margin(margen)
+                .show(ui, |ui| self.detalle(ui, paleta, aviso))
+                .inner
+    }
+
+    fn detalle(&self, ui: &mut egui::Ui, paleta: &Paleta, aviso: &Pasado) -> bool {
+        let mut ir = false;
+        ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
             ui.add(egui::Label::new(&aviso.texto).wrap());
             if let Some(riesgo) = &aviso.riesgo {
@@ -206,6 +267,44 @@ impl ListaDeAvisos {
             }));
         }
     }
+}
+
+/// Un aviso de la lista: icono, título, hace cuánto y, debajo, de qué se trata.
+fn renglon(ui: &mut egui::Ui, paleta: &Paleta, aviso: &Pasado, elegido: bool) -> egui::Response {
+    let ancho = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ancho, 42.0), egui::Sense::CLICK);
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if resp.hovered() || elegido {
+        ui.painter().rect_filled(rect, 6.0, paleta.superficie_2);
+    }
+    let (icono, color) = icono_de(aviso, paleta);
+    ui.painter().text(
+        egui::pos2(rect.min.x + 16.0, rect.center().y),
+        egui::Align2::CENTER_CENTER,
+        icono,
+        egui::FontId::proportional(16.0),
+        color,
+    );
+    let hace = ui.painter().text(
+        egui::pos2(rect.max.x - 8.0, rect.min.y + 13.0),
+        egui::Align2::RIGHT_CENTER,
+        arbol_git::hace(aviso.cuando.elapsed().as_secs()),
+        egui::FontId::proportional(11.0),
+        paleta.texto_tenue,
+    );
+    let x = rect.min.x + 32.0;
+    let titulo = arbol_git::recortado(ui, &aviso.titulo, 13.0, paleta.texto, hace.min.x - 8.0 - x);
+    ui.painter()
+        .galley(egui::pos2(x, rect.min.y + 5.0), titulo, paleta.texto);
+    let debajo = if aviso.riesgo.is_some() {
+        &aviso.terminal
+    } else {
+        &aviso.texto
+    };
+    let debajo = arbol_git::recortado(ui, debajo, 12.0, paleta.texto_tenue, rect.max.x - 8.0 - x);
+    ui.painter()
+        .galley(egui::pos2(x, rect.min.y + 23.0), debajo, paleta.texto_tenue);
+    resp
 }
 
 fn icono_de(aviso: &Pasado, paleta: &Paleta) -> (&'static str, egui::Color32) {
