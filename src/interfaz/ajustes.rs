@@ -33,6 +33,8 @@ pub enum Resultado {
     Guardada(Box<Configuracion>),
     /// Hay que leer de nuevo el archivo.
     Recargar,
+    /// Abrir el diálogo de la versión nueva.
+    Actualizar,
     /// Mostrar una notificación de prueba.
     ProbarAviso,
 }
@@ -1608,25 +1610,34 @@ impl Ajustes {
         );
         ui.horizontal(|ui| {
             let estado = actualizaciones::estado();
-            let libre = !matches!(
-                estado,
-                Estado::Buscando | Estado::Descargando(_) | Estado::Lista(..)
-            );
+            let libre = !matches!(estado, Estado::Buscando | Estado::Descargando(_));
             if ui
                 .add_enabled(libre, egui::Button::new("Buscar ahora"))
                 .clicked()
             {
                 actualizaciones::buscar_ahora(ui.ctx());
             }
+            let mut nueva = None;
             ui.label(match estado {
                 Estado::SinBuscar => format!("Tienes la {}.", Version::actual()),
                 Estado::Buscando => "Buscando…".to_owned(),
                 Estado::AlDia => format!("Tienes la {}, la más reciente.", Version::actual()),
                 Estado::Fallo(error) => error,
-                Estado::Disponible(..) | Estado::Descargando(_) | Estado::Lista(..) => {
-                    "Hay una versión nueva: ábrela desde la barra inferior.".to_owned()
+                Estado::Descargando(version) => format!("Descargando la {version}…"),
+                Estado::Disponible(version, _) | Estado::Lista(version, ..) => {
+                    nueva = Some(version);
+                    format!("Tienes la {}.", Version::actual())
                 }
             });
+            if let Some(version) = nueva {
+                let texto = format!("Actualizar a la {version}");
+                if ui
+                    .add(super::dialogo::boton_principal(ui, &texto, false))
+                    .clicked()
+                {
+                    resultado = Some(Resultado::Actualizar);
+                }
+            }
         });
         resultado
     }

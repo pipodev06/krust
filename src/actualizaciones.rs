@@ -73,8 +73,23 @@ pub enum Estado {
     /// Hay una nueva. Con texto, el intento de descargarla o instalarla que falló.
     Disponible(Version, Option<String>),
     Descargando(Version),
-    /// Descargada y comprobada.
-    Lista(Version, PathBuf),
+    /// Descargada y comprobada. Con texto, el intento de instalarla que falló.
+    Lista(Version, PathBuf, Option<String>),
+}
+
+impl Estado {
+    /// Se puede buscar sin interrumpir nada.
+    fn libre(&self) -> bool {
+        !matches!(self, Self::Buscando | Self::Descargando(_))
+    }
+
+    /// Lo que se ofrece de esa versión: descargarla o, si ya se descargó antes, instalarla.
+    fn de(version: Version) -> Self {
+        match descargada(version) {
+            Some(ruta) => Self::Lista(version, ruta, None),
+            None => Self::Disponible(version, None),
+        }
+    }
 }
 
 struct Buscador {
@@ -110,19 +125,35 @@ pub fn revisar(ctx: &egui::Context) {
         Some(siguiente) => siguiente,
         None => {
             let (hace, encontrada) = leer_registro();
-            if let Some(version) = encontrada.filter(|v| *v > Version::actual()) {
+            let encontrada = encontrada.filter(|v| *v > Version::actual());
+            if let Some(version) = encontrada {
                 b.estado = Estado::Disponible(version, None);
             }
+            // Comprobar la firma lee todo el instalador: no debe retrasar el arranque.
+            let (ctx, ventana) = (ctx.clone(), ctx.viewport_id());
+            std::thread::spawn(move || match encontrada.map(Estado::de) {
+                Some(lista @ Estado::Lista(..)) => {
+                    let mut b = buscador();
+                    if matches!(b.estado, Estado::Disponible(..)) {
+                        b.estado = lista;
+                        drop(b);
+                        ctx.request_repaint_of(ventana);
+                    }
+                }
+                Some(_) => {}
+                // Ya se instaló: su instalador sobra.
+                None => {
+                    if let Some(carpeta) = carpeta_de_descarga() {
+                        let _ = std::fs::remove_dir_all(carpeta);
+                    }
+                }
+            });
             let siguiente = ahora + PAUSA.saturating_sub(hace);
             b.siguiente = Some(siguiente);
             siguiente
         }
     };
-    let ocupado = !matches!(
-        b.estado,
-        Estado::SinBuscar | Estado::AlDia | Estado::Fallo(_) | Estado::Disponible(..)
-    );
-    if ahora < siguiente || ocupado {
+    if ahora < siguiente || !b.estado.libre() {
         return;
     }
     b.siguiente = Some(ahora + PAUSA);
@@ -131,13 +162,10 @@ pub fn revisar(ctx: &egui::Context) {
     std::thread::spawn(move || {
         // Sin conexión no se molesta: se intentará mañana.
         if let Ok(Some(version)) = buscar() {
+            let nuevo = Estado::de(version);
             // Mientras tanto pudo empezar una descarga a mano.
-            let libre = matches!(
-                estado(),
-                Estado::SinBuscar | Estado::AlDia | Estado::Fallo(_) | Estado::Disponible(..)
-            );
-            if libre {
-                cambiar(&ctx, ventana, Estado::Disponible(version, None));
+            if estado().libre() {
+                cambiar(&ctx, ventana, nuevo);
             }
         }
     });
@@ -149,7 +177,7 @@ pub fn buscar_ahora(ctx: &egui::Context) {
     cambiar(&ctx, ventana, Estado::Buscando);
     std::thread::spawn(move || {
         let estado = match buscar() {
-            Ok(Some(version)) => Estado::Disponible(version, None),
+            Ok(Some(version)) => Estado::de(version),
             Ok(None) => Estado::AlDia,
             Err(error) => Estado::Fallo(error),
         };
@@ -163,16 +191,18 @@ pub fn descargar(ctx: &egui::Context, version: Version) {
     cambiar(&ctx, ventana, Estado::Descargando(version));
     std::thread::spawn(move || {
         let estado = match traer(version) {
-            Ok(ruta) => Estado::Lista(version, ruta),
+            Ok(ruta) => Estado::Lista(version, ruta, None),
             Err(error) => Estado::Disponible(version, Some(error)),
         };
         cambiar(&ctx, ventana, estado);
     });
 }
 
-/// Anota que no se pudo instalar.
-pub fn fallo_al_instalar(version: Version, error: String) {
-    buscador().estado = Estado::Disponible(version, Some(error));
+/// Anota que no se pudo instalar. Lo descargado se conserva para volver a intentarlo.
+pub fn anotar_fallo(error: String) {
+    if let Estado::Disponible(_, fallo) | Estado::Lista(_, _, fallo) = &mut buscador().estado {
+        *fallo = Some(error);
+    }
 }
 
 /// Krust puede actualizarse solo: es Windows, se instaló con su instalador y hay llave para
@@ -228,11 +258,21 @@ fn leer_respuesta(texto: &str) -> Result<Option<Version>, String> {
     }
 }
 
+fn carpeta_de_descarga() -> Option<PathBuf> {
+    Some(dirs::cache_dir()?.join("krust").join("actualizacion"))
+}
+
+/// Instalador de esa versión que ya se descargó, si sigue completo y con su firma.
+fn descargada(version: Version) -> Option<PathBuf> {
+    let ruta = carpeta_de_descarga()?.join(version.instalador());
+    (puede_instalar() && comprobar(LLAVE, version, &ruta).is_ok()).then_some(ruta)
+}
+
 fn traer(version: Version) -> Result<PathBuf, String> {
-    let carpeta = dirs::cache_dir()
-        .ok_or("No se encontró dónde guardar la descarga.")?
-        .join("krust")
-        .join("actualizacion");
+    if let Some(ruta) = descargada(version) {
+        return Ok(ruta);
+    }
+    let carpeta = carpeta_de_descarga().ok_or("No se encontró dónde guardar la descarga.")?;
     // Lo que quedó de una actualización anterior.
     let _ = std::fs::remove_dir_all(&carpeta);
     std::fs::create_dir_all(&carpeta)

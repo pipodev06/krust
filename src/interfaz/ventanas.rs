@@ -348,10 +348,28 @@ impl Ventanas {
     /// pestañas de todas, como al cerrarlas seguidas.
     fn cerrar_para_actualizar(&mut self, ctx: &egui::Context) {
         let mut pedido = std::mem::take(&mut self.principal.instalar_actualizacion);
+        let mut falta_mirar = self.principal.actualizar.falta_mirar();
         for separada in &self.separadas {
-            pedido |= std::mem::take(&mut separada.abrir().instalar_actualizacion);
+            let mut aplicacion = separada.abrir();
+            pedido |= std::mem::take(&mut aplicacion.instalar_actualizacion);
+            falta_mirar |= aplicacion.actualizar.falta_mirar();
         }
-        let Estado::Lista(version, ruta) = actualizaciones::estado() else {
+        if falta_mirar {
+            let mut en_marcha = self.principal.en_marcha();
+            for separada in &self.separadas {
+                en_marcha.append(&mut separada.abrir().en_marcha());
+            }
+            if self.principal.actualizar.falta_mirar() {
+                pedido |= self.principal.actualizar.mirado(en_marcha.clone());
+            }
+            for separada in &self.separadas {
+                let mut aplicacion = separada.abrir();
+                if aplicacion.actualizar.falta_mirar() {
+                    pedido |= aplicacion.actualizar.mirado(en_marcha.clone());
+                }
+            }
+        }
+        let Estado::Lista(version, ruta, _) = actualizaciones::estado() else {
             return;
         };
         if !pedido {
@@ -359,11 +377,10 @@ impl Ventanas {
         }
         // El instalador tendría que cerrarlo a la fuerza.
         if crate::pty::hay_otro_krust() {
-            actualizaciones::fallo_al_instalar(
-                version,
+            actualizaciones::anotar_fallo(
                 "Hay otro Krust abierto. Ciérralo y vuelve a intentarlo.".to_owned(),
             );
-            self.principal.ver_actualizacion = true;
+            self.principal.actualizar.abrir();
             return;
         }
         self.principal.terminar_ajustes(ctx);

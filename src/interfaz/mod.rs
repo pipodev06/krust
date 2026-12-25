@@ -185,7 +185,7 @@ pub struct AplicacionKrust {
     /// Cierre pendiente de que el usuario lo confirme.
     confirmacion: Option<Confirmacion>,
     /// El diálogo de la versión nueva está abierto, y si se pidió instalarla.
-    ver_actualizacion: bool,
+    actualizar: actualizar::Actualizar,
     instalar_actualizacion: bool,
     /// Paleta de comandos abierta.
     paleta_comandos: Option<comandos::Paleta>,
@@ -396,7 +396,7 @@ impl AplicacionKrust {
             foco_reportado: None,
             menu_perfiles: None,
             confirmacion: None,
-            ver_actualizacion: false,
+            actualizar: actualizar::Actualizar::default(),
             instalar_actualizacion: false,
             paleta_comandos: None,
             renombrando: None,
@@ -993,6 +993,19 @@ impl AplicacionKrust {
         }
         self.en_uso = en_uso;
         !self.en_uso.is_empty()
+    }
+
+    /// Lo que se detendría al cerrar esta ventana, una línea por pestaña. Vacío si no hay nada o si
+    /// el usuario eligió que no se le pregunte.
+    fn en_marcha(&mut self) -> Vec<String> {
+        let todos: Vec<usize> = self.paneles.keys().copied().collect();
+        if !self.configuracion.confirmar_cierre || !self.hay_algo_en_uso(&todos) {
+            return Vec::new();
+        }
+        // Si hay otra pregunta abierta, `en_uso` debe volver a ser lo suyo.
+        self.confirmacion_oculta |= self.confirmacion.is_some();
+        let linea = |uso: &EnUso| format!("{}: {}", uso.pestana, uso.que());
+        self.en_uso.iter().map(linea).collect()
     }
 
     /// Cierra el panel, o pide confirmación si tiene algo en uso.
@@ -2857,6 +2870,7 @@ impl AplicacionKrust {
         let ctx = ui.ctx().clone();
         match self.ajustes.mostrar(ui, &self.configuracion) {
             Some(ajustes::Resultado::Guardada(nueva)) => self.aplicar_configuracion(&ctx, *nueva),
+            Some(ajustes::Resultado::Actualizar) => self.actualizar.abrir(),
             Some(ajustes::Resultado::Recargar) => {
                 let (nueva, aviso) = Configuracion::cargar();
                 // Con un error en el archivo se sigue como estaba, en vez de volver a los valores
@@ -2920,7 +2934,7 @@ impl AplicacionKrust {
             && self.dialogo_servidor.is_none()
             && self.pegado_en_duda().is_none()
             && !self.hay_confirmacion_a_la_vista()
-            && !self.ver_actualizacion
+            && !self.actualizar.abierto
             && !self.lateral.hay_diferencia();
         let apariencia = vista_terminal::Apariencia {
             tamano_fuente: self.configuracion.tamano_fuente,
@@ -3146,7 +3160,7 @@ impl AplicacionKrust {
         let de_la_ventana = self.menu_perfiles.is_some()
             || (self.hay_confirmacion_a_la_vista() && !de_la_pestana)
             || egui::Popup::is_any_open(&ctx)
-            || self.ver_actualizacion
+            || self.actualizar.abierto
             || self.paleta_comandos.is_some()
             || self.renombrando.is_some()
             || self.dialogo_proyecto.is_some()
@@ -3208,7 +3222,7 @@ impl AplicacionKrust {
             Some(ClicEnEstado::Agentes) if !self.ir_al_siguiente_agente() => {
                 self.lateral.ver_agentes();
             }
-            Some(ClicEnEstado::Actualizacion) => self.ver_actualizacion = true,
+            Some(ClicEnEstado::Actualizacion) => self.actualizar.abrir(),
             _ => {}
         }
         if self.lateral.visible {
@@ -3275,10 +3289,8 @@ impl AplicacionKrust {
         }
         self.mostrar_menu_perfiles(&ctx);
         self.mostrar_confirmacion(&ctx, zonas);
-        if self.ver_actualizacion {
-            self.instalar_actualizacion |=
-                actualizar::mostrar(&ctx, zonas.ventana, &mut self.ver_actualizacion);
-        }
+        self.instalar_actualizacion |=
+            actualizar::mostrar(&ctx, zonas.ventana, &mut self.actualizar);
         self.mostrar_paleta(&ctx);
         self.mostrar_dialogo_proyecto(&ctx, zonas.ventana);
         self.mostrar_dialogo_servidor(&ctx, zonas.ventana);
