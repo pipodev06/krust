@@ -61,9 +61,20 @@ pub struct Perfil {
     /// Baudios del puerto serie; 0 son 9600.
     #[serde(skip_serializing_if = "es_cero")]
     pub velocidad: u32,
+    /// En telnet y serie, Retroceso envía Ctrl+H en vez de DEL. Sin elegir, solo en telnet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retroceso_ctrl_h: Option<bool>,
 }
 
 impl Perfil {
+    pub fn envia_ctrl_h(&self) -> bool {
+        match self.conexion {
+            Conexion::Programa => false,
+            Conexion::Telnet => self.retroceso_ctrl_h.unwrap_or(true),
+            Conexion::Serie => self.retroceso_ctrl_h.unwrap_or(false),
+        }
+    }
+
     /// Los perfiles que lanzan `ssh` ofrecen reconectar cuando la conexión se cae.
     pub fn es_ssh(&self) -> bool {
         self.conexion == Conexion::Programa
@@ -392,6 +403,7 @@ editor = \"\"
 #   color = \"#ef4444\"      # franja de color en la pestaña
 # Los servidores SSH se agregan en el panel lateral, vista «Perfiles»; quedan en [[servidores]].
 # Un servidor telnet (no cifra): conexion = \"telnet\", destino = \"192.168.1.1\", puerto = 23.
+# Si al borrar aparece ^H o no borra, cambia retroceso_ctrl_h (true o false) en ese perfil.
 # Un puerto serie: conexion = \"serie\", destino = \"COM3\", velocidad = 9600.
 # Los hosts de ~/.ssh/config se agregan solos; desactívalo con ssh_desde_config = false.
 ssh_desde_config = true
@@ -446,6 +458,23 @@ impl Configuracion {
             lista.extend(perfiles_ssh(&lista));
         }
         lista
+    }
+
+    /// Deja los perfiles del equipo como venían y conserva los que agregó el usuario.
+    pub fn restaurar_detectados(&mut self) {
+        let mut lista = perfiles_detectados();
+        let es_propio = |p: &Perfil| {
+            p.conexion != Conexion::Programa || !lista.iter().any(|d| d.nombre == p.nombre)
+        };
+        let propios: Vec<Perfil> = std::mem::take(&mut self.perfiles)
+            .into_iter()
+            .filter(es_propio)
+            .collect();
+        // Sin propios, la lista vacía sigue lo que haya instalado en el equipo.
+        if !propios.is_empty() {
+            lista.extend(propios);
+            self.perfiles = lista;
+        }
     }
 
     /// El perfil de «nueva pestaña».
@@ -688,6 +717,30 @@ mod pruebas {
         let guardado = toml::to_string_pretty(&c).unwrap();
         assert_eq!(Configuracion::desde_texto(&guardado).unwrap(), c);
         assert_eq!(guardado.matches("conexion").count(), 1);
+    }
+
+    #[test]
+    fn restaurar_los_detectados_no_borra_los_perfiles_propios() {
+        let propio = Perfil {
+            nombre: "Router".to_owned(),
+            conexion: Conexion::Telnet,
+            destino: "10.0.0.1".to_owned(),
+            ..Perfil::default()
+        };
+        let detectados = perfiles_detectados();
+        let mut cambiado = detectados[0].clone();
+        cambiado.argumentos.push("-x".to_owned());
+        let mut c = Configuracion {
+            perfiles: vec![cambiado.clone(), propio.clone()],
+            ..Configuracion::default()
+        };
+        c.restaurar_detectados();
+        assert_eq!(c.perfiles.last(), Some(&propio));
+        assert_eq!(c.perfiles[..detectados.len()], detectados);
+
+        c.perfiles = vec![cambiado];
+        c.restaurar_detectados();
+        assert!(c.perfiles.is_empty(), "sin propios sigue al equipo");
     }
 
     #[test]

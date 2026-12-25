@@ -420,6 +420,19 @@ fn campos_de_telnet(ui: &mut egui::Ui, perfil: &mut Perfil) {
         perfil.puerto = puerto;
     }
     ui.end_row();
+    campo_de_retroceso(ui, perfil);
+}
+
+fn campo_de_retroceso(ui: &mut egui::Ui, perfil: &mut Perfil) {
+    ui.label("Retroceso");
+    let mut ctrl_h = perfil.envia_ctrl_h();
+    let casilla = ui
+        .checkbox(&mut ctrl_h, "Enviar Ctrl+H")
+        .on_hover_text("Cámbialo si no borra o aparece ^H o ^?. Vale para las conexiones nuevas.");
+    if casilla.changed() {
+        perfil.retroceso_ctrl_h = Some(ctrl_h);
+    }
+    ui.end_row();
 }
 
 fn campos_de_serie(
@@ -480,6 +493,7 @@ fn campos_de_serie(
         perfil.velocidad = velocidad;
     }
     ui.end_row();
+    campo_de_retroceso(ui, perfil);
 }
 
 /// Orden para copiar, con su botón.
@@ -1412,11 +1426,13 @@ impl Ajustes {
                 self.recien_creado = Some(self.siguiente_clave);
             }
             if ui
-                .button("Volver a los detectados")
-                .on_hover_text("Quita tus perfiles. Se puede deshacer.")
+                .button("Restaurar los detectados")
+                .on_hover_text("Los de este equipo vuelven a como venían. Los tuyos se conservan.")
                 .clicked()
             {
-                self.borrador.perfiles.clear();
+                self.borrador.restaurar_detectados();
+                // Los campos abiertos son de los perfiles anteriores.
+                self.claves.clear();
             }
         });
         ui.add_space(8.0);

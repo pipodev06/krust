@@ -680,9 +680,9 @@ impl Panel {
     pub fn enviar_entrada(&mut self, ctx: &egui::Context, revisar_pegado: bool) -> Option<String> {
         let hay_seleccion = self.grilla.hay_seleccion();
         let cursor_aplicacion = self.grilla.teclas_cursor_aplicacion;
-        let ctrl_retroceso = entrada::bytes_ctrl_retroceso(&self.perfil.programa);
+        let retroceso = entrada::Retroceso::de(&self.perfil);
         let mut entrada = ctx.input(|i| {
-            entrada::interpretar(&i.events, hay_seleccion, cursor_aplicacion, ctrl_retroceso)
+            entrada::interpretar(&i.events, hay_seleccion, cursor_aplicacion, retroceso)
         });
         // Clic derecho, como en Windows Terminal: con selección la copia; sin ella, pega.
         if std::mem::take(&mut self.vista.clic_derecho) {
