@@ -1302,7 +1302,7 @@ fn lista_de_avisos(ui: &mut egui::Ui, paleta: &Paleta) -> Option<Salida> {
         let resp = ui
             .interact(
                 marco.response.rect,
-                ui.id().with(("aviso", n)),
+                ui.scope_id().with(("aviso", n)),
                 egui::Sense::CLICK,
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand)
