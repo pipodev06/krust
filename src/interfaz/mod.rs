@@ -7,6 +7,7 @@ mod arbol_git;
 mod atajos;
 mod avisos;
 mod bloques;
+mod botones;
 mod busqueda;
 mod comandos;
 mod comparar;
@@ -176,6 +177,8 @@ pub struct AplicacionKrust {
     nota: Option<(String, Instant)>,
     titulo_aplicado: String,
     ajustes: ajustes::Ajustes,
+    /// El teclado es del panel lateral hasta Escape, un clic fuera o elegir algo.
+    teclado_en_lateral: bool,
     /// Panel al que se avisó por última vez que tenía el foco (modo 1004).
     foco_reportado: Option<usize>,
     /// Botón «▾» sobre el que está abierto el menú de perfiles, si lo está.
@@ -394,6 +397,7 @@ impl AplicacionKrust {
             nota: None,
             titulo_aplicado: String::new(),
             ajustes,
+            teclado_en_lateral: false,
             foco_reportado: None,
             menu_perfiles: None,
             confirmacion: None,
@@ -1227,6 +1231,11 @@ impl AplicacionKrust {
                 self.abrir_especial(Especial::Monitor);
             }
             Orden::Lateral => self.lateral.visible = !self.lateral.visible,
+            Orden::TecladoEnLateral => {
+                self.lateral.visible = true;
+                self.lateral.tomar_teclado = true;
+                self.teclado_en_lateral = true;
+            }
             Orden::Paleta => {
                 self.leer_proyectos();
                 self.paleta_comandos = Some(comandos::Paleta::nueva());
@@ -2263,6 +2272,7 @@ impl AplicacionKrust {
             });
         // Los estados cambian con el tiempo (silencio, permisos): se vuelve a mirar cada segundo.
         ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        self.teclado_en_lateral &= salida.is_none();
         self.atender_lateral(&ctx, salida);
     }
 
@@ -2382,7 +2392,8 @@ impl AplicacionKrust {
         }
         let mut accion = None;
         let titulos: Vec<String> = self.pestanas.iter().map(|p| self.titulo_de(p)).collect();
-        let fuente = egui::FontId::proportional(13.0);
+        let alto = ui.spacing().interact_size.y;
+        let fuente = tema::letra(ui, 13.0);
         // Al cambiar de pestaña, se desplaza la barra hasta ella.
         let id_activa = self.pestanas.get(self.activa).map(|p| p.id);
         let mostrar_activa = self.pestana_mostrada != id_activa;
@@ -2429,7 +2440,7 @@ impl AplicacionKrust {
                                 .as_ref()
                                 .is_some_and(|r| r.pestana == id_pestana);
                             let ancho = if en_edicion { ancho.max(180.0) } else { ancho };
-                            let tam = egui::vec2(ancho, 28.0);
+                            let tam = egui::vec2(ancho, alto);
                             let (_, rect) = ui.allocate_space(tam);
                             // Identidad propia y no por posición: si no, al reordenar, el arrastre
                             // pasaría a la vecina y las dos se intercambiarían en cada cuadro.
@@ -2454,7 +2465,7 @@ impl AplicacionKrust {
                             }
                             let rect_cerrar = egui::Rect::from_min_size(
                                 egui::pos2(rect.max.x - 24.0, rect.min.y),
-                                egui::vec2(24.0, 28.0),
+                                egui::vec2(24.0, alto),
                             );
                             let resp_cerrar = ui.interact(
                                 rect_cerrar,
@@ -2502,7 +2513,7 @@ impl AplicacionKrust {
                                     egui::pos2(rect.max.x - 35.0, rect.center().y),
                                     egui::Align2::CENTER_CENTER,
                                     egui_phosphor::regular::BELL,
-                                    egui::FontId::proportional(13.0),
+                                    tema::letra(ui, 13.0),
                                     color,
                                 );
                             } else if let Some(color_punto) = punto {
@@ -2568,7 +2579,7 @@ impl AplicacionKrust {
                                     rect_cerrar.center(),
                                     egui::Align2::CENTER_CENTER,
                                     egui_phosphor::regular::X,
-                                    egui::FontId::proportional(12.0),
+                                    tema::letra(ui, 12.0),
                                     color_x,
                                 );
                             }
@@ -2658,7 +2669,7 @@ impl AplicacionKrust {
                     }
                 }
                 let (rect, resp) =
-                    ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::CLICK);
+                    ui.allocate_exact_size(egui::vec2(alto, alto), egui::Sense::CLICK);
                 if resp.hovered() {
                     ui.painter().rect_filled(rect, 4.0, paleta.superficie_2);
                 }
@@ -2666,7 +2677,7 @@ impl AplicacionKrust {
                     rect.center(),
                     egui::Align2::CENTER_CENTER,
                     egui_phosphor::regular::PLUS,
-                    egui::FontId::proportional(16.0),
+                    tema::letra(ui, 16.0),
                     paleta.texto,
                 );
                 let atajos = &self.configuracion.atajos;
@@ -2682,7 +2693,7 @@ impl AplicacionKrust {
                     accion = Some(Accion::Nueva);
                 }
                 let (rect, resp) =
-                    ui.allocate_exact_size(egui::vec2(20.0, 28.0), egui::Sense::CLICK);
+                    ui.allocate_exact_size(egui::vec2(20.0, alto), egui::Sense::CLICK);
                 if resp.hovered() {
                     ui.painter().rect_filled(rect, 4.0, paleta.superficie_2);
                 }
@@ -2690,7 +2701,7 @@ impl AplicacionKrust {
                     rect.center(),
                     egui::Align2::CENTER_CENTER,
                     egui_phosphor::regular::CARET_DOWN,
-                    egui::FontId::proportional(12.0),
+                    tema::letra(ui, 12.0),
                     paleta.texto_tenue,
                 );
                 let resp = resp.on_hover_text("Elegir perfil");
@@ -2703,7 +2714,7 @@ impl AplicacionKrust {
                     let maximizada = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
                     for control in [Control::Cerrar, Control::Maximizar, Control::Minimizar] {
                         let (rect, resp) =
-                            ui.allocate_exact_size(egui::vec2(44.0, 28.0), egui::Sense::CLICK);
+                            ui.allocate_exact_size(egui::vec2(44.0, alto), egui::Sense::CLICK);
                         let peligro = control == Control::Cerrar;
                         if resp.hovered() {
                             let fondo = if peligro {
@@ -2725,7 +2736,7 @@ impl AplicacionKrust {
                     }
 
                     let (rect, resp) =
-                        ui.allocate_exact_size(egui::vec2(32.0, 28.0), egui::Sense::CLICK);
+                        ui.allocate_exact_size(egui::vec2(32.0, alto), egui::Sense::CLICK);
                     if resp.hovered() {
                         ui.painter().rect_filled(rect, 4.0, paleta.superficie_2);
                     }
@@ -2733,7 +2744,7 @@ impl AplicacionKrust {
                         rect.center(),
                         egui::Align2::CENTER_CENTER,
                         egui_phosphor::regular::GEAR,
-                        egui::FontId::proportional(16.0),
+                        tema::letra(ui, 16.0),
                         paleta.texto_tenue,
                     );
                     let resp = resp.on_hover_text(atajos::con_atajo(
@@ -2746,7 +2757,7 @@ impl AplicacionKrust {
                     }
 
                     let (rect, resp) =
-                        ui.allocate_exact_size(egui::vec2(32.0, 28.0), egui::Sense::CLICK);
+                        ui.allocate_exact_size(egui::vec2(32.0, alto), egui::Sense::CLICK);
                     if resp.hovered() {
                         ui.painter().rect_filled(rect, 4.0, paleta.superficie_2);
                     }
@@ -2754,7 +2765,7 @@ impl AplicacionKrust {
                         rect.center(),
                         egui::Align2::CENTER_CENTER,
                         egui_phosphor::regular::PULSE,
-                        egui::FontId::proportional(16.0),
+                        tema::letra(ui, 16.0),
                         paleta.texto_tenue,
                     );
                     if resp
@@ -2775,7 +2786,7 @@ impl AplicacionKrust {
                     }
 
                     let (rect, resp) =
-                        ui.allocate_exact_size(egui::vec2(32.0, 28.0), egui::Sense::CLICK);
+                        ui.allocate_exact_size(egui::vec2(32.0, alto), egui::Sense::CLICK);
                     if resp.hovered() || self.lateral.visible {
                         ui.painter().rect_filled(rect, 4.0, paleta.superficie_2);
                     }
@@ -2783,7 +2794,7 @@ impl AplicacionKrust {
                         rect.center(),
                         egui::Align2::CENTER_CENTER,
                         egui_phosphor::regular::SIDEBAR_SIMPLE,
-                        egui::FontId::proportional(16.0),
+                        tema::letra(ui, 16.0),
                         paleta.texto_tenue,
                     );
                     if resp
@@ -2797,7 +2808,7 @@ impl AplicacionKrust {
                         accion = Some(Accion::Lateral);
                     }
 
-                    let libre = egui::vec2(ui.available_width().max(0.0), 28.0);
+                    let libre = egui::vec2(ui.available_width().max(0.0), alto);
                     let (_, arrastre) =
                         ui.allocate_exact_size(libre, egui::Sense::CLICK | egui::Sense::DRAG);
                     if arrastre.drag_started() {
@@ -3024,7 +3035,9 @@ impl AplicacionKrust {
             && self.pegado_en_duda().is_none()
             && !self.hay_confirmacion_a_la_vista()
             && !self.actualizar.abierto
-            && !self.lateral.hay_diferencia();
+            && !self.lateral.hay_diferencia()
+            && !self.teclado_en_lateral;
+        let editor_propio = !self.configuracion.editor.trim().is_empty();
         let apariencia = vista_terminal::Apariencia {
             tamano_fuente: self.configuracion.tamano_fuente,
             margen: self.configuracion.margen,
@@ -3047,7 +3060,9 @@ impl AplicacionKrust {
                 let mut hijo = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt(id));
                 let teclado = con_foco && sin_dialogos;
                 let tamano = self.configuracion.tamano_fuente;
-                if let Some(p) = visor.mostrar(&mut hijo, rect, paleta, tamano, teclado) {
+                if let Some(p) =
+                    visor.mostrar(&mut hijo, rect, paleta, tamano, teclado, editor_propio)
+                {
                     pedido = Some((id, p));
                 }
                 if ui.rect_contains_pointer(rect) && ctx.input(|i| i.pointer.any_pressed()) {
@@ -3163,7 +3178,7 @@ impl AplicacionKrust {
         }
         match pedido {
             Some((id, visor::Pedido::Cerrar)) => self.cerrar_panel(&ctx, id),
-            Some((_, visor::Pedido::AbrirFuera(destino))) => self.abrir_fuera(&destino),
+            Some((_, visor::Pedido::Abrir(salida))) => self.atender_lateral(&ctx, Some(salida)),
             None => {}
         }
     }
@@ -3287,6 +3302,7 @@ impl AplicacionKrust {
         let enfocado = self.pestanas[self.activa].enfocado;
         self.avisar_foco(&ctx, enfocado);
         if !ajustes_abiertos
+            && !self.teclado_en_lateral
             && let Some(panel) = self.paneles.get_mut(&enfocado)
             && panel.busqueda.is_none()
             && let Some(nota) = panel.enviar_entrada(&ctx, self.configuracion.revisar_pegado)
@@ -3317,6 +3333,9 @@ impl AplicacionKrust {
         if self.lateral.visible {
             self.dibujar_lateral(ui, paleta);
         }
+        // Sin foco en ninguno de sus botones, o si no cupo, el teclado vuelve a la terminal.
+        self.teclado_en_lateral &= !std::mem::take(&mut self.lateral.tomar_teclado)
+            && (ctx.memory(|m| m.focused().is_some()) || egui::Popup::is_any_open(&ctx));
         let hojas = self.pestanas[self.activa].nodo.hojas();
         if let Some(aviso) = lista_avisos::franja(ui, paleta, &hojas) {
             self.lista_avisos.ver(&ctx, aviso);

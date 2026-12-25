@@ -27,6 +27,8 @@ pub enum Orden {
     Buscar,
     /// Muestra u oculta el panel lateral.
     Lateral,
+    /// Lleva el teclado al panel lateral.
+    TecladoEnLateral,
     /// Abre la paleta de comandos.
     Paleta,
     /// Ocupa toda la pestaña con el panel enfocado, o vuelve a repartirla.
@@ -115,6 +117,11 @@ const DEFINICIONES: &[Definicion] = &[
     d("avisos", "", Orden::Avisos),
     d("buscar", "ctrl+shift+f", Orden::Buscar),
     d("panel_lateral", "ctrl+shift+b", Orden::Lateral),
+    d(
+        "teclado_en_lateral",
+        "ctrl+shift+l",
+        Orden::TecladoEnLateral,
+    ),
     d("paleta_comandos", "ctrl+shift+p", Orden::Paleta),
     d("ampliar_panel", "ctrl+shift+z", Orden::Ampliar),
     d("renombrar_pestana", "ctrl+shift+r", Orden::Renombrar),
@@ -218,6 +225,7 @@ fn etiqueta(orden: Orden) -> Option<&'static str> {
         Orden::Ajustes => "Abrir los ajustes",
         Orden::Buscar => "Buscar en el historial",
         Orden::Lateral => "Mostrar u ocultar el panel lateral",
+        Orden::TecladoEnLateral => "Usar el teclado en el panel lateral",
         Orden::Renombrar => "Renombrar la pestaña",
         Orden::Separar => "Mover la pestaña a una ventana nueva",
         Orden::SiguienteAgente => "Ir al agente que te espera",

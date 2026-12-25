@@ -12,12 +12,13 @@ use unicode_width::UnicodeWidthChar;
 
 use super::agentes::{Agente, Cuenta};
 use super::arbol_git::{self, recortado};
+use super::botones::Boton;
 use super::consulta::Consulta;
 use super::enlaces::{self, Destino, Editor};
 use super::explorador::Explorador;
 use super::git;
 use super::servidores;
-use super::tema::Paleta;
+use super::tema::{self, Paleta};
 use crate::configuracion::servidores::Servidor;
 use crate::configuracion::{Conexion, Configuracion, Perfil, ssh};
 use crate::terminal::grilla::Grilla;
@@ -161,6 +162,8 @@ pub struct Lateral {
     /// Commit desplegado en el árbol.
     detalle: Option<(String, Consulta<git::DetalleCommit>)>,
     diferencia: Option<Diferencia>,
+    /// Llevar el teclado a los botones de las vistas.
+    pub tomar_teclado: bool,
     /// En las diferencias, el texto largo sigue en la línea siguiente.
     ajustar_lineas: bool,
     revision: Option<Revision>,
@@ -206,6 +209,7 @@ impl Lateral {
             aprobados: leer_aprobados(),
             detalle: None,
             diferencia: None,
+            tomar_teclado: false,
             ajustar_lineas: true,
             revision: None,
             ramas: HashMap::new(),
@@ -282,7 +286,8 @@ impl Lateral {
     /// Si no caben, solo la activa lleva texto.
     /// `esperan`: algún agente te espera.
     fn elegir_vista(&mut self, ui: &mut egui::Ui, paleta: &Paleta, esperan: bool) {
-        const ALTO: f32 = 28.0;
+        let alto = ui.spacing().interact_size.y;
+        let f = tema::escala(ui);
         /// Las cuatro que hay entre los cinco botones.
         const SEPARACIONES: f32 = 16.0;
         let vistas = [
@@ -306,7 +311,7 @@ impl Lateral {
                 recortado(ui, nombre, 13.0, paleta.texto, f32::INFINITY)
                     .size()
                     .x
-                    + 42.0
+                    + 42.0 * f
             })
             .collect();
         let ancho_total = ui.available_width();
@@ -337,8 +342,12 @@ impl Lateral {
             for (i, ((vista, icono, nombre), ancho)) in vistas.into_iter().zip(anchos).enumerate() {
                 let activa = self.vista == vista;
                 let con_texto = todas || (activa && texto_en_activa);
-                let tam = egui::vec2(if con_texto { ancho + sobra } else { de_icono }, ALTO);
-                let (rect, resp) = ui.allocate_exact_size(tam, egui::Sense::CLICK);
+                let tam = egui::vec2(if con_texto { ancho + sobra } else { de_icono }, alto);
+                let (rect, resp) = ui.allocate_exact_size(tam, egui::Sense::click());
+                if activa && std::mem::take(&mut self.tomar_teclado) {
+                    resp.request_focus();
+                }
+                tema::marcar_foco(ui, &resp);
                 // Junto al activo ya separa su fondo.
                 if i > 0 && activo != Some(i) && activo != Some(i - 1) {
                     ui.painter().vline(
@@ -364,7 +373,7 @@ impl Lateral {
                     ui.painter().rect_filled(rect, 6.0, fondo);
                 }
                 let x_icono = if con_texto {
-                    inicio + 17.0
+                    inicio + 17.0 * f
                 } else {
                     rect.center().x
                 };
@@ -372,7 +381,7 @@ impl Lateral {
                     egui::pos2(x_icono, rect.center().y),
                     egui::Align2::CENTER_CENTER,
                     icono,
-                    egui::FontId::proportional(16.0),
+                    tema::letra(ui, 16.0),
                     color,
                 );
                 if vista == Vista::Agentes && esperan {
@@ -384,10 +393,10 @@ impl Lateral {
                 }
                 if con_texto {
                     ui.painter().text(
-                        egui::pos2(inicio + 30.0, rect.center().y),
+                        egui::pos2(inicio + 30.0 * f, rect.center().y),
                         egui::Align2::LEFT_CENTER,
                         nombre,
-                        egui::FontId::proportional(13.0),
+                        tema::letra(ui, 13.0),
                         color,
                     );
                 }
@@ -446,7 +455,7 @@ impl Lateral {
             e.visuals.widgets.hovered.fg_stroke = gris;
             e.visuals.widgets.active.fg_stroke = gris;
         });
-        super::tema::ventana(ctx, &diferencia.titulo)
+        tema::ventana(ctx, &diferencia.titulo)
             .id(egui::Id::unique("diferencia_de_git"))
             .open(&mut abierta)
             .default_size(tamano)
@@ -670,8 +679,8 @@ impl Lateral {
                         if let Some((_, consulta)) = &mut self.detalle {
                             elegido = detalle_de_commit(ui, paleta, consulta.revisar());
                         }
-                        if ui
-                            .button(format!("{}  Copiar hash", egui_phosphor::regular::COPY))
+                        if Boton::nuevo(egui_phosphor::regular::COPY, "Copiar hash")
+                            .mostrar(ui)
                             .clicked()
                         {
                             salida = Some(Salida::Copiar(commit.hash.clone()));
@@ -1142,8 +1151,11 @@ fn fila_de_archivo(
     ruta: &str,
     lineas: Option<(u32, u32)>,
 ) -> egui::Response {
-    let (rect, resp) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), egui::Sense::CLICK);
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), tema::alto_de_fila(ui)),
+        egui::Sense::click(),
+    );
+    tema::marcar_foco(ui, &resp);
     let pintor = ui.painter_at(rect);
     if resp.hovered() {
         pintor.rect_filled(rect, 4.0, paleta.superficie_2);
@@ -1169,7 +1181,7 @@ fn fila_de_archivo(
                 egui::pos2(derecha, rect.center().y),
                 egui::Align2::RIGHT_CENTER,
                 texto,
-                egui::FontId::proportional(11.0),
+                tema::letra(ui, 11.0),
                 color,
             );
             derecha = zona.min.x - 5.0;
@@ -1207,8 +1219,11 @@ fn sesiones(ui: &mut egui::Ui, paleta: &Paleta, filas: &[FilaSesion]) -> Option<
 }
 
 fn tarjeta(ui: &mut egui::Ui, paleta: &Paleta, fila: &FilaSesion) -> egui::Response {
-    let (rect, resp) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 48.0), egui::Sense::CLICK);
+    let f = tema::escala(ui);
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), 48.0 * f),
+        egui::Sense::click(),
+    );
     if !ui.is_rect_visible(rect) {
         return resp;
     }
@@ -1227,6 +1242,7 @@ fn tarjeta(ui: &mut egui::Ui, paleta: &Paleta, fila: &FilaSesion) -> egui::Respo
         egui::Stroke::new(1.0, borde),
         egui::StrokeKind::Inside,
     );
+    tema::marcar_foco(ui, &resp);
     let (icono, color_icono) = if fila.agente.is_some() {
         (egui_phosphor::regular::SPARKLE, paleta.primario)
     } else if fila.activa {
@@ -1238,7 +1254,7 @@ fn tarjeta(ui: &mut egui::Ui, paleta: &Paleta, fila: &FilaSesion) -> egui::Respo
         egui::pos2(rect.min.x + 20.0, rect.center().y),
         egui::Align2::CENTER_CENTER,
         icono,
-        egui::FontId::proportional(20.0),
+        tema::letra(ui, 20.0),
         color_icono,
     );
 
@@ -1255,21 +1271,21 @@ fn tarjeta(ui: &mut egui::Ui, paleta: &Paleta, fila: &FilaSesion) -> egui::Respo
     // El tiempo solo dice algo cuando la sesión lleva un rato en silencio.
     if fila.inactiva >= Duration::from_secs(60) && fila.estado != Estado::Escribiendo {
         let zona = pintor.text(
-            egui::pos2(derecha, rect.min.y + 15.0),
+            egui::pos2(derecha, rect.min.y + 15.0 * f),
             egui::Align2::RIGHT_CENTER,
             arbol_git::hace(fila.inactiva.as_secs()),
-            egui::FontId::proportional(11.0),
+            tema::letra(ui, 11.0),
             paleta.texto_tenue,
         );
         derecha = zona.min.x - 6.0;
     }
     if let Some(color) = color {
-        pintor.circle_filled(egui::pos2(derecha - 4.0, rect.min.y + 15.0), 4.0, color);
+        pintor.circle_filled(egui::pos2(derecha - 4.0, rect.min.y + 15.0 * f), 4.0, color);
         derecha -= 14.0;
     }
     let titulo = recortado(ui, &fila.titulo, 14.0, paleta.texto, derecha - izquierda);
     pintor.galley(
-        egui::pos2(izquierda, rect.min.y + 15.0 - titulo.size().y / 2.0),
+        egui::pos2(izquierda, rect.min.y + 15.0 * f - titulo.size().y / 2.0),
         titulo,
         paleta.texto,
     );
@@ -1304,13 +1320,45 @@ fn tarjeta(ui: &mut egui::Ui, paleta: &Paleta, fila: &FilaSesion) -> egui::Respo
         let texto = recortado(ui, &texto, 12.0, color, rect.max.x - 10.0 - x);
         let ancho = texto.size().x;
         pintor.galley(
-            egui::pos2(x, rect.min.y + 33.0 - texto.size().y / 2.0),
+            egui::pos2(x, rect.min.y + 33.0 * f - texto.size().y / 2.0),
             texto,
             color,
         );
         x += ancho + 6.0;
     }
     resp
+}
+
+/// Con qué abrir un archivo de este equipo, y qué más hacer con su ruta.
+pub fn menu_abrir_con(
+    ui: &mut egui::Ui,
+    editores: Option<&Vec<Editor>>,
+    editor_propio: bool,
+    destino: &Destino,
+) -> Option<Salida> {
+    let Destino::Archivo { ruta, linea, .. } = destino else {
+        return None;
+    };
+    let mut salida = None;
+    if editor_propio && ui.button("Editor de Ajustes").clicked() {
+        salida = Some(Salida::AbrirFuera(destino.clone()));
+    }
+    for editor in editores.into_iter().flatten() {
+        if ui.button(editor.nombre).clicked() {
+            salida = Some(Salida::AbrirEn(editor.clone(), ruta.clone(), *linea));
+        }
+    }
+    if !editor_propio && ui.button("Programa del sistema").clicked() {
+        salida = Some(Salida::AbrirFuera(destino.clone()));
+    }
+    ui.separator();
+    if ui.button("Mostrar en su carpeta").clicked() {
+        salida = Some(Salida::MostrarEnCarpeta(ruta.clone()));
+    }
+    if ui.button("Copiar ruta").clicked() {
+        salida = Some(Salida::Copiar(ruta.to_string_lossy().into_owned()));
+    }
+    salida
 }
 
 /// Opciones de la ventana de diferencias. `editor_propio`: hay un editor elegido en Ajustes.
@@ -1323,13 +1371,15 @@ fn franja_de_diferencia(
     use egui_phosphor::regular as iconos;
     let mut salida = None;
     ui.horizontal(|ui| {
-        ui.toggle_value(ajustar, "Ajustar líneas")
-            .on_hover_text("El texto largo sigue en la línea siguiente (Alt+Z)");
+        let boton = Boton::nuevo(iconos::ARROW_ELBOW_DOWN_LEFT, "Ajustar líneas")
+            .ayuda("El texto largo sigue en la línea siguiente (Alt+Z)")
+            .marcado(*ajustar);
+        *ajustar ^= boton.mostrar(ui).clicked();
         let lineas = diferencia.lineas.revisar().and_then(Option::as_ref);
         if let Some(lineas) = lineas.filter(|l| !l.is_empty()) {
-            let copiar = ui
-                .button(iconos::COPY)
-                .on_hover_text("Copiar las diferencias");
+            let copiar = Boton::nuevo(iconos::COPY, "Copiar")
+                .ayuda("Copiar las diferencias")
+                .mostrar(ui);
             if copiar.clicked() {
                 salida = Some(Salida::Copiar(lineas.join("\n")));
             }
@@ -1346,29 +1396,12 @@ fn franja_de_diferencia(
         };
         let editores = diferencia.editores.revisar().and_then(Option::as_ref);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.menu_button(format!("Abrir con {}", iconos::CARET_DOWN), |ui| {
-                if editor_propio && ui.button("Editor de Ajustes").clicked() {
-                    salida = Some(Salida::AbrirFuera(destino.clone()));
-                }
-                for editor in editores.into_iter().flatten() {
-                    if ui.button(editor.nombre).clicked() {
-                        salida = Some(Salida::AbrirEn(editor.clone(), ruta.clone(), linea));
-                    }
-                }
-                if !editor_propio && ui.button("Programa del sistema").clicked() {
-                    salida = Some(Salida::AbrirFuera(destino.clone()));
-                }
-                ui.separator();
-                if ui.button("Mostrar en su carpeta").clicked() {
-                    salida = Some(Salida::MostrarEnCarpeta(ruta.clone()));
-                }
-                if ui.button("Copiar ruta").clicked() {
-                    salida = Some(Salida::Copiar(ruta.to_string_lossy().into_owned()));
-                }
+            Boton::nuevo(iconos::ARROW_SQUARE_OUT, "Abrir con").menu(ui, |ui| {
+                salida = menu_abrir_con(ui, editores, editor_propio, &destino);
             });
-            if ui
-                .button("Ver archivo")
-                .on_hover_text("Abrirlo en Krust")
+            if Boton::nuevo(iconos::EYE, "Ver archivo")
+                .ayuda("Abrirlo en Krust")
+                .mostrar(ui)
                 .clicked()
             {
                 salida = Some(Salida::Abrir(destino.clone()));

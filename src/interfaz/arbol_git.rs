@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use eframe::egui;
 
 use super::git::{Commit, Referencia};
-use super::tema::Paleta;
+use super::tema::{self, Paleta};
 
 /// Separación entre columnas y columnas que se dibujan; las demás se juntan en la última.
 const PASO: f32 = 14.0;
@@ -164,11 +164,8 @@ pub fn recortado(
     color: egui::Color32,
     ancho: f32,
 ) -> std::sync::Arc<egui::Galley> {
-    let mut trabajo = egui::text::LayoutJob::simple_singleline(
-        texto.to_owned(),
-        egui::FontId::proportional(tam),
-        color,
-    );
+    let mut trabajo =
+        egui::text::LayoutJob::simple_singleline(texto.to_owned(), tema::letra(ui, tam), color);
     trabajo.wrap = egui::text::TextWrapping::truncate_at_width(ancho.max(0.0));
     ui.painter().layout_job(trabajo)
 }
@@ -198,9 +195,10 @@ pub fn fila(
     ancho_arbol: f32,
     abierto: bool,
 ) -> egui::Response {
+    let f = tema::escala(ui);
     let (rect, resp) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), ALTO_DE_FILA),
-        egui::Sense::CLICK,
+        egui::vec2(ui.available_width(), ALTO_DE_FILA * f),
+        egui::Sense::click(),
     );
     if !ui.is_rect_visible(rect) {
         return resp;
@@ -213,7 +211,8 @@ pub fn fila(
         );
         pintor.rect_filled(fondo, 4.0, paleta.superficie_2);
     }
-    let centro = egui::pos2(x_de(rect.min.x, fila.columna), rect.min.y + 13.0);
+    tema::marcar_foco(ui, &resp);
+    let centro = egui::pos2(x_de(rect.min.x, fila.columna), rect.min.y + 13.0 * f);
     for (tramos, y0, y1) in [
         (&fila.arriba, rect.min.y, centro.y),
         (&fila.abajo, centro.y, rect.max.y),
@@ -261,18 +260,18 @@ pub fn fila(
     );
     let ancho_tiempo = tiempo.size().x;
     pintor.galley(
-        egui::pos2(derecha - ancho_tiempo, rect.min.y + 24.0),
+        egui::pos2(derecha - ancho_tiempo, rect.min.y + 24.0 * f),
         tiempo,
         paleta.texto_tenue,
     );
     let asunto = recortado(ui, &commit.asunto, 13.0, paleta.texto, derecha - izquierda);
     pintor.galley(
-        egui::pos2(izquierda, rect.min.y + 5.0),
+        egui::pos2(izquierda, rect.min.y + 5.0 * f),
         asunto,
         paleta.texto,
     );
 
-    let y = rect.min.y + 23.0;
+    let y = rect.min.y + 23.0 * f;
     let hash = recortado(ui, &commit.corto, 11.0, paleta.texto_tenue, 80.0);
     let mut x = izquierda + hash.size().x + 6.0;
     pintor.galley(egui::pos2(izquierda, y + 1.0), hash, paleta.texto_tenue);
@@ -288,8 +287,10 @@ pub fn fila(
             break;
         }
         let texto = recortado(ui, nombre, 11.0, color, libre.min(140.0));
-        let marco =
-            egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(texto.size().x + 10.0, 15.0));
+        let marco = egui::Rect::from_min_size(
+            egui::pos2(x, y),
+            egui::vec2(texto.size().x + 10.0, 15.0 * f),
+        );
         pintor.rect_stroke(
             marco,
             4.0,

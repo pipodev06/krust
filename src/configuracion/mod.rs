@@ -189,6 +189,26 @@ pub enum AnchoPestanas {
     Fijo,
 }
 
+/// Cómo se ven los botones de la interfaz.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum Botones {
+    #[default]
+    IconoYTexto,
+    Icono,
+    Texto,
+}
+
+/// Tamaño de botones, filas y textos de la interfaz. No cambia la terminal.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum TamanoInterfaz {
+    Compacto,
+    #[default]
+    Normal,
+    Comodo,
+}
+
 /// Qué tema usar: el del sistema o uno fijo.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[serde(rename_all = "lowercase")]
@@ -206,6 +226,8 @@ pub struct Configuracion {
     /// Esquema de colores: «krust» u otro con nombre (dracula, nord, gruvbox, ...).
     pub esquema: String,
     pub colores: Colores,
+    pub botones: Botones,
+    pub tamano_interfaz: TamanoInterfaz,
     /// Tamaño de la fuente en puntos.
     pub tamano_fuente: f32,
     /// Forma del cursor cuando el programa no pide otra: bloque, barra o subrayado.
@@ -281,6 +303,8 @@ impl Default for Configuracion {
             tema: Tema::Sistema,
             esquema: "krust".to_owned(),
             colores: Colores::default(),
+            botones: Botones::default(),
+            tamano_interfaz: TamanoInterfaz::default(),
             tamano_fuente: 14.0,
             cursor_forma: FormaCursor::Bloque,
             cursor_parpadeo: false,
@@ -328,6 +352,12 @@ tema = \"sistema\"
 # Esquema de colores: \"krust\", \"dracula\", \"nord\", \"gruvbox\", \"tokyo-night\",
 # \"solarized-oscuro\" o \"solarized-claro\". Los que no son «krust» fijan el tema.
 esquema = \"krust\"
+
+# Botones: \"icono-y-texto\", \"icono\" o \"texto\"
+botones = \"icono-y-texto\"
+
+# Tamaño de la interfaz, sin contar la terminal: \"compacto\", \"normal\" o \"comodo\"
+tamano_interfaz = \"normal\"
 
 # Tamaño de la fuente (entre 8 y 48)
 tamano_fuente = 14

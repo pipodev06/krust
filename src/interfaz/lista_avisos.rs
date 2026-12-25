@@ -5,11 +5,13 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
+use egui_phosphor::regular as iconos;
 
 use super::arbol_git;
 use super::avisos::{self, Pasado};
+use super::botones::Boton;
 use super::consulta::Consulta;
-use super::tema::Paleta;
+use super::tema::{self, Paleta};
 
 /// Cada cuánto se comprueba, con la lista abierta, si los procesos avisados siguen en marcha.
 const REVISION: Duration = Duration::from_secs(2);
@@ -46,7 +48,8 @@ impl ListaDeAvisos {
     /// La campana y, si está abierta, su lista.
     pub fn mostrar(&mut self, ui: &mut egui::Ui, paleta: &Paleta) -> Option<Pedido> {
         let id = egui::Id::unique("lista_avisos");
-        let (rect, resp) = ui.allocate_exact_size(egui::vec2(32.0, 28.0), egui::Sense::CLICK);
+        let alto = ui.spacing().interact_size.y;
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(alto + 4.0, alto), egui::Sense::CLICK);
         if self.abrir {
             self.abrir = false;
             egui::Popup::open_id(ui.ctx(), id);
@@ -89,11 +92,16 @@ impl ListaDeAvisos {
         ui.horizontal(|ui| {
             ui.label("Avisos");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Abrir en pestaña").clicked() {
+                if Boton::nuevo(iconos::ARROW_SQUARE_OUT, "Abrir en pestaña")
+                    .mostrar(ui)
+                    .clicked()
+                {
                     pedido = Some(Pedido::Pestana);
                     ui.close();
                 }
-                if !pasados.is_empty() && ui.button("Vaciar").clicked() {
+                if !pasados.is_empty()
+                    && Boton::nuevo(iconos::TRASH, "Vaciar").mostrar(ui).clicked()
+                {
                     avisos::vaciar_historial();
                 }
             });
@@ -103,8 +111,11 @@ impl ListaDeAvisos {
             ui.weak(SIN_AVISOS);
             return pedido;
         }
+        // Sin el mínimo, al llegar avisos con el panel ya abierto egui lo deja en 64 px.
+        let alto = (ui.ctx().content_rect().height() - 140.0).clamp(90.0, 420.0);
         egui::ScrollArea::vertical()
-            .max_height((ui.ctx().content_rect().height() - 140.0).clamp(120.0, 420.0))
+            .max_height(alto)
+            .min_scrolled_height(alto)
             .show(ui, |ui| {
                 for aviso in &pasados {
                     if self.fila(ui, paleta, aviso) {
@@ -135,7 +146,9 @@ impl ListaDeAvisos {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Avisos").size(18.0));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if !pasados.is_empty() && ui.button("Vaciar").clicked() {
+                    if !pasados.is_empty()
+                        && Boton::nuevo(iconos::TRASH, "Vaciar").mostrar(ui).clicked()
+                    {
                         avisos::vaciar_historial();
                     }
                 });
@@ -237,13 +250,16 @@ impl ListaDeAvisos {
                 ui.add(egui::Label::new(texto).wrap());
             }
             ui.horizontal(|ui| {
-                let boton = egui::Button::new("Ir a la terminal");
-                ir = ui
-                    .add_enabled(!aviso.sin_terminal, boton)
-                    .on_disabled_hover_text("Su terminal ya se cerró")
+                let cerrada = "Su terminal ya se cerró";
+                ir = Boton::nuevo(iconos::TERMINAL_WINDOW, "Ir a la terminal")
+                    .puede(!aviso.sin_terminal)
+                    .ayuda(if aviso.sin_terminal { cerrada } else { "" })
+                    .mostrar(ui)
                     .clicked();
                 // Los demás solo dicen que algo terminó: no hay nada útil que copiar.
-                if aviso.riesgo.is_some() && ui.button("Copiar").clicked() {
+                if aviso.riesgo.is_some()
+                    && Boton::nuevo(iconos::COPY, "Copiar").mostrar(ui).clicked()
+                {
                     ui.ctx().copy_text(aviso.para_copiar());
                 }
             });
@@ -277,38 +293,43 @@ impl ListaDeAvisos {
 /// Un aviso de la lista: icono, título, hace cuánto y, debajo, de qué se trata.
 fn renglon(ui: &mut egui::Ui, paleta: &Paleta, aviso: &Pasado, elegido: bool) -> egui::Response {
     let ancho = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ancho, 42.0), egui::Sense::CLICK);
+    let f = tema::escala(ui);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ancho, 42.0 * f), egui::Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     if resp.hovered() || elegido {
         ui.painter().rect_filled(rect, 6.0, paleta.superficie_2);
     }
+    tema::marcar_foco(ui, &resp);
     let (icono, color) = icono_de(aviso, paleta);
     ui.painter().text(
         egui::pos2(rect.min.x + 16.0, rect.center().y),
         egui::Align2::CENTER_CENTER,
         icono,
-        egui::FontId::proportional(16.0),
+        tema::letra(ui, 16.0),
         color,
     );
     let hace = ui.painter().text(
-        egui::pos2(rect.max.x - 8.0, rect.min.y + 13.0),
+        egui::pos2(rect.max.x - 8.0, rect.min.y + 13.0 * f),
         egui::Align2::RIGHT_CENTER,
         arbol_git::hace(aviso.cuando.elapsed().as_secs()),
-        egui::FontId::proportional(11.0),
+        tema::letra(ui, 11.0),
         paleta.texto_tenue,
     );
     let x = rect.min.x + 32.0;
     let titulo = arbol_git::recortado(ui, &aviso.titulo, 13.0, paleta.texto, hace.min.x - 8.0 - x);
     ui.painter()
-        .galley(egui::pos2(x, rect.min.y + 5.0), titulo, paleta.texto);
+        .galley(egui::pos2(x, rect.min.y + 5.0 * f), titulo, paleta.texto);
     let debajo = if aviso.riesgo.is_some() {
         &aviso.terminal
     } else {
         &aviso.texto
     };
     let debajo = arbol_git::recortado(ui, debajo, 12.0, paleta.texto_tenue, rect.max.x - 8.0 - x);
-    ui.painter()
-        .galley(egui::pos2(x, rect.min.y + 23.0), debajo, paleta.texto_tenue);
+    ui.painter().galley(
+        egui::pos2(x, rect.min.y + 23.0 * f),
+        debajo,
+        paleta.texto_tenue,
+    );
     resp
 }
 
@@ -332,11 +353,13 @@ pub fn franja(ui: &mut egui::Ui, paleta: &Paleta, paneles: &[usize]) -> Option<u
         .frame(marco)
         .show(ui, |ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let cerrar = egui::Button::new(egui_phosphor::regular::X).frame(false);
-                if ui.add(cerrar).on_hover_text("Descartar").clicked() {
+                let cerrar = Boton::nuevo(iconos::X, "Descartar").angosto(true);
+                if cerrar.mostrar(ui).clicked() {
                     avisos::atender(aviso.id);
                 }
-                ver = ui.button("Ver detalles").clicked();
+                ver = Boton::nuevo(iconos::INFO, "Ver detalles")
+                    .mostrar(ui)
+                    .clicked();
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     let (icono, color) = icono_de(&aviso, paleta);
                     ui.colored_label(color, icono);

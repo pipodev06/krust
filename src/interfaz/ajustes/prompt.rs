@@ -1,12 +1,14 @@
 //! Sección «Prompt» de los ajustes: editor visual del prompt propio y guía para instalar Starship.
 
 use eframe::egui;
+use egui_phosphor::regular as iconos;
 
 use super::{
     ACTIVAR_FUERA, Ajustes, DESACTIVAR_FUERA, advertencia, estilo_de_starship, guia_de_starship,
     orden_copiable, rgb_de,
 };
 use crate::configuracion::prompt::{self, EstiloPrompt, Prompt};
+use crate::interfaz::botones::Boton;
 use crate::interfaz::{enlaces, glifos, tema};
 
 /// Un trozo de la vista previa: texto, color de letra y fondo.
@@ -188,9 +190,13 @@ impl Ajustes {
                     ui.checkbox(&mut pieza.visible, nombre);
                     boton_de_color(ui, &mut pieza.color);
                     ui.horizontal(|ui| {
+                        let alto = ui.spacing().interact_size.y;
                         let mut flecha = |icono, pista, puede, otra| {
                             if ui
-                                .add_enabled(puede, egui::Button::new(icono).small())
+                                .add_enabled(
+                                    puede,
+                                    egui::Button::new(icono).min_size(egui::Vec2::splat(alto)),
+                                )
                                 .on_hover_text(format!("{pista} «{nombre}»"))
                                 .clicked()
                             {
@@ -289,7 +295,10 @@ impl Ajustes {
             return;
         };
         ui.add_space(6.0);
-        if ui.button("Abrir starship.toml").clicked() {
+        if Boton::nuevo(iconos::ARROW_SQUARE_OUT, "Abrir starship.toml")
+            .mostrar(ui)
+            .clicked()
+        {
             let destino = enlaces::Destino::Archivo {
                 ruta,
                 linea: None,

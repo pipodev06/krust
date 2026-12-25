@@ -7,8 +7,10 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{self, ColorImage, Rect, Vec2, vec2};
 use egui_phosphor::regular as iconos;
 
+use super::botones::{self, Boton};
 use super::consulta::Consulta;
-use super::enlaces::{self, Destino};
+use super::enlaces::{self, Destino, Editor};
+use super::lateral::{self, Salida};
 use super::tema::Paleta;
 
 const MAX_TEXTO: u64 = 5 * 1024 * 1024;
@@ -20,7 +22,6 @@ const MAX_DESCOMPRIMIDA: u64 = 256 * 1024 * 1024;
 const MAX_ANCHO: usize = 2_000;
 /// Lo que se lee para saber si un archivo es de texto.
 const MUESTRA: usize = 8 * 1024;
-const ALTO_CABECERA: f32 = 32.0;
 
 const IMAGENES: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
 
@@ -216,8 +217,8 @@ impl VistaDeImagen {
 /// Lo que se pidió en el visor.
 pub enum Pedido {
     Cerrar,
-    /// Abrir el archivo con el editor o el programa del sistema.
-    AbrirFuera(Destino),
+    /// Lo que se eligió en «Abrir con».
+    Abrir(Salida),
 }
 
 pub struct Visor {
@@ -226,6 +227,7 @@ pub struct Visor {
     /// Panel desde el que se abrió: recibe el foco al cerrar.
     pub origen: Option<usize>,
     contenido: Contenido,
+    editores: Consulta<Vec<Editor>>,
     tenia_foco: bool,
 }
 
@@ -238,6 +240,7 @@ impl Visor {
     ) -> Self {
         Self {
             contenido: Self::pedir(ctx, &ruta),
+            editores: Consulta::nueva(ctx, || Some(enlaces::editores_instalados())),
             ruta,
             linea,
             origen,
@@ -293,12 +296,14 @@ impl Visor {
         paleta: &Paleta,
         tamano_fuente: f32,
         teclado: bool,
+        editor_propio: bool,
     ) -> Option<Pedido> {
         let ctx = ui.ctx().clone();
         self.recoger(&ctx);
         ui.painter().rect_filled(rect, 0.0, paleta.fondo);
-        let (cabecera, cuerpo) = rect.split_top_bottom_at_y(rect.min.y + ALTO_CABECERA);
-        let mut pedido = self.cabecera(ui, cabecera, paleta);
+        let (cabecera, cuerpo) =
+            rect.split_top_bottom_at_y(rect.min.y + ui.spacing().interact_size.y + 8.0);
+        let mut pedido = self.cabecera(ui, cabecera, paleta, editor_propio);
 
         // Al recibir el foco se lo quita a la terminal; después, Tab recorre los botones.
         let respuesta = ui.interact(
@@ -350,7 +355,15 @@ impl Visor {
         pedido
     }
 
-    fn cabecera(&mut self, ui: &mut egui::Ui, rect: Rect, paleta: &Paleta) -> Option<Pedido> {
+    fn cabecera(
+        &mut self,
+        ui: &mut egui::Ui,
+        rect: Rect,
+        paleta: &Paleta,
+        editor_propio: bool,
+    ) -> Option<Pedido> {
+        /// Lo que se reserva para el nombre del archivo antes de quitar el texto de los botones.
+        const PARA_EL_NOMBRE: f32 = 110.0;
         let mut pedido = None;
         ui.painter().rect_filled(rect, 0.0, paleta.superficie);
         let mut ui = ui.new_child(
@@ -361,31 +374,46 @@ impl Visor {
         let ui = &mut ui;
         ui.set_clip_rect(rect.intersect(ui.clip_rect()));
         ui.spacing_mut().item_spacing.x = 4.0;
-        let boton = |ui: &mut egui::Ui, icono: &str, ayuda: &str| {
-            ui.add(egui::Button::new(icono).frame(false))
-                .on_hover_text(ayuda)
-                .clicked()
+        let cerrar = Boton::nuevo(iconos::X, "Cerrar").ayuda("Esc");
+        let abrir = Boton::nuevo(iconos::ARROW_SQUARE_OUT, "Abrir con");
+        let recargar = Boton::nuevo(iconos::ARROW_CLOCKWISE, "Recargar").ayuda("Leerlo de nuevo");
+        let copiar = Boton::nuevo(iconos::COPY, "Copiar").ayuda("Copiar todo");
+        let ajustar = Boton::nuevo(iconos::CORNERS_OUT, "Ajustar").ayuda("Que quepa en el panel");
+        let real = Boton::nuevo(iconos::MAGNIFYING_GLASS, "Tamaño real");
+        // Del que más falta hace que se lea al que se reconoce solo.
+        let mut orden = match self.contenido {
+            Contenido::Imagen { .. } => vec![&real, &ajustar],
+            _ => vec![&copiar],
         };
-        if boton(ui, iconos::X, "Cerrar (Esc)") {
+        orden.extend([&abrir, &recargar, &cerrar]);
+        let con_texto = botones::cuantos_con_texto(ui, &orden, PARA_EL_NOMBRE);
+        let cabe = |lugar: usize| con_texto >= orden.len() - lugar;
+        let (sin_cerrar, sin_recargar, sin_abrir) = (!cabe(0), !cabe(1), !cabe(2));
+        let (sin_propio, sin_real) = (!cabe(3), con_texto == 0);
+        if cerrar.angosto(sin_cerrar).mostrar(ui).clicked() {
             pedido = Some(Pedido::Cerrar);
         }
-        if boton(ui, iconos::ARROW_SQUARE_OUT, "Abrir en el editor") {
-            pedido = Some(Pedido::AbrirFuera(Destino::Archivo {
-                ruta: self.ruta.clone(),
-                linea: self.linea,
-                columna: None,
-            }));
-        }
-        if boton(ui, iconos::ARROW_CLOCKWISE, "Leer de nuevo") {
+        let destino = Destino::Archivo {
+            ruta: self.ruta.clone(),
+            linea: self.linea,
+            columna: None,
+        };
+        let editores = self.editores.revisar().and_then(Option::as_ref);
+        abrir.angosto(sin_abrir).menu(ui, |ui| {
+            if let Some(s) = lateral::menu_abrir_con(ui, editores, editor_propio, &destino) {
+                pedido = Some(Pedido::Abrir(s));
+            }
+        });
+        if recargar.angosto(sin_recargar).mostrar(ui).clicked() {
             self.contenido = Self::pedir(ui.ctx(), &self.ruta);
         }
         let mut detalle = None;
         match &mut self.contenido {
             Contenido::Imagen { medidas, vista, .. } => {
-                if boton(ui, iconos::CORNERS_OUT, "Ajustar al panel") {
+                if ajustar.angosto(sin_propio).mostrar(ui).clicked() {
                     *vista = VistaDeImagen::default();
                 }
-                if boton(ui, iconos::MAGNIFYING_GLASS, "Tamaño real") {
+                if real.angosto(sin_real).mostrar(ui).clicked() {
                     *vista = VistaDeImagen {
                         zoom: Some(1.0),
                         ..Default::default()
@@ -394,7 +422,7 @@ impl Visor {
                 detalle = Some(format!("{} × {}", medidas.0, medidas.1));
             }
             Contenido::Texto { texto, .. } => {
-                if boton(ui, iconos::COPY, "Copiar todo") {
+                if copiar.angosto(sin_propio).mostrar(ui).clicked() {
                     ui.ctx().copy_text(texto.texto.clone());
                 }
                 detalle = Some(match texto.lineas.len() {
@@ -404,7 +432,7 @@ impl Visor {
             }
             Contenido::Leyendo(_) | Contenido::Error(_) => {}
         }
-        if let Some(detalle) = detalle {
+        if let Some(detalle) = detalle.filter(|_| ui.available_width() > PARA_EL_NOMBRE + 60.0) {
             ui.weak(detalle);
         }
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {

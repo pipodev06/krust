@@ -5,7 +5,8 @@ use std::sync::RwLock;
 
 use eframe::egui::{self, Color32, CornerRadius, Margin, Stroke, Theme, Visuals, vec2};
 
-use crate::configuracion::{Colores, Configuracion, Tema};
+use super::botones;
+use crate::configuracion::{Colores, Configuracion, TamanoInterfaz, Tema};
 
 /// Radio de controles (`--radius-sm`).
 const RADIO_CONTROL: u8 = 6;
@@ -276,6 +277,70 @@ pub fn es_color_valido(texto: &str) -> bool {
     color_de_texto(texto).is_some()
 }
 
+/// Acentos que Ajustes ofrece a la vista.
+pub const ACENTOS: [(&str, &str); 8] = [
+    ("Azul", "#4f7cff"),
+    ("Celeste", "#22a7d8"),
+    ("Turquesa", "#14b8a6"),
+    ("Verde", "#3fb76b"),
+    ("Ámbar", "#f0a030"),
+    ("Naranja", "#f0703a"),
+    ("Rosa", "#e85a9b"),
+    ("Violeta", "#9b6bff"),
+];
+
+/// Contraste entre dos colores según WCAG: de 1 (iguales) a 21 (negro y blanco).
+fn contraste(a: Color32, b: Color32) -> f32 {
+    let luz = |c: Color32| {
+        let c = egui::Rgba::from(c);
+        0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b()
+    };
+    let (a, b) = (luz(a), luz(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// Blanco o negro: el que mejor se ve encima de `color`.
+pub fn color_encima(color: Color32) -> Color32 {
+    if contraste(color, Color32::WHITE) > contraste(color, Color32::BLACK) {
+        Color32::WHITE
+    } else {
+        Color32::BLACK
+    }
+}
+
+/// Contraste que hace falta para leer un texto.
+const LEGIBLE: f32 = 4.5;
+
+/// El tono más cercano a `color` que se lee sobre todos los `fondos`.
+fn legible(color: Color32, fondos: &[Color32]) -> Color32 {
+    let peor = |c: Color32| {
+        let contrastes = fondos.iter().map(|f| contraste(c, *f));
+        contrastes.fold(f32::INFINITY, f32::min)
+    };
+    let hacia = if peor(Color32::WHITE) > peor(Color32::BLACK) {
+        Color32::WHITE
+    } else {
+        Color32::BLACK
+    };
+    (0..=20)
+        .map(|n| mezclar(color, hacia, n as f32 / 20.0))
+        .find(|c| peor(*c) >= LEGIBLE)
+        .unwrap_or(hacia)
+}
+
+/// Cambia el acento y lo que sale de él. Un mismo color no se lee en claro y en oscuro: cada tema
+/// usa el tono más cercano que sí.
+fn poner_acento(paleta: &mut Paleta, color: Color32) {
+    let color = legible(color, &[paleta.fondo, paleta.superficie]);
+    paleta.primario = color;
+    paleta.primario_suave = [0.25, 0.2, 0.15, 0.1, 0.05]
+        .map(|t| mezclar(paleta.superficie, color, t))
+        .into_iter()
+        .find(|suave| contraste(color, *suave) >= LEGIBLE)
+        .unwrap_or(paleta.superficie);
+    paleta.primario_contraste = legible(paleta.primario_contraste, &[color]);
+}
+
 /// Aplica los colores sueltos del usuario encima de una paleta.
 fn con_colores(mut paleta: Paleta, colores: &Colores) -> Paleta {
     if let Some(c) = color_de_texto(&colores.fondo) {
@@ -286,7 +351,7 @@ fn con_colores(mut paleta: Paleta, colores: &Colores) -> Paleta {
         paleta.texto = c;
     }
     if let Some(c) = color_de_texto(&colores.primario) {
-        paleta.primario = c;
+        poner_acento(&mut paleta, c);
     }
     if colores.ansi.len() == 16 {
         let mut tabla = paleta.ansi16.unwrap_or([Color32::BLACK; 16]);
@@ -348,6 +413,9 @@ fn visuales(paleta: &Paleta, base: Visuals) -> Visuals {
     v.hyperlink_color = paleta.primario;
     v.warn_fg_color = paleta.advertencia;
     v.error_fg_color = paleta.peligro;
+    // Fijo: con parpadeo y pegado al texto de ayuda de un campo vacío, no se encuentra.
+    v.text_cursor.blink = false;
+    v.text_cursor.stroke = Stroke::new(2.0, paleta.primario);
 
     let radio = CornerRadius::same(RADIO_CONTROL);
     let w = &mut v.widgets;
@@ -381,6 +449,42 @@ fn visuales(paleta: &Paleta, base: Visuals) -> Visuals {
     v
 }
 
+/// Alto de un control, de su relleno y del texto normal.
+fn medidas(tamano: TamanoInterfaz) -> (f32, egui::Vec2, f32) {
+    match tamano {
+        TamanoInterfaz::Compacto => (28.0, vec2(10.0, 4.0), TEXTO),
+        TamanoInterfaz::Normal => (32.0, vec2(12.0, 6.0), TEXTO + 1.0),
+        TamanoInterfaz::Comodo => (36.0, vec2(14.0, 7.0), TEXTO + 2.0),
+    }
+}
+
+/// Tamaño del texto en la interfaz compacta, con el que están medidas las filas dibujadas a mano.
+const TEXTO: f32 = 13.0;
+
+/// Cuánto crecen las filas dibujadas a mano con el tamaño elegido.
+pub fn escala(ui: &egui::Ui) -> f32 {
+    egui::TextStyle::Body.resolve(ui.style()).size / TEXTO
+}
+
+/// Letra de la interfaz, de un tamaño medido para la compacta.
+pub fn letra(ui: &egui::Ui, tam: f32) -> egui::FontId {
+    egui::FontId::proportional(tam * escala(ui))
+}
+
+/// Alto de una fila de lista.
+pub fn alto_de_fila(ui: &egui::Ui) -> f32 {
+    ui.spacing().interact_size.y - 4.0
+}
+
+/// Borde del control que tiene el teclado, en los dibujados a mano.
+pub fn marcar_foco(ui: &egui::Ui, resp: &egui::Response) {
+    if resp.has_focus() {
+        let trazo = Stroke::new(2.0, ui.visuals().hyperlink_color);
+        let dentro = egui::StrokeKind::Inside;
+        ui.painter().rect_stroke(resp.rect, 4.0, trazo, dentro);
+    }
+}
+
 /// Registra los dos temas en el contexto: colores, espaciado en escala de 4 px y radios.
 /// El tema inicial es el elegido en la configuración (por defecto, el del sistema).
 pub fn aplicar(ctx: &egui::Context, configuracion: &Configuracion) {
@@ -393,6 +497,8 @@ pub fn aplicar(ctx: &egui::Context, configuracion: &Configuracion) {
     let clara: &'static Paleta = Box::leak(Box::new(con_colores(clara, &configuracion.colores)));
     *PALETAS.write().unwrap_or_else(|e| e.into_inner()) = (oscura, clara);
 
+    botones::fijar_estilo(ctx, configuracion.botones);
+    let (alto, relleno, texto) = medidas(configuracion.tamano_interfaz);
     for (tema, paleta, base) in [
         (Theme::Dark, oscura, Visuals::dark()),
         (Theme::Light, clara, Visuals::light()),
@@ -400,7 +506,18 @@ pub fn aplicar(ctx: &egui::Context, configuracion: &Configuracion) {
         ctx.style_mut_of(tema, |estilo| {
             estilo.visuals = visuales(paleta, base);
             estilo.spacing.item_spacing = vec2(8.0, 8.0);
-            estilo.spacing.button_padding = vec2(12.0, 4.0);
+            estilo.spacing.button_padding = relleno;
+            estilo.spacing.interact_size.y = alto;
+            for (clase, tam) in [
+                (egui::TextStyle::Small, texto - 3.0),
+                (egui::TextStyle::Body, texto),
+                (egui::TextStyle::Button, texto),
+                (egui::TextStyle::Heading, texto + 5.0),
+            ] {
+                estilo
+                    .text_styles
+                    .insert(clase, egui::FontId::proportional(tam));
+            }
             estilo.spacing.window_margin = Margin::same(16);
             // Con su propio espacio no tapa el contenido, y el mouse encima solo la aclara un poco.
             estilo.spacing.scroll = egui::style::ScrollStyle {
@@ -433,4 +550,36 @@ pub fn ventana(ctx: &egui::Context, titulo: &str) -> egui::Window<'static> {
     egui::Window::new(egui::RichText::new(titulo).size(14.0))
         .title_frame(marco)
         .collapsible(false)
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+
+    #[test]
+    fn cualquier_acento_se_lee_en_todos_los_temas() {
+        let mut paletas: Vec<Paleta> = ESQUEMAS.iter().map(paleta_de).collect();
+        paletas.extend([clonar(&PALETA_OSCURA), clonar(&PALETA_CLARA)]);
+        let sueltos = ["#000000", "#ffffff", "#808080", "#ffff00", "#0000ff"];
+        for base in &paletas {
+            for color in ACENTOS.iter().map(|a| a.1).chain(sueltos) {
+                let mut p = clonar(base);
+                poner_acento(&mut p, color_de_texto(color).unwrap());
+                for fondo in [p.fondo, p.superficie, p.primario_suave] {
+                    assert!(contraste(p.primario, fondo) >= 4.4, "{color} {fondo:?}");
+                }
+                assert!(
+                    contraste(p.primario_contraste, p.primario) >= 4.4,
+                    "{color}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn un_acento_que_ya_se_lee_no_cambia() {
+        let azul = hex(0x7d97ff);
+        assert_eq!(legible(azul, &[PALETA_OSCURA.fondo]), azul);
+        assert!((contraste(Color32::BLACK, Color32::WHITE) - 21.0).abs() < 0.1);
+    }
 }

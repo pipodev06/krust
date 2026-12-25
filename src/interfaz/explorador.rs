@@ -11,13 +11,12 @@ use super::arbol_git::recortado;
 use super::consulta::Consulta;
 use super::enlaces::{self, Destino};
 use super::lateral::Salida;
-use super::tema::Paleta;
+use super::tema::{self, Paleta};
 
 /// Cada cuánto se vuelve a leer lo que está a la vista.
 const REFRESCO: Duration = Duration::from_secs(3);
 /// Elementos de una carpeta que se listan.
 const MAXIMO: usize = 2000;
-const ALTO_FILA: f32 = 24.0;
 const ANCHO_OPCIONES: f32 = 24.0;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -346,7 +345,7 @@ fn fila(
     nivel: usize,
     abierta: bool,
 ) -> egui::Response {
-    let tam = egui::vec2(ui.available_width(), ALTO_FILA);
+    let tam = egui::vec2(ui.available_width(), tema::alto_de_fila(ui));
     let (_, rect) = ui.allocate_space(tam);
     // Con la ruta y no con la posición: si aparece otro archivo, el menú abierto sigue en el suyo.
     let id = ui.scope_id().with(&entrada.ruta);
@@ -360,7 +359,7 @@ fn fila(
     let x = rect.min.x + sangria(nivel);
     let icono = |x: f32, icono: &str, tam: f32, color| {
         let donde = egui::pos2(x, rect.center().y);
-        let fuente = egui::FontId::proportional(tam);
+        let fuente = tema::letra(ui, tam);
         let centro = egui::Align2::CENTER_CENTER;
         ui.painter().text(donde, centro, icono, fuente, color);
     };

@@ -7,18 +7,20 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui;
+use egui_phosphor::regular as iconos;
 
 mod prompt;
 
 use super::atajos;
+use super::botones::Boton;
 use super::enlaces;
 use super::fuentes::{self, Fuente};
 use super::tema;
 use super::vista_terminal::indexado;
 use crate::actualizaciones::{self, Estado, Version};
 use crate::configuracion::{
-    AnchoPestanas, Conexion, Configuracion, INSTALAR_POWERSHELL, PERSONALIZADO, Perfil, Tema,
-    falta_powershell_7,
+    AnchoPestanas, Botones, Colores, Conexion, Configuracion, INSTALAR_POWERSHELL, PERSONALIZADO,
+    Perfil, TamanoInterfaz, Tema, falta_powershell_7,
 };
 use crate::terminal::grilla::FormaCursor;
 
@@ -136,8 +138,9 @@ fn rgb_de(texto: &str, respaldo: egui::Color32) -> [u8; 3] {
     [c.r(), c.g(), c.b()]
 }
 
-fn colores_vacios(c: &crate::configuracion::Colores) -> bool {
-    c.fondo.is_empty() && c.texto.is_empty() && c.primario.is_empty() && c.ansi.is_empty()
+/// Sin contar el acento, que se elige aparte.
+fn colores_vacios(c: &Colores) -> bool {
+    c.fondo.is_empty() && c.texto.is_empty() && c.ansi.is_empty()
 }
 
 /// Casilla «cambiar» más botón de color para un campo `#rrggbb` opcional.
@@ -155,6 +158,29 @@ pub fn selector_de_color(ui: &mut egui::Ui, campo: &mut String, base: egui::Colo
             ui.weak(campo.as_str());
         }
     });
+}
+
+/// Un color para elegir, con una marca si es el elegido.
+fn muestra_de_color(ui: &mut egui::Ui, color: egui::Color32, elegido: bool, nombre: &str) -> bool {
+    let lado = ui.spacing().interact_size.y;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(lado, lado), egui::Sense::click());
+    let radio = lado * 0.34;
+    if elegido || resp.hovered() || resp.has_focus() {
+        let trazo = egui::Stroke::new(2.0, ui.visuals().text_color());
+        ui.painter()
+            .circle_stroke(rect.center(), radio + 3.0, trazo);
+    }
+    ui.painter().circle_filled(rect.center(), radio, color);
+    if elegido {
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            iconos::CHECK,
+            tema::letra(ui, 12.0),
+            tema::color_encima(color),
+        );
+    }
+    resp.on_hover_text(nombre).clicked()
 }
 
 /// Lo que se guarda de un borrador: sin los argumentos que aún están en blanco.
@@ -643,9 +669,10 @@ impl Ajustes {
             ui.horizontal(|ui| {
                 let sin_guardar = preparar(&self.borrador) != self.guardada;
                 let puede = (sin_guardar && !self.deshaciendo) || !self.historial.is_empty();
-                if ui
-                    .add_enabled(puede, egui::Button::new("Deshacer"))
-                    .on_hover_text("Deshace el último cambio; púlsalo otra vez para el anterior")
+                if Boton::nuevo(iconos::ARROW_U_UP_LEFT, "Deshacer")
+                    .puede(puede)
+                    .ayuda("Deshace el último cambio; púlsalo otra vez para el anterior")
+                    .mostrar(ui)
                     .clicked()
                 {
                     self.deshacer(sin_guardar);
@@ -830,6 +857,34 @@ impl Ajustes {
                 });
                 ui.end_row();
 
+                ui.label("Color de acento");
+                self.elegir_acento(ui);
+                ui.end_row();
+
+                ui.label("Botones");
+                ui.horizontal(|ui| {
+                    for (valor, nombre) in [
+                        (Botones::IconoYTexto, "Ícono y texto"),
+                        (Botones::Icono, "Solo ícono"),
+                        (Botones::Texto, "Solo texto"),
+                    ] {
+                        ui.selectable_value(&mut self.borrador.botones, valor, nombre);
+                    }
+                });
+                ui.end_row();
+
+                ui.label("Tamaño de la interfaz");
+                ui.horizontal(|ui| {
+                    for (valor, nombre) in [
+                        (TamanoInterfaz::Compacto, "Compacto"),
+                        (TamanoInterfaz::Normal, "Normal"),
+                        (TamanoInterfaz::Comodo, "Cómodo"),
+                    ] {
+                        ui.selectable_value(&mut self.borrador.tamano_interfaz, valor, nombre);
+                    }
+                });
+                ui.end_row();
+
                 ui.label("Fuente");
                 self.elegir_fuente(ui);
                 ui.end_row();
@@ -896,6 +951,8 @@ impl Ajustes {
             b.esquema = d.esquema;
             b.tema = d.tema;
             b.colores = d.colores;
+            b.botones = d.botones;
+            b.tamano_interfaz = d.tamano_interfaz;
             b.fuente = d.fuente;
             b.tamano_fuente = d.tamano_fuente;
             b.interlineado = d.interlineado;
@@ -1016,8 +1073,9 @@ impl Ajustes {
                 );
                 let ruta = self.otra_fuente.trim().trim_matches('"');
                 let intro = campo.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                let boton = ui
-                    .add_enabled(!ruta.is_empty(), egui::Button::new("Añadir"))
+                let boton = Boton::nuevo(iconos::PLUS, "Añadir")
+                    .puede(!ruta.is_empty())
+                    .mostrar(ui)
                     .clicked();
                 if (boton || intro) && !ruta.is_empty() {
                     elegida = Some(ruta.into());
@@ -1050,12 +1108,10 @@ impl Ajustes {
         let mut de_fabrica = self.borrador.clone();
         copiar(&mut de_fabrica, Configuracion::default());
         ui.add_space(12.0);
-        if ui
-            .add_enabled(
-                de_fabrica != self.borrador,
-                egui::Button::new("Restablecer esta sección"),
-            )
-            .on_hover_text("Valores de fábrica. Se puede deshacer.")
+        if Boton::nuevo(iconos::ARROW_COUNTER_CLOCKWISE, "Restablecer esta sección")
+            .puede(de_fabrica != self.borrador)
+            .ayuda("Valores de fábrica. Se puede deshacer.")
+            .mostrar(ui)
             .clicked()
         {
             self.borrador = de_fabrica;
@@ -1063,17 +1119,63 @@ impl Ajustes {
         }
     }
 
-    /// Cambios de color sueltos encima del esquema elegido: fondo, texto, acento y los 16 ANSI.
+    /// El del esquema, ocho a la vista y uno libre.
+    fn elegir_acento(&mut self, ui: &mut egui::Ui) {
+        let claro = self.esquema_claro(ui);
+        let (.., del_esquema, _) = tema::colores_base(&self.borrador.esquema, claro);
+        let guardado = self.borrador == self.guardada;
+        let campo = &mut self.borrador.colores.primario;
+        ui.vertical(|ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let de_la_lista = campo.is_empty()
+                    || tema::ACENTOS
+                        .iter()
+                        .any(|a| a.1.eq_ignore_ascii_case(campo));
+                if muestra_de_color(ui, del_esquema, campo.is_empty(), "El del esquema") {
+                    campo.clear();
+                }
+                for (nombre, hex) in tema::ACENTOS {
+                    let color = tema::color_de_texto(hex).unwrap_or(del_esquema);
+                    if muestra_de_color(ui, color, campo.eq_ignore_ascii_case(hex), nombre) {
+                        *campo = hex.to_owned();
+                    }
+                }
+                ui.add_space(8.0);
+                let mut rgb = rgb_de(campo, del_esquema);
+                if ui
+                    .color_edit_button_srgb(&mut rgb)
+                    .on_hover_text("Otro color")
+                    .changed()
+                {
+                    *campo = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
+                }
+                if !de_la_lista {
+                    ui.weak(campo.as_str());
+                }
+            });
+            let usado = tema::paleta_actual(ui.ctx()).primario;
+            if guardado && tema::color_de_texto(campo).is_some_and(|c| c != usado) {
+                ui.weak("En este tema se usa un tono parecido, para que se lea bien.");
+            }
+        });
+    }
+
+    fn esquema_claro(&self, ui: &egui::Ui) -> bool {
+        match self.borrador.tema {
+            Tema::Claro => true,
+            Tema::Oscuro => false,
+            Tema::Sistema => !ui.visuals().dark_mode,
+        }
+    }
+
+    /// Cambios de color sueltos encima del esquema elegido: fondo, texto y los 16 ANSI.
     fn colores_propios(&mut self, ui: &mut egui::Ui) {
         const NOMBRES: [&str; 8] = [
             "negro", "rojo", "verde", "amarillo", "azul", "magenta", "cian", "blanco",
         ];
-        let claro = match self.borrador.tema {
-            Tema::Claro => true,
-            Tema::Oscuro => false,
-            Tema::Sistema => !ui.visuals().dark_mode,
-        };
-        let (fondo, texto, acento, ansi) = super::tema::colores_base(&self.borrador.esquema, claro);
+        let claro = self.esquema_claro(ui);
+        let (fondo, texto, _, ansi) = super::tema::colores_base(&self.borrador.esquema, claro);
         let colores = &mut self.borrador.colores;
         egui::CollapsingHeader::new("Colores propios")
             .default_open(!colores_vacios(colores))
@@ -1089,7 +1191,6 @@ impl Ajustes {
                         for (etiqueta, campo, base) in [
                             ("Fondo", &mut colores.fondo, fondo),
                             ("Texto", &mut colores.texto, texto),
-                            ("Acento", &mut colores.primario, acento),
                         ] {
                             ui.label(etiqueta);
                             selector_de_color(ui, campo, base);
@@ -1133,14 +1234,15 @@ impl Ajustes {
                         });
                 }
                 ui.add_space(8.0);
-                if ui
-                    .add_enabled(
-                        !colores_vacios(colores),
-                        egui::Button::new("Quitar todos los cambios"),
-                    )
+                if Boton::nuevo(iconos::ARROW_COUNTER_CLOCKWISE, "Quitar estos cambios")
+                    .puede(!colores_vacios(colores))
+                    .mostrar(ui)
                     .clicked()
                 {
-                    *colores = Default::default();
+                    *colores = Colores {
+                        primario: std::mem::take(&mut colores.primario),
+                        ..Default::default()
+                    };
                 }
             });
     }
@@ -1307,9 +1409,9 @@ impl Ajustes {
                             .on_hover_text("Con 0 no se avisa de los comandos");
                         });
                     });
-                    probar = ui
-                        .button("Probar notificación")
-                        .on_hover_text("Si no aparece, revisa el modo No interrumpir del sistema")
+                    probar = Boton::nuevo(iconos::BELL, "Probar notificación")
+                        .ayuda("Si no aparece, revisa el modo No interrumpir del sistema")
+                        .mostrar(ui)
                         .clicked();
                 });
                 ui.end_row();
@@ -1444,7 +1546,7 @@ impl Ajustes {
                 }
             }
             let texto = egui::Label::new(titulo).selectable(false);
-            desplegar = ui.add(texto.sense(egui::Sense::CLICK)).clicked();
+            desplegar = ui.add(texto.sense(egui::Sense::click())).clicked();
         });
         if desplegar {
             cabecera.toggle();
@@ -1464,13 +1566,14 @@ impl Ajustes {
                     });
             }
             ui.horizontal(|ui| {
-                restaurar = ui
-                    .add_enabled(cambiado.is_some(), egui::Button::new("Restaurar"))
-                    .on_hover_text("Como se detectó")
+                restaurar = Boton::nuevo(iconos::ARROW_COUNTER_CLOCKWISE, "Restaurar")
+                    .puede(cambiado.is_some())
+                    .ayuda("Como se detectó")
+                    .mostrar(ui)
                     .clicked();
-                duplicar = ui
-                    .button("Duplicar")
-                    .on_hover_text("Un perfil tuyo a partir de este")
+                duplicar = Boton::nuevo(iconos::COPY, "Duplicar")
+                    .ayuda("Un perfil tuyo a partir de este")
+                    .mostrar(ui)
                     .clicked();
             });
         });
@@ -1581,18 +1684,20 @@ impl Ajustes {
                         });
                     ui.horizontal(|ui| {
                         let anterior = n.checked_sub(1).map(|n| indices[n]);
-                        for (texto, otro) in
-                            [("Subir", anterior), ("Bajar", indices.get(n + 1).copied())]
-                        {
-                            let boton = ui.add_enabled(otro.is_some(), egui::Button::new(texto));
-                            if boton.clicked() {
+                        let siguiente = indices.get(n + 1).copied();
+                        for (icono, texto, otro) in [
+                            (iconos::ARROW_UP, "Subir", anterior),
+                            (iconos::ARROW_DOWN, "Bajar", siguiente),
+                        ] {
+                            let boton = Boton::nuevo(icono, texto).puede(otro.is_some());
+                            if boton.mostrar(ui).clicked() {
                                 mover = otro.map(|otro| (i, otro));
                             }
                         }
-                        if ui.button("Duplicar").clicked() {
+                        if Boton::nuevo(iconos::COPY, "Duplicar").mostrar(ui).clicked() {
                             duplicar = Some(perfil.clone());
                         }
-                        if ui.button("Quitar").clicked() {
+                        if Boton::nuevo(iconos::TRASH, "Quitar").mostrar(ui).clicked() {
                             quitar = Some(i);
                         }
                     });
@@ -1651,7 +1756,7 @@ impl Ajustes {
                     };
                     let boton = egui::Button::new(visible)
                         .selected(grabando)
-                        .min_size(egui::vec2(200.0, 24.0));
+                        .min_size(egui::vec2(200.0, 0.0));
                     let respuesta = ui.add(boton);
                     if respuesta.clicked() {
                         self.grabando = (!grabando).then_some(accion.nombre);
@@ -1662,12 +1767,10 @@ impl Ajustes {
                         self.grabando = None;
                     }
                     ui.horizontal(|ui| {
-                        if ui
-                            .add_enabled(
-                                !texto.is_empty(),
-                                egui::Button::new(egui_phosphor::regular::X),
-                            )
-                            .on_hover_text("Dejar sin atajo")
+                        if Boton::nuevo(iconos::X, "Dejar sin atajo")
+                            .angosto(true)
+                            .puede(!texto.is_empty())
+                            .mostrar(ui)
                             .clicked()
                         {
                             self.borrador
@@ -1675,15 +1778,12 @@ impl Ajustes {
                                 .insert(accion.nombre.to_owned(), String::new());
                         }
                         let propio = self.borrador.atajos.contains_key(accion.nombre);
-                        if ui
-                            .add_enabled(
-                                propio,
-                                egui::Button::new(egui_phosphor::regular::ARROW_COUNTER_CLOCKWISE),
-                            )
-                            .on_hover_text(format!(
-                                "Volver a {}",
-                                atajos::mostrar_atajo(accion.de_fabrica)
-                            ))
+                        let volver =
+                            format!("Volver a {}", atajos::mostrar_atajo(accion.de_fabrica));
+                        if Boton::nuevo(iconos::ARROW_COUNTER_CLOCKWISE, &volver)
+                            .angosto(true)
+                            .puede(propio)
+                            .mostrar(ui)
                             .clicked()
                         {
                             self.borrador.atajos.remove(accion.nombre);
@@ -1703,12 +1803,10 @@ impl Ajustes {
                 }
             });
         ui.add_space(8.0);
-        if ui
-            .add_enabled(
-                !self.borrador.atajos.is_empty(),
-                egui::Button::new("Restablecer todos"),
-            )
-            .on_hover_text("Atajos de fábrica. Se puede deshacer.")
+        if Boton::nuevo(iconos::ARROW_COUNTER_CLOCKWISE, "Restablecer todos")
+            .puede(!self.borrador.atajos.is_empty())
+            .ayuda("Atajos de fábrica. Se puede deshacer.")
+            .mostrar(ui)
             .clicked()
         {
             self.borrador.atajos.clear();
@@ -1790,12 +1888,17 @@ impl Ajustes {
             ui.label(format!("Archivo: {}", ruta.display()));
         }
         ui.horizontal(|ui| {
-            if ui.button("Abrir config.toml").clicked()
+            if Boton::nuevo(iconos::ARROW_SQUARE_OUT, "Abrir config.toml")
+                .mostrar(ui)
+                .clicked()
                 && let Err(error) = Configuracion::abrir_en_editor()
             {
                 self.mensaje = Some(error);
             }
-            if ui.button("Recargar ahora").clicked() {
+            if Boton::nuevo(iconos::ARROW_CLOCKWISE, "Recargar ahora")
+                .mostrar(ui)
+                .clicked()
+            {
                 resultado = Some(Resultado::Recargar);
             }
         });
@@ -1810,8 +1913,9 @@ impl Ajustes {
         ui.horizontal(|ui| {
             let estado = actualizaciones::estado();
             let libre = !matches!(estado, Estado::Buscando | Estado::Descargando(_));
-            if ui
-                .add_enabled(libre, egui::Button::new("Buscar ahora"))
+            if Boton::nuevo(iconos::MAGNIFYING_GLASS, "Buscar ahora")
+                .puede(libre)
+                .mostrar(ui)
                 .clicked()
             {
                 actualizaciones::buscar_ahora(ui.ctx());

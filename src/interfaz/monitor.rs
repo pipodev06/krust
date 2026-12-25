@@ -7,9 +7,10 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 
 use super::arbol_git::recortado;
+use super::botones::Boton;
 use super::consulta::Consulta;
 use super::dialogo::Dialogo;
-use super::tema::Paleta;
+use super::tema::{self, Paleta};
 use crate::monitor::{self, Muestra, Uso};
 
 const CADA: Duration = Duration::from_secs(2);
@@ -17,7 +18,6 @@ const CADA: Duration = Duration::from_secs(2);
 const PRIMERA: Duration = Duration::from_millis(500);
 /// Pasado este tiempo sin mirar, se empieza de nuevo.
 const VIEJA: Duration = Duration::from_secs(10);
-const ALTO_FILA: f32 = 24.0;
 /// Medidas que guardan las gráficas: dos minutos.
 const PUNTOS: usize = 60;
 /// Con menos alto, la tabla necesita el lugar de las gráficas.
@@ -354,7 +354,7 @@ impl Monitor {
                     format!("{flecha} {texto}"),
                 )
             };
-            let fuente = egui::FontId::proportional(12.0);
+            let fuente = tema::letra(ui, 12.0);
             ui.painter().text(donde, lado, texto.trim(), fuente, color);
             if resp.clicked() {
                 self.descendente = if activa {
@@ -384,14 +384,16 @@ impl Monitor {
         }
         ui.spacing_mut().item_spacing.y = 0.0;
         let zona = egui::ScrollArea::vertical().auto_shrink([false, false]);
-        zona.show_rows(ui, ALTO_FILA, filas.len(), |ui, rango| {
+        let alto = tema::alto_de_fila(ui);
+        zona.show_rows(ui, alto, filas.len(), |ui, rango| {
             for fila in &filas[rango] {
-                let tam = egui::vec2(ancho, ALTO_FILA);
-                let (rect, resp) = ui.allocate_exact_size(tam, egui::Sense::CLICK);
+                let tam = egui::vec2(ancho, alto);
+                let (rect, resp) = ui.allocate_exact_size(tam, egui::Sense::click());
+                tema::marcar_foco(ui, &resp);
                 let y = rect.center().y;
                 let poner = |x: f32, texto: String, color| {
                     let donde = egui::pos2(rect.min.x + x, y);
-                    let fuente = egui::FontId::proportional(13.0);
+                    let fuente = tema::letra(ui, 13.0);
                     let lado = egui::Align2::RIGHT_CENTER;
                     ui.painter().text(donde, lado, texto, fuente, color);
                 };
@@ -453,9 +455,14 @@ impl Monitor {
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let puede = !monitor::es_intocable(&uso.proceso);
-                let boton = ui
-                    .add_enabled(puede, egui::Button::new("Detener"))
-                    .on_disabled_hover_text("Es del sistema o es el propio Krust");
+                let boton = Boton::nuevo(egui_phosphor::regular::STOP, "Detener")
+                    .puede(puede)
+                    .ayuda(if puede {
+                        ""
+                    } else {
+                        "Es del sistema o es el propio Krust"
+                    })
+                    .mostrar(ui);
                 if boton.clicked() {
                     self.por_detener = Some(uso.clone());
                 }
