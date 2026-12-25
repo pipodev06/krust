@@ -408,7 +408,9 @@ impl Ventanas {
                 para_reabrir.append(&mut aplicacion.cerradas);
             }
             if termino && !aplicacion.pestanas.is_empty() {
-                cerradas.push((Instant::now(), aplicacion.pestanas_guardadas().0));
+                let pestanas = aplicacion.pestanas_guardadas().0;
+                para_reabrir.extend(pestanas.iter().map(|p| (Instant::now(), p.clone())));
+                cerradas.push((Instant::now(), pestanas));
             }
             !termino
         });
@@ -432,12 +434,13 @@ impl Ventanas {
         if pedido {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
         }
+        let mut para_reabrir = std::mem::take(&mut self.principal.cerradas);
         if !self.principal.pestanas.is_empty() {
-            self.cerradas
-                .push((Instant::now(), self.principal.pestanas_guardadas().0));
+            let pestanas = self.principal.pestanas_guardadas().0;
+            para_reabrir.extend(pestanas.iter().map(|p| (Instant::now(), p.clone())));
+            self.cerradas.push((Instant::now(), pestanas));
         }
         self.principal.soltar_avisos();
-        let para_reabrir = std::mem::take(&mut self.principal.cerradas);
         self.reemplazar_principal(ctx, indice);
         self.principal.sumar_cerradas(para_reabrir);
         false

@@ -2148,7 +2148,13 @@ impl AplicacionKrust {
 
     /// Panel lateral a la izquierda: sesiones de todas las pestañas y archivos del panel con foco.
     fn dibujar_lateral(&mut self, ui: &mut egui::Ui, paleta: &tema::Paleta) {
+        /// Con menos ancho, los ajustes, el monitor y los avisos no caben junto al panel.
+        const ANCHO_CON_PANEL: f32 = 760.0;
         let ctx = ui.ctx().clone();
+        let especial = self.pestanas[self.activa].especial.is_some();
+        if especial && ui.available_width() < ANCHO_CON_PANEL {
+            return;
+        }
         let enfocado = self.pestanas[self.activa].enfocado;
         let filas = std::mem::take(&mut self.filas);
         if let Some(panel) = self.paneles.get(&enfocado) {

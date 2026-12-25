@@ -215,7 +215,10 @@ impl Monitor {
                     dato(ui, paleta, "Memoria", &texto);
                 }
             }
-            dato(ui, paleta, "Procesos", &self.usos.len().to_string());
+            // Si no cabe, ensancharía la cabecera y la tabla se saldría de la ventana.
+            if ui.available_width() >= 120.0 {
+                dato(ui, paleta, "Procesos", &self.usos.len().to_string());
+            }
         });
         ui.add_space(6.0);
         if con_graficas {
