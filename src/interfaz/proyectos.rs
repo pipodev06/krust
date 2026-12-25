@@ -182,8 +182,7 @@ pub(super) fn ventana(
     contenido: impl FnOnce(&mut egui::Ui),
 ) -> Option<bool> {
     let mut decision = None;
-    egui::Window::new(titulo)
-        .collapsible(false)
+    super::tema::ventana(ctx, titulo)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .show(ctx, |ui| {

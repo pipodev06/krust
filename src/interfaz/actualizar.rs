@@ -27,8 +27,7 @@ pub fn mostrar(ctx: &egui::Context, abierto: &mut bool) -> bool {
     };
     let mut instalar = false;
     let mut cerrar = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-    egui::Window::new(format!("Krust {version}"))
-        .collapsible(false)
+    super::tema::ventana(ctx, &format!("Krust {version}"))
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .show(ctx, |ui| {

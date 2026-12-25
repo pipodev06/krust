@@ -176,7 +176,8 @@ impl Ajustes {
                             bajar,
                         );
                     });
-                    ui.weak(pieza.dato.ejemplo());
+                    // Los iconos son de la fuente de la terminal.
+                    ui.weak(egui::RichText::new(pieza.dato.ejemplo()).monospace());
                     ui.end_row();
                 }
             });

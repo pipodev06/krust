@@ -857,8 +857,7 @@ impl AplicacionKrust {
             _ => "Cerrar",
         };
         let mut decision = None;
-        egui::Window::new("Confirmar cierre")
-            .collapsible(false)
+        tema::ventana(ctx, "Confirmar cierre")
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .show(ctx, |ui| {
@@ -1034,8 +1033,7 @@ impl AplicacionKrust {
         };
         let id = *id;
         let mut decision = None;
-        egui::Window::new("Renombrar pestaña")
-            .collapsible(false)
+        tema::ventana(ctx, "Renombrar pestaña")
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .show(ctx, |ui| {

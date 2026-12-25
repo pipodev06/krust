@@ -509,17 +509,15 @@ impl Lateral {
         };
         let mut abierta = true;
         let area = ctx.content_rect().size();
-        egui::Window::new(&diferencia.titulo)
+        let tamano = egui::vec2((area.x * 0.7).max(400.0), (area.y * 0.7).max(180.0));
+        super::tema::ventana(ctx, &diferencia.titulo)
             .id(egui::Id::unique("diferencia_de_git"))
             .open(&mut abierta)
-            .collapsible(false)
-            .default_size(egui::vec2(
-                (area.x * 0.7).max(400.0),
-                (area.y * 0.7).max(180.0),
-            ))
+            .default_size(tamano)
             .max_size(area - egui::vec2(40.0, 80.0))
-            .pivot(egui::Align2::CENTER_CENTER)
-            .default_pos(ctx.content_rect().center())
+            // Centrada con su esquina: con `pivot` en el centro, al cambiar de tamaño egui la mueve
+            // según el del cuadro anterior y tiembla.
+            .default_pos(ctx.content_rect().center() - tamano / 2.0)
             .show(ctx, |ui| {
                 let lineas = match diferencia.lineas.revisar() {
                     None => {
