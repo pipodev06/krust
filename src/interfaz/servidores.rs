@@ -34,6 +34,7 @@ pub enum Dialogo {
     /// Telnet o puerto serie, que se guardan como perfiles.
     Conexion(Box<EdicionDeConexion>),
     Quitar(String),
+    QuitarConexion(Box<Perfil>),
 }
 
 pub struct Edicion {
@@ -50,7 +51,8 @@ pub struct Edicion {
 }
 
 pub struct EdicionDeConexion {
-    original: Option<String>,
+    /// Como está guardada: el nombre se puede repetir.
+    original: Option<Perfil>,
     perfil: Perfil,
     ocupados: Vec<String>,
     puertos: Option<Vec<String>>,
@@ -65,14 +67,15 @@ pub enum Resultado {
         instalar: bool,
     },
     GuardarConexion {
-        original: Option<String>,
+        original: Option<Perfil>,
         perfil: Perfil,
     },
     Quitar(String),
+    QuitarConexion(Box<Perfil>),
 }
 
 impl Dialogo {
-    pub fn conexion(original: Option<String>, perfil: Perfil, ocupados: Vec<String>) -> Self {
+    pub fn conexion(original: Option<Perfil>, perfil: Perfil, ocupados: Vec<String>) -> Self {
         Self::Conexion(Box::new(EdicionDeConexion {
             original,
             perfil,
@@ -98,24 +101,31 @@ impl Dialogo {
         match self {
             Self::Editar(edicion) => edicion.mostrar(ctx, zona),
             Self::Conexion(edicion) => edicion.mostrar(ctx, zona),
-            Self::Quitar(nombre) => {
-                let titulo = format!("¿Quitar «{nombre}»?");
-                let dialogo = dialogo::Dialogo {
-                    titulo: &titulo,
-                    aceptar: "Quitar",
-                    peligro: true,
-                    ..Default::default()
-                };
-                match dialogo.mostrar(ctx, zona, |ui| {
-                    ui.label("Sale de la lista. En el otro equipo no cambia nada.");
-                }) {
-                    None => Resultado::Abierto,
-                    Some(false) => Resultado::Cerrar,
-                    Some(true) => Resultado::Quitar(std::mem::take(nombre)),
-                }
-            }
+            Self::Quitar(nombre) => match confirmar_quitar(ctx, zona, nombre) {
+                None => Resultado::Abierto,
+                Some(false) => Resultado::Cerrar,
+                Some(true) => Resultado::Quitar(std::mem::take(nombre)),
+            },
+            Self::QuitarConexion(perfil) => match confirmar_quitar(ctx, zona, &perfil.nombre) {
+                None => Resultado::Abierto,
+                Some(false) => Resultado::Cerrar,
+                Some(true) => Resultado::QuitarConexion(std::mem::take(perfil)),
+            },
         }
     }
+}
+
+fn confirmar_quitar(ctx: &egui::Context, zona: egui::Rect, nombre: &str) -> Option<bool> {
+    let titulo = format!("¿Quitar «{nombre}»?");
+    let dialogo = dialogo::Dialogo {
+        titulo: &titulo,
+        aceptar: "Quitar",
+        peligro: true,
+        ..Default::default()
+    };
+    dialogo.mostrar(ctx, zona, |ui| {
+        ui.label("Sale de la lista. En el otro equipo no cambia nada.");
+    })
 }
 
 impl EdicionDeConexion {

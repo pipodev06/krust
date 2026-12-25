@@ -17,7 +17,8 @@ use super::tema;
 use super::vista_terminal::indexado;
 use crate::actualizaciones::{self, Estado, Version};
 use crate::configuracion::{
-    AnchoPestanas, Conexion, Configuracion, INSTALAR_POWERSHELL, Perfil, Tema, falta_powershell_7,
+    AnchoPestanas, Conexion, Configuracion, INSTALAR_POWERSHELL, PERSONALIZADO, Perfil, Tema,
+    falta_powershell_7,
 };
 use crate::terminal::grilla::FormaCursor;
 
@@ -105,6 +106,7 @@ pub struct Ajustes {
     /// cambiar algo, porque consultan el disco.
     disponibles: Vec<Perfil>,
     del_equipo: Vec<Perfil>,
+    predeterminado: String,
     revision: Vec<Revision>,
     /// Puertos serie de este equipo, si ya se buscaron.
     puertos: Option<Vec<String>>,
@@ -587,6 +589,11 @@ impl Ajustes {
     }
 
     fn tomar(&mut self, actual: &Configuracion) {
+        // Las claves van por posición, y desde fuera se pueden quitar perfiles.
+        if self.borrador.perfiles != actual.perfiles {
+            self.claves.clear();
+            self.propios.clear();
+        }
         self.borrador = actual.clone();
         self.guardada = actual.clone();
         self.visto = actual.clone();
@@ -598,6 +605,7 @@ impl Ajustes {
         self.del_equipo = self.borrador.perfiles_del_equipo();
         self.disponibles = self.borrador.perfiles_disponibles();
         self.revision = revisar(&self.borrador);
+        self.predeterminado = self.borrador.perfil_por_defecto().nombre;
     }
 
     fn buscar_fuentes(&mut self) {
@@ -634,7 +642,7 @@ impl Ajustes {
             }
             ui.horizontal(|ui| {
                 let sin_guardar = preparar(&self.borrador) != self.guardada;
-                let puede = sin_guardar || !self.historial.is_empty();
+                let puede = (sin_guardar && !self.deshaciendo) || !self.historial.is_empty();
                 if ui
                     .add_enabled(puede, egui::Button::new("Deshacer"))
                     .on_hover_text("Deshace el último cambio; púlsalo otra vez para el anterior")
@@ -734,7 +742,8 @@ impl Ajustes {
     }
 
     fn deshacer(&mut self, sin_guardar: bool) {
-        if sin_guardar {
+        // Si lo que falta guardar es de «Deshacer», otro clic sigue con el cambio anterior.
+        if sin_guardar && !self.deshaciendo {
             self.borrador = self.guardada.clone();
         } else if let Some(anterior) = self.historial.pop() {
             self.borrador = anterior;
@@ -1144,17 +1153,9 @@ impl Ajustes {
             .spacing([24.0, 12.0])
             .show(ui, |ui| {
                 ui.label("Perfil predeterminado");
-                let elegido = &self.borrador.perfil_predeterminado;
-                let vigente = self
-                    .disponibles
-                    .iter()
-                    .find(|p| p.nombre == *elegido)
-                    .or(self.disponibles.first())
-                    .map(|p| p.nombre.clone())
-                    .unwrap_or_default();
                 egui::ComboBox::from_id_salt("perfil")
                     .width(ANCHO)
-                    .selected_text(vigente)
+                    .selected_text(&self.predeterminado)
                     .show_ui(ui, |ui| {
                         for perfil in &self.disponibles {
                             ui.selectable_value(
@@ -1386,15 +1387,25 @@ impl Ajustes {
 
     /// El perfil `i` lo agregó el usuario, y no es el cambio de uno del equipo.
     fn es_propio(&self, i: usize) -> bool {
-        let nombre = &self.borrador.perfiles[i].nombre;
+        let perfil = &self.borrador.perfiles[i];
         self.propios.contains(&self.claves[i])
-            || !self.del_equipo.iter().any(|d| d.nombre == *nombre)
+            || perfil.conexion != Conexion::Programa
+            // Ese sigue a «Otro shell»: uno con su nombre es otro perfil.
+            || perfil.nombre == PERSONALIZADO
+            || !self.del_equipo.iter().any(|d| d.nombre == perfil.nombre)
     }
 
     fn perfil_del_equipo(&mut self, ui: &mut egui::Ui, detectado: &Perfil) {
         let nombre = &detectado.nombre;
-        let cambiado = (0..self.claves.len())
-            .find(|i| self.borrador.perfiles[*i].nombre == *nombre && !self.es_propio(*i));
+        let cambiado =
+            (0..self.claves.len()).find(|i| self.borrador.perfiles[*i].nombre == *nombre);
+        if cambiado.is_some_and(|i| self.es_propio(i)) {
+            ui.horizontal(|ui| {
+                ui.add_space(ui.spacing().indent);
+                ui.weak(format!("{nombre}  ·  lo reemplaza uno tuyo"));
+            });
+            return;
+        }
         let mut perfil = cambiado
             .map_or(detectado, |i| &self.borrador.perfiles[i])
             .clone();
@@ -1442,12 +1453,16 @@ impl Ajustes {
         let mut duplicar = false;
         let puertos = &mut self.puertos;
         cabecera.body(|ui| {
-            egui::Grid::new(clave.with("campos"))
-                .num_columns(2)
-                .spacing([16.0, 8.0])
-                .show(ui, |ui| {
-                    campos_de(ui, clave, &mut perfil, &revision, puertos)
-                });
+            if nombre == PERSONALIZADO {
+                ui.weak("Se cambia en Terminal, «Otro shell».");
+            } else {
+                egui::Grid::new(clave.with("campos"))
+                    .num_columns(2)
+                    .spacing([16.0, 8.0])
+                    .show(ui, |ui| {
+                        campos_de(ui, clave, &mut perfil, &revision, puertos)
+                    });
+            }
             ui.horizontal(|ui| {
                 restaurar = ui
                     .add_enabled(cambiado.is_some(), egui::Button::new("Restaurar"))
@@ -1469,14 +1484,8 @@ impl Ajustes {
             self.borrador.perfiles[i] = perfil;
         } else if perfil != *detectado {
             let base = &self.del_equipo;
-            self.borrador.cambiar_perfil_del_equipo(base, perfil);
-            let nuevo = self
-                .borrador
-                .perfiles
-                .iter()
-                .position(|p| p.nombre == *nombre);
-            self.claves
-                .insert(nuevo.unwrap_or_default(), self.siguiente_clave);
+            let lugar = self.borrador.cambiar_perfil_del_equipo(base, perfil);
+            self.claves.insert(lugar, self.siguiente_clave);
             self.siguiente_clave += 1;
         }
     }
@@ -1518,7 +1527,13 @@ impl Ajustes {
             self.propios.insert(clave);
             let mut revision = self.revision.get(i).cloned().unwrap_or_default();
             if self.del_equipo.iter().any(|d| d.nombre == perfil.nombre) {
-                let texto = "Es el nombre de uno de este equipo: lo reemplazaría.";
+                let oculto = self.borrador.perfiles_ocultos.contains(&perfil.nombre)
+                    && perfil.conexion == Conexion::Programa;
+                let texto = if oculto {
+                    "Es el nombre de uno oculto de este equipo: tampoco saldría en los menús."
+                } else {
+                    "Es el nombre de uno de este equipo: lo reemplazaría."
+                };
                 revision.nombre.get_or_insert(texto);
             }
             let mut titulo = if perfil.nombre.trim().is_empty() {
@@ -1844,6 +1859,50 @@ mod pruebas {
             activar("linux", "/usr/bin/fish"),
             "echo 'starship init fish | source' >> ~/.config/fish/config.fish"
         );
+    }
+
+    #[test]
+    fn deshacer_dos_veces_seguidas_retrocede_dos_cambios() {
+        let con_margen = |margen| Configuracion {
+            margen,
+            ..Configuracion::default()
+        };
+        let mut ajustes = Ajustes::default();
+        ajustes.tomar(&con_margen(3.0));
+        ajustes.historial = vec![con_margen(1.0), con_margen(2.0)];
+        // El segundo clic llega antes de que se guarde el primero.
+        for esperado in [2.0, 1.0] {
+            let sin_guardar = ajustes.borrador != ajustes.guardada;
+            ajustes.deshacer(sin_guardar);
+            assert_eq!(ajustes.borrador.margen, esperado);
+        }
+    }
+
+    #[test]
+    fn un_perfil_propio_con_el_nombre_de_uno_del_equipo_no_se_confunde_con_el() {
+        let ctx = egui::Context::default();
+        let mut configuracion = Configuracion::default();
+        let detectado = configuracion.perfiles_del_equipo()[0].clone();
+        configuracion.perfiles.push(Perfil {
+            conexion: Conexion::Telnet,
+            destino: "10.0.0.1".to_owned(),
+            ..detectado.clone()
+        });
+        let mut ajustes = Ajustes::default();
+        ajustes.tomar(&configuracion);
+        ajustes.seccion = Seccion::Perfiles;
+        for _ in 0..3 {
+            ctx.run_ui(egui::RawInput::default(), |ui| ajustes.perfiles(ui))
+                .textures_delta
+                .clear();
+        }
+        assert_eq!(ajustes.borrador.perfiles, configuracion.perfiles);
+        // Desde el panel lateral se quitan perfiles: las claves no deben quedar de más.
+        ajustes.tomar(&Configuracion::default());
+        ctx.run_ui(egui::RawInput::default(), |ui| ajustes.perfiles(ui))
+            .textures_delta
+            .clear();
+        assert!(ajustes.claves.is_empty() && ajustes.propios.is_empty());
     }
 
     #[test]

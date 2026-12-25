@@ -547,7 +547,7 @@ impl AplicacionKrust {
 
     /// Vuelve a abrir las pestañas de la sesión anterior.
     fn recuperar(&mut self, ctx: &egui::Context, sesion: &Sesion) {
-        let perfiles = self.configuracion.perfiles_disponibles();
+        let perfiles = self.configuracion.perfiles_conocidos();
         for guardada in &sesion.pestanas {
             let pestana = self.recuperar_pestana(ctx, guardada, &perfiles);
             self.pestanas.push(pestana);
@@ -580,7 +580,7 @@ impl AplicacionKrust {
             self.mostrar_nota(ctx, "No hay pestañas cerradas que reabrir.");
             return;
         };
-        let perfiles = self.configuracion.perfiles_disponibles();
+        let perfiles = self.configuracion.perfiles_conocidos();
         let pestana = self.recuperar_pestana(ctx, &guardada, &perfiles);
         self.pestanas.push(pestana);
         self.activa = self.pestanas.len() - 1;
@@ -595,7 +595,7 @@ impl AplicacionKrust {
         else {
             return;
         };
-        let perfiles = self.configuracion.perfiles_disponibles();
+        let perfiles = self.configuracion.perfiles_conocidos();
         let pestana = self.recuperar_pestana(ctx, &guardada, &perfiles);
         self.pestanas.insert(indice + 1, pestana);
         self.activa = indice + 1;
@@ -1479,7 +1479,7 @@ impl AplicacionKrust {
         let Some(proyecto) = self.proyectos.iter().find(|p| p.nombre == nombre).cloned() else {
             return;
         };
-        let perfiles = self.configuracion.perfiles_disponibles();
+        let perfiles = self.configuracion.perfiles_conocidos();
         let nodo = self.recuperar_nodo(ctx, &proyecto.contenido, &perfiles);
         let hojas = nodo.hojas();
         let mut omitidos = 0;
@@ -1591,11 +1591,19 @@ impl AplicacionKrust {
         self.dialogo_proyecto = None;
     }
 
-    fn atender_servidor(&mut self, ctx: &egui::Context, orden: servidores::Orden, nombre: &str) {
+    fn atender_servidor(
+        &mut self,
+        ctx: &egui::Context,
+        orden: servidores::Orden,
+        elegido: Option<Perfil>,
+    ) {
         use servidores::{Dialogo, Orden};
+        let nombre = elegido.as_ref().map_or("", |p| &p.nombre).to_owned();
+        let nombre = nombre.as_str();
         let guardado = self.configuracion.servidores.iter();
         let servidor = guardado.clone().find(|s| s.nombre == nombre).cloned();
-        let mut ocupados: Vec<String> = self.perfiles().iter().map(|p| p.nombre.clone()).collect();
+        let conocidos = self.configuracion.perfiles_conocidos();
+        let mut ocupados: Vec<String> = conocidos.into_iter().map(|p| p.nombre).collect();
         let nueva = |conexion| Perfil {
             conexion,
             ..Perfil::default()
@@ -1607,20 +1615,14 @@ impl AplicacionKrust {
             }
             Orden::NuevoTelnet => Some(nueva(Conexion::Telnet)),
             Orden::NuevoSerie => Some(nueva(Conexion::Serie)),
-            // Con el mismo nombre que un servidor, el perfil es el que se ofrece.
-            _ => {
-                let mut perfiles = self.configuracion.perfiles.iter();
-                perfiles
-                    .find(|p| p.nombre == nombre && p.conexion != Conexion::Programa)
-                    .cloned()
-            }
+            _ => elegido.filter(|p| p.conexion != Conexion::Programa),
         };
         if let Some(mut perfil) = conexion {
             self.dialogo_servidor = Some(match orden {
-                Orden::Quitar => Dialogo::Quitar(nombre.to_owned()),
+                Orden::Quitar => Dialogo::QuitarConexion(Box::new(perfil)),
                 Orden::Editar => {
                     ocupados.retain(|n| n != nombre);
-                    Dialogo::conexion(Some(nombre.to_owned()), perfil, ocupados)
+                    Dialogo::conexion(Some(perfil.clone()), perfil, ocupados)
                 }
                 _ => {
                     if orden == Orden::Duplicar {
@@ -1705,33 +1707,30 @@ impl AplicacionKrust {
             }
             servidores::Resultado::GuardarConexion { original, perfil } => {
                 self.cambiar_servidores(ctx, |c| {
-                    let anterior = original.unwrap_or_default();
-                    let lugar = c.perfiles.iter().position(|p| {
-                        !anterior.is_empty()
-                            && p.nombre == anterior
-                            && p.conexion != Conexion::Programa
-                    });
+                    let lugar = original
+                        .as_ref()
+                        .and_then(|o| c.perfiles.iter().position(|p| p == o));
+                    if let Some(o) = &original
+                        && !o.nombre.is_empty()
+                        && c.perfil_predeterminado == o.nombre
+                    {
+                        c.perfil_predeterminado.clone_from(&perfil.nombre);
+                    }
                     match lugar {
-                        Some(lugar) => {
-                            if c.perfil_predeterminado == anterior {
-                                c.perfil_predeterminado.clone_from(&perfil.nombre);
-                            }
-                            c.perfiles[lugar] = perfil;
-                        }
+                        Some(lugar) => c.perfiles[lugar] = perfil,
                         None => c.perfiles.push(perfil),
                     }
                 });
             }
-            servidores::Resultado::Quitar(nombre) => {
+            servidores::Resultado::QuitarConexion(perfil) => {
                 self.cambiar_servidores(ctx, |c| {
-                    let es_conexion =
-                        |p: &Perfil| p.nombre == nombre && p.conexion != Conexion::Programa;
-                    if c.perfiles.iter().any(es_conexion) {
-                        c.perfiles.retain(|p| !es_conexion(p));
-                    } else {
-                        c.servidores.retain(|s| s.nombre != nombre);
+                    if let Some(lugar) = c.perfiles.iter().position(|p| *p == *perfil) {
+                        c.perfiles.remove(lugar);
                     }
                 });
+            }
+            servidores::Resultado::Quitar(nombre) => {
+                self.cambiar_servidores(ctx, |c| c.servidores.retain(|s| s.nombre != nombre));
             }
         }
         self.dialogo_servidor = None;
@@ -1974,6 +1973,9 @@ impl AplicacionKrust {
     /// Usa una configuración cuyos colores y fuente ya se aplicaron, comunes a todas las ventanas.
     fn tomar_configuracion(&mut self, nueva: Configuracion) {
         self.atajos = Tabla::nueva(&nueva.atajos);
+        if nueva.panel_lateral != self.configuracion.panel_lateral {
+            self.lateral.visible = nueva.panel_lateral;
+        }
         for panel in self.paneles.values_mut() {
             panel.actualizar_atajos(&nueva);
         }
@@ -2322,8 +2324,8 @@ impl AplicacionKrust {
             Some(lateral::Salida::Abrir(destino)) => {
                 self.abrir_destino(ctx, destino);
             }
-            Some(lateral::Salida::Servidor(orden, nombre)) => {
-                self.atender_servidor(ctx, orden, &nombre);
+            Some(lateral::Salida::Servidor(orden, elegido)) => {
+                self.atender_servidor(ctx, orden, elegido);
             }
             Some(lateral::Salida::AbrirFuera(destino)) => self.abrir_fuera(&destino),
             Some(lateral::Salida::AbrirEn(editor, ruta, linea)) => {

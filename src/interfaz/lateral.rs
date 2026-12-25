@@ -131,7 +131,8 @@ pub enum Salida {
     Abrir(Destino),
     /// Con el editor de Ajustes o el programa del sistema, no en el visor.
     AbrirFuera(Destino),
-    Servidor(servidores::Orden, String),
+    /// Con el perfil que se eligió; ninguno al agregar.
+    Servidor(servidores::Orden, Option<Perfil>),
     AbrirEn(Editor, PathBuf, Option<u32>),
     MostrarEnCarpeta(PathBuf),
     NuevaPestana(Perfil),
@@ -973,7 +974,7 @@ impl Lateral {
                     ("Puerto serie", Orden::NuevoSerie),
                 ] {
                     if ui.button(texto).clicked() {
-                        salida = Some(Salida::Servidor(orden, String::new()));
+                        salida = Some(Salida::Servidor(orden, None));
                     }
                 }
             },
@@ -1032,7 +1033,7 @@ impl Lateral {
                         });
                     });
                     if let Some(orden) = elegida {
-                        salida = Some(Salida::Servidor(orden, perfil.nombre.clone()));
+                        salida = Some(Salida::Servidor(orden, Some(perfil.clone())));
                     }
                 });
             }

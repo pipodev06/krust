@@ -401,6 +401,12 @@ impl Grilla {
             })
     }
 
+    /// No hay texto desde el cursor hasta el final de su fila: con Inicio, el cursor vuelve al
+    /// principio de lo escrito.
+    pub fn nada_tras_el_cursor(&self) -> bool {
+        (self.cursor.0..self.columnas).all(|c| self.celda(c, self.cursor.1).caracter == ' ')
+    }
+
     /// A la izquierda del cursor hay algo que parece un prompt, para los shells que no lo anuncian.
     pub fn parece_prompt(&self) -> bool {
         let antes = (0..self.cursor.0).rev();

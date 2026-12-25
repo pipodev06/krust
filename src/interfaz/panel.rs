@@ -234,7 +234,7 @@ impl Panel {
             Err("Hay un agente en marcha: lo recibiría como un mensaje.")
         } else if !matches!(shell.as_str(), "pwsh" | "powershell" | "cmd") {
             Err("Solo con PowerShell y cmd.")
-        } else if !self.grilla.prompt_vacio() {
+        } else if !self.grilla.prompt_vacio() || !self.grilla.nada_tras_el_cursor() {
             Err("La terminal está ocupada o hay algo escrito.")
         } else {
             Ok(())

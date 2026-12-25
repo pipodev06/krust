@@ -114,6 +114,9 @@ impl Perfil {
     }
 }
 
+/// Nombre del perfil que sale de `shell`.
+pub const PERSONALIZADO: &str = "Personalizado";
+
 /// Un perfil por cada host de `~/.ssh/config`, si `ssh` está instalado y el nombre no choca.
 fn perfiles_ssh(existentes: &[Perfil]) -> Vec<Perfil> {
     let programa = if cfg!(windows) { "ssh.exe" } else { "ssh" };
@@ -398,7 +401,7 @@ editor = \"\"
 
 # Perfiles de terminal (se ofrecen en el menú ▾ junto al «+»). Van después de
 # los detectados en el equipo; con el nombre de uno de ellos, lo reemplaza. Los de
-# perfiles_ocultos = [\"WSL\"] no se ofrecen. Ejemplo:
+# perfiles_ocultos, como [\"WSL\"], no salen en los menús. Ejemplo:
 #   [[perfiles]]
 #   nombre = \"Mi shell\"
 #   programa = \"pwsh.exe\"
@@ -412,6 +415,7 @@ editor = \"\"
 # Los hosts de ~/.ssh/config se agregan solos; desactívalo con ssh_desde_config = false.
 ssh_desde_config = true
 perfil_predeterminado = \"\"
+perfiles_ocultos = []
 
 # Programa a lanzar en lugar del shell por defecto. Vacío usa el de siempre.
 shell = \"\"
@@ -444,16 +448,20 @@ impl Configuracion {
     pub fn perfiles_del_equipo(&self) -> Vec<Perfil> {
         let shell = Some(self.shell.trim()).filter(|s| !s.is_empty());
         let mut lista: Vec<Perfil> = shell
-            .map(|s| Perfil::detectado("Personalizado", s, &[]))
+            .map(|s| Perfil::detectado(PERSONALIZADO, s, &[]))
             .into_iter()
             .collect();
         lista.extend(perfiles_detectados());
         lista
     }
 
-    /// Los propios en su orden, con los del equipo que falten en su sitio de siempre.
-    fn perfiles_locales(&self, base: &[Perfil]) -> Vec<Perfil> {
-        let lugar_en_base = |p: &Perfil| base.iter().position(|b| b.nombre == p.nombre);
+    /// Los propios en su orden, con los del equipo que falten en su sitio de siempre. Los ocultos
+    /// solo salen con `todos`.
+    fn perfiles_locales(&self, base: &[Perfil], todos: bool) -> Vec<Perfil> {
+        let lugar_en_base = |p: &Perfil| {
+            let puede = p.conexion == Conexion::Programa;
+            base.iter().position(|b| puede && b.nombre == p.nombre)
+        };
         let mut lista = self.perfiles.clone();
         for (i, perfil) in base.iter().enumerate() {
             if lista.iter().any(|p| p.nombre == perfil.nombre) {
@@ -471,6 +479,9 @@ impl Configuracion {
                     .unwrap_or_default(),
             };
             lista.insert(lugar, perfil.clone());
+        }
+        if todos {
+            return lista;
         }
         let ofrecidos: Vec<Perfil> = lista
             .iter()
@@ -496,34 +507,36 @@ impl Configuracion {
             .collect();
         let mut sin_copias = self.clone();
         sin_copias.perfiles.retain(|p| !base.contains(p));
-        if sin_copias.perfiles_locales(base) == self.perfiles_locales(base) {
+        if sin_copias.perfiles_locales(base, false) == self.perfiles_locales(base, false) {
             *self = sin_copias;
         }
     }
 
-    /// Cambia un perfil del equipo sin moverlo de su lugar. Igual al detectado, deja de ser un cambio.
-    pub fn cambiar_perfil_del_equipo(&mut self, base: &[Perfil], nuevo: Perfil) {
-        let lugar = self.perfiles.iter().position(|p| p.nombre == nuevo.nombre);
-        match lugar {
-            Some(lugar) => self.perfiles[lugar] = nuevo,
-            None => {
-                let todos = Self {
-                    perfiles_ocultos: Vec::new(),
-                    ..self.clone()
-                }
-                .perfiles_locales(base);
-                let antes = todos.iter().take_while(|p| p.nombre != nuevo.nombre);
-                let lugar = antes
-                    .filter(|p| self.perfiles.iter().any(|q| q.nombre == p.nombre))
-                    .count();
-                self.perfiles.insert(lugar, nuevo);
-            }
-        }
+    /// Guarda el cambio de un perfil del equipo que no tenía ninguno, sin moverlo de su lugar.
+    /// Devuelve dónde quedó.
+    pub fn cambiar_perfil_del_equipo(&mut self, base: &[Perfil], nuevo: Perfil) -> usize {
+        let lugar = self
+            .perfiles_locales(base, true)
+            .iter()
+            .take_while(|p| p.nombre != nuevo.nombre)
+            .filter(|p| self.perfiles.contains(p))
+            .count()
+            .min(self.perfiles.len());
+        self.perfiles.insert(lugar, nuevo);
+        lugar
     }
 
-    /// Perfiles que se ofrecen al abrir pestañas: los del equipo, los propios y los servidores SSH.
+    /// Perfiles de los menús: los del equipo, los propios y los servidores SSH.
     pub fn perfiles_disponibles(&self) -> Vec<Perfil> {
-        let mut lista = self.perfiles_locales(&self.perfiles_del_equipo());
+        self.con_servidores(self.perfiles_locales(&self.perfiles_del_equipo(), false))
+    }
+
+    /// También los ocultos: una sesión, un proyecto o `--perfil` los pueden nombrar.
+    pub fn perfiles_conocidos(&self) -> Vec<Perfil> {
+        self.con_servidores(self.perfiles_locales(&self.perfiles_del_equipo(), true))
+    }
+
+    fn con_servidores(&self, mut lista: Vec<Perfil>) -> Vec<Perfil> {
         for servidor in &self.servidores {
             if !lista.iter().any(|p| p.nombre == servidor.nombre) {
                 lista.push(servidor.perfil());
@@ -537,19 +550,17 @@ impl Configuracion {
 
     /// El perfil de «nueva pestaña».
     pub fn perfil_por_defecto(&self) -> Perfil {
-        let lista = self.perfiles_disponibles();
-        lista
-            .iter()
+        let mut conocidos = self.perfiles_conocidos().into_iter();
+        conocidos
             .find(|p| p.nombre == self.perfil_predeterminado)
-            .or(lista.first())
-            .cloned()
+            .or_else(|| self.perfiles_disponibles().into_iter().next())
             .unwrap_or_default()
     }
 
     /// Perfil con ese nombre, sin distinguir mayúsculas.
     pub fn perfil_llamado(&self, nombre: &str) -> Option<Perfil> {
         let buscado = nombre.trim().to_lowercase();
-        self.perfiles_disponibles()
+        self.perfiles_conocidos()
             .into_iter()
             .find(|p| p.nombre.to_lowercase() == buscado)
     }
@@ -568,6 +579,12 @@ impl Configuracion {
             && toml::from_str::<toml::Table>(texto)
                 .is_ok_and(|t| !t.contains_key("perfiles_ocultos"));
         if antigua {
+            let base = configuracion.perfiles_del_equipo();
+            let propio = |p: &Perfil| p.nombre == PERSONALIZADO && !base.contains(p);
+            // Ese perfil mandaba sobre `shell`: es uno más de los propios.
+            if configuracion.perfiles.iter().any(propio) {
+                configuracion.shell.clear();
+            }
             let base = configuracion.perfiles_del_equipo();
             configuracion.adaptar_perfiles(&base);
         }
@@ -788,7 +805,7 @@ mod pruebas {
     #[test]
     fn los_perfiles_propios_conviven_con_los_del_equipo() {
         let nombres = |c: &Configuracion, base: &[Perfil]| -> String {
-            let lista = c.perfiles_locales(base);
+            let lista = c.perfiles_locales(base, false);
             lista.iter().map(|p| p.nombre.as_str()).collect()
         };
         let perfil = |nombre: &str| Perfil::detectado(nombre, "x.exe", &[]);
@@ -805,9 +822,24 @@ mod pruebas {
             c.cambiar_perfil_del_equipo(&base, cambiado);
             assert_eq!(nombres(&c, &base), "ABCZ");
         }
-        assert_eq!(c.perfiles_locales(&base)[2].argumentos, ["-x"]);
+        assert_eq!(c.perfiles_locales(&base, false)[2].argumentos, ["-x"]);
         c.perfiles_ocultos = vec!["B".to_owned(), "C".to_owned()];
         assert_eq!(nombres(&c, &base), "AZ");
+        assert_eq!(c.perfiles_locales(&base, true).len(), 4);
+        // Una conexión con el nombre de uno oculto es otra cosa: se ofrece.
+        c.perfiles.push(Perfil {
+            conexion: Conexion::Telnet,
+            ..perfil("B")
+        });
+        assert_eq!(nombres(&c, &base), "AZB");
+    }
+
+    #[test]
+    fn un_perfil_agregado_a_la_plantilla_no_oculta_los_del_equipo() {
+        let texto = format!("{PLANTILLA}\n[[perfiles]]\nnombre = \"Mío\"\nprograma = \"x\"\n");
+        let c = Configuracion::desde_texto(&texto).unwrap();
+        assert!(c.perfiles_ocultos.is_empty());
+        assert_eq!(c.perfiles.len(), 1);
     }
 
     #[test]
@@ -829,7 +861,7 @@ mod pruebas {
             };
             c.adaptar_perfiles(&base);
             let unir = |l: &[Perfil]| l.iter().map(|p| p.nombre.as_str()).collect::<String>();
-            assert_eq!(unir(&c.perfiles_locales(&base)), antes);
+            assert_eq!(unir(&c.perfiles_locales(&base, false)), antes);
             assert_eq!(unir(&c.perfiles), quedan);
             assert_eq!(c.perfiles_ocultos.concat(), ocultos);
         }
