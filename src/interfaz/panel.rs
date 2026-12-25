@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::agentes::{self, Agente, Cuenta};
+use super::atajos;
 use super::busqueda::Busqueda;
 use super::enlaces;
 use super::entrada;
@@ -136,6 +137,7 @@ pub struct Panel {
     integracion: Integracion,
     /// La conexión se cayó o el programa falló al abrirse: Intro vuelve a lanzarlo.
     esperando_reconexion: bool,
+    como_cerrar: String,
     /// Cuándo se lanzó el programa y si el usuario ya le escribió algo.
     iniciada: Instant,
     hubo_entrada: bool,
@@ -184,7 +186,70 @@ const TRABAJO_MINIMO: Duration = Duration::from_millis(1500);
 const ENTRE_MENSAJES: Duration = Duration::from_secs(5);
 const ENTRE_MENSAJES_IGUALES: Duration = Duration::from_secs(60);
 
+/// Orden que lleva a esa carpeta. `None` si el shell no se conoce o la entendería mal.
+fn orden_para_ir_a(programa: &str, carpeta: &str) -> Option<String> {
+    let simple = entrada::nombre_de_shell(programa);
+    match simple.as_str() {
+        "pwsh" | "powershell" => {
+            // PowerShell también cierra con las comillas tipográficas; dobles, valen por una.
+            let mut dentro = String::with_capacity(carpeta.len() + 2);
+            for c in carpeta.chars() {
+                dentro.push(c);
+                if "'\u{2018}\u{2019}\u{201a}\u{201b}".contains(c) {
+                    dentro.push(c);
+                }
+            }
+            Some(format!("Set-Location -LiteralPath '{dentro}'"))
+        }
+        // Aun entre comillas, cmd cambia `%NOMBRE%` por su valor.
+        "cmd" if !carpeta.contains('%') => Some(format!("cd /d \"{carpeta}\"")),
+        _ => None,
+    }
+    .filter(|_| !carpeta.chars().any(char::is_control))
+}
+
+/// «Ctrl+Mayús+W para cerrar», con el atajo vigente; nada si se quitó.
+fn como_cerrar(configuracion: &Configuracion) -> String {
+    match atajos::atajo_de(&configuracion.atajos, atajos::Orden::CerrarPanel) {
+        atajo if atajo.is_empty() => String::new(),
+        atajo => format!(", {atajo} para cerrar"),
+    }
+}
+
 impl Panel {
+    /// Los atajos cambiaron en Ajustes.
+    pub fn actualizar_atajos(&mut self, configuracion: &Configuracion) {
+        self.como_cerrar = como_cerrar(configuracion);
+    }
+
+    /// Si se le puede pedir al shell que cambie de carpeta, o por qué no. Solo con el prompt vacío:
+    /// a un programa en marcha el texto le llegaría como si lo hubiera escrito el usuario.
+    pub fn puede_ir_a_otra_carpeta(&self) -> Result<(), &'static str> {
+        let shell = entrada::nombre_de_shell(&self.perfil.programa);
+        if self.sesion.is_none() {
+            Err("Esta terminal no está en marcha.")
+        } else if self.perfil.es_remoto() {
+            Err("Esta terminal es de otro equipo.")
+        } else if self.agente.is_some() {
+            Err("Hay un agente en marcha: lo recibiría como un mensaje.")
+        } else if !matches!(shell.as_str(), "pwsh" | "powershell" | "cmd") {
+            Err("Solo con PowerShell y cmd.")
+        } else if !self.grilla.prompt_vacio() {
+            Err("La terminal está ocupada o hay algo escrito.")
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Lleva el shell a esa carpeta.
+    pub fn ir_a_carpeta(&mut self, carpeta: &str) -> Result<(), &'static str> {
+        self.puede_ir_a_otra_carpeta()?;
+        let orden = orden_para_ir_a(&self.perfil.programa, carpeta)
+            .ok_or("El nombre de esa carpeta no se puede escribir en esta terminal.")?;
+        self.escribir(format!("{orden}\r").as_bytes());
+        Ok(())
+    }
+
     /// Con `carpeta` se abre ahí en vez de en la carpeta del perfil.
     pub fn nuevo(
         contexto: &egui::Context,
@@ -265,6 +330,7 @@ impl Panel {
             lugar: lugar_inicial(contexto),
             integracion: integracion_de(configuracion),
             esperando_reconexion: false,
+            como_cerrar: como_cerrar(configuracion),
             iniciada: Instant::now(),
             hubo_entrada: false,
             comando_inicial: None,
@@ -283,8 +349,8 @@ impl Panel {
         let carpeta = perfil.directorio.clone();
         let mut panel = Self::con_sesion(contexto, configuracion, perfil, carpeta, None, None);
         let mensaje = format!(
-            "\x1b[33m{}: sesión de la vez anterior. Intro para conectar, Ctrl+Mayús+W para cerrar.\x1b[0m\r\n",
-            panel.perfil.nombre
+            "\x1b[33m{}: sesión de la vez anterior. Intro para conectar{}.\x1b[0m\r\n",
+            panel.perfil.nombre, panel.como_cerrar
         );
         panel
             .emulador
@@ -365,7 +431,8 @@ impl Panel {
                         self.emulador = Emulador::nuevo();
                         self.emulador.colores_tema = colores;
                         let mensaje = format!(
-                            "\r\n\x1b[33m{que}{texto}. Intro para {accion}, Ctrl+Mayús+W para cerrar.\x1b[0m\r\n"
+                            "\r\n\x1b[33m{que}{texto}. Intro para {accion}{}.\x1b[0m\r\n",
+                            self.como_cerrar
                         );
                         self.emulador.procesar(&mut self.grilla, mensaje.as_bytes());
                         self.esperando_reconexion = true;
@@ -796,6 +863,22 @@ impl Panel {
 #[cfg(test)]
 mod pruebas {
     use super::*;
+
+    #[test]
+    fn la_orden_para_ir_a_una_carpeta_no_ejecuta_su_nombre() {
+        let ir = |programa, carpeta| orden_para_ir_a(programa, carpeta);
+        assert_eq!(
+            ir("pwsh.exe", "D:/a $(calc) 'b’").as_deref(),
+            Some("Set-Location -LiteralPath 'D:/a $(calc) ''b’’'")
+        );
+        assert_eq!(
+            ir("cmd.exe", "D:/a & b").as_deref(),
+            Some("cd /d \"D:/a & b\"")
+        );
+        assert_eq!(ir("cmd.exe", "D:/%PATH%"), None);
+        assert_eq!(ir("pwsh.exe", "D:/a\rb"), None);
+        assert_eq!(ir("bash.exe", "D:/a"), None);
+    }
 
     #[test]
     fn un_panel_oculto_redibuja_poco_salvo_que_su_programa_este_detenido() {

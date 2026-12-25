@@ -307,6 +307,33 @@ fn clonar(p: &Paleta) -> Paleta {
     }
 }
 
+/// Pone la manito sobre todo lo que se puede pulsar. egui solo sabe hacerlo con sus botones, y aquí
+/// hay filas, casillas y pestañas dibujadas a mano.
+pub fn mostrar_lo_pulsable(ctx: &egui::Context) {
+    ctx.on_end_pass(
+        "manito",
+        std::sync::Arc::new(|ui| {
+            let sobre_algo = ui.ctx().viewport(|v| {
+                let libre = v.output.cursor_icon == egui::CursorIcon::Default
+                    && v.interact_widgets.dragged.is_none();
+                let puntero = v.input.pointer.hover_pos();
+                libre
+                    && v.hits.click.as_ref().is_some_and(|w| {
+                        w.enabled
+                            // Lo que además se arrastra es un fondo: la barra de título, un diálogo.
+                            && !w.sense.senses_drag()
+                            // El fondo de un menú también recibe clics.
+                            && w.id != w.layer_id.id.with("move")
+                            && puntero.is_some_and(|p| w.interact_rect.contains(p))
+                    })
+            });
+            if sobre_algo {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+        }),
+    );
+}
+
 fn visuales(paleta: &Paleta, base: Visuals) -> Visuals {
     let mut v = base;
     v.panel_fill = paleta.superficie;

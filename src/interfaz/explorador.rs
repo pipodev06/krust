@@ -18,6 +18,7 @@ const REFRESCO: Duration = Duration::from_secs(3);
 /// Elementos de una carpeta que se listan.
 const MAXIMO: usize = 2000;
 const ALTO_FILA: f32 = 24.0;
+const ANCHO_OPCIONES: f32 = 24.0;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Entrada {
@@ -29,8 +30,9 @@ struct Entrada {
 /// Lo que se lista de una carpeta y cuántos elementos quedaron fuera. `None` si no se pudo leer.
 type Contenido = Option<(Arc<[Entrada]>, usize)>;
 
-#[derive(Default)]
 pub struct Explorador {
+    /// Si la terminal con foco puede cambiar de carpeta, o por qué no.
+    pub terminal_libre: Result<(), &'static str>,
     /// Carpeta de la terminal.
     de_la_terminal: PathBuf,
     /// Carpeta que se muestra: la de la terminal, o una superior si se subió.
@@ -39,6 +41,20 @@ pub struct Explorador {
     leidas: HashMap<PathBuf, Contenido>,
     consulta: Option<Consulta<HashMap<PathBuf, Contenido>>>,
     consultado: Option<Instant>,
+}
+
+impl Default for Explorador {
+    fn default() -> Self {
+        Self {
+            terminal_libre: Err(""),
+            de_la_terminal: PathBuf::new(),
+            raiz: PathBuf::new(),
+            abiertas: HashSet::new(),
+            leidas: HashMap::new(),
+            consulta: None,
+            consultado: None,
+        }
+    }
 }
 
 impl Explorador {
@@ -94,43 +110,131 @@ impl Explorador {
             return None;
         }
         self.leer(ui.ctx());
-        self.cabecera(ui, paleta);
+        let mut salida = self.cabecera(ui, paleta);
         ui.spacing_mut().item_spacing.y = 0.0;
         let raiz = self.raiz.clone();
-        let mut salida = None;
         self.rama(ui, paleta, &raiz, 0, &mut salida);
         salida
     }
 
-    fn cabecera(&mut self, ui: &mut egui::Ui, paleta: &Paleta) {
+    /// La ruta, con cada carpeta para subir hasta ella, y las opciones de la que se muestra.
+    fn cabecera(&mut self, ui: &mut egui::Ui, paleta: &Paleta) -> Option<Salida> {
+        let mut salida = None;
+        let mut destino = None;
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
             let superior = self.raiz.parent().map(Path::to_owned);
             let subir = egui::Button::new(egui_phosphor::regular::ARROW_UP).frame(false);
             let subir = ui.add_enabled(superior.is_some(), subir);
-            if subir.on_hover_text("Carpeta superior").clicked()
-                && let Some(superior) = superior
-            {
-                self.ir_a(superior);
+            if subir.on_hover_text("Carpeta superior").clicked() {
+                destino = superior;
             }
-            if self.raiz != self.de_la_terminal {
-                let volver =
-                    egui::Button::new(egui_phosphor::regular::TERMINAL_WINDOW).frame(false);
-                let volver = ui.add(volver);
-                if volver
-                    .on_hover_text("Volver a la carpeta de la terminal")
-                    .clicked()
-                {
-                    self.ir_a(self.de_la_terminal.clone());
-                }
-            }
-            let completa = self.raiz.to_string_lossy();
-            let nombre = self.raiz.file_name().map(|n| n.to_string_lossy());
-            let nombre = nombre.unwrap_or_else(|| completa.clone());
-            let texto = egui::RichText::new(nombre).color(paleta.texto);
-            ui.add(egui::Label::new(texto).truncate().selectable(false))
-                .on_hover_text(completa);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let raiz = self.raiz.clone();
+                ui.menu_button(egui_phosphor::regular::DOTS_THREE, |ui| {
+                    self.opciones(ui, &raiz, None, &mut salida);
+                })
+                .response
+                .on_hover_text("Opciones de esta carpeta");
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add_space(4.0);
+                    self.tramos(ui, paleta, &mut destino);
+                });
+            });
         });
+        if self.raiz != self.de_la_terminal {
+            let texto = format!(
+                "{}  Volver a {}",
+                egui_phosphor::regular::ARROW_U_UP_LEFT,
+                nombre_de(&self.de_la_terminal)
+            );
+            let volver = ui.add(egui::Button::new(texto).truncate());
+            if volver.on_hover_text("La carpeta de la terminal").clicked() {
+                destino = Some(self.de_la_terminal.clone());
+            }
+        }
+        if let Some(destino) = destino {
+            self.ir_a(destino);
+        }
         ui.add_space(4.0);
+        salida
+    }
+
+    /// Las últimas carpetas de la ruta que quepan; la que se muestra va siempre, cortada si hace falta.
+    fn tramos(&self, ui: &mut egui::Ui, paleta: &Paleta, destino: &mut Option<PathBuf>) {
+        const SEPARACION: f32 = 16.0;
+        let ancho = |texto: &str| {
+            recortado(ui, texto, 13.0, paleta.texto, f32::INFINITY)
+                .size()
+                .x
+        };
+        let mut libre = ui.available_width() - ancho(&nombre_de(&self.raiz));
+        let mut superiores = Vec::new();
+        for carpeta in self.raiz.ancestors().skip(1) {
+            let nombre = nombre_de(carpeta);
+            libre -= ancho(&nombre) + SEPARACION;
+            if libre < 0.0 || nombre.is_empty() {
+                break;
+            }
+            superiores.push((carpeta.to_owned(), nombre));
+        }
+        for (carpeta, nombre) in superiores.into_iter().rev() {
+            let texto = egui::RichText::new(nombre).size(13.0);
+            let boton = egui::Button::new(texto.color(paleta.texto_tenue)).frame(false);
+            let resp = ui.add(boton).on_hover_text(carpeta.to_string_lossy());
+            if resp.clicked() {
+                *destino = Some(carpeta);
+            }
+            ui.label(
+                egui::RichText::new(egui_phosphor::regular::CARET_RIGHT)
+                    .size(9.0)
+                    .color(paleta.texto_tenue),
+            );
+        }
+        let actual = egui::RichText::new(nombre_de(&self.raiz)).size(13.0);
+        ui.add(
+            egui::Label::new(actual.color(paleta.texto))
+                .truncate()
+                .selectable(false),
+        )
+        .on_hover_text(self.raiz.to_string_lossy());
+    }
+
+    /// Lo que se puede hacer con una carpeta o, si se da, con un `archivo` de ella. Devuelve si se
+    /// pidió entrar en la carpeta.
+    fn opciones(
+        &self,
+        ui: &mut egui::Ui,
+        carpeta: &Path,
+        archivo: Option<&Path>,
+        salida: &mut Option<Salida>,
+    ) -> bool {
+        ui.set_min_width(200.0);
+        let entrar = archivo.is_none()
+            && carpeta != self.raiz
+            && ui
+                .button("Entrar aquí")
+                .on_hover_text("También con doble clic")
+                .clicked();
+        let ir = ui.add_enabled(
+            self.terminal_libre.is_ok(),
+            egui::Button::new("Ir aquí en esta terminal"),
+        );
+        let ir = match self.terminal_libre {
+            Err(motivo) => ir.on_disabled_hover_text(motivo),
+            Ok(()) => ir,
+        };
+        if ir.clicked() {
+            *salida = Some(Salida::IrACarpeta(carpeta.to_owned()));
+        }
+        if ui.button("Abrir una terminal aquí").clicked() {
+            *salida = Some(Salida::TerminalEn(carpeta.to_owned()));
+        }
+        if ui.button("Copiar la ruta").clicked() {
+            let ruta = archivo.unwrap_or(carpeta).to_string_lossy().into_owned();
+            *salida = Some(Salida::Copiar(ruta));
+        }
+        entrar
     }
 
     fn rama(
@@ -156,7 +260,9 @@ impl Explorador {
         for entrada in entradas.iter() {
             let abierta = entrada.es_carpeta && self.abiertas.contains(&entrada.ruta);
             let resp = fila(ui, paleta, entrada, nivel, abierta);
-            if resp.clicked() {
+            if resp.double_clicked() && entrada.es_carpeta {
+                self.ir_a(entrada.ruta.clone());
+            } else if resp.clicked() {
                 if !entrada.es_carpeta {
                     *salida = Some(Salida::Abrir(Destino::Archivo {
                         ruta: entrada.ruta.clone(),
@@ -176,26 +282,21 @@ impl Explorador {
             if !ui.is_rect_visible(resp.rect) {
                 continue;
             }
+            let (de_quien, archivo) = if entrada.es_carpeta {
+                (entrada.ruta.as_path(), None)
+            } else {
+                (carpeta, Some(entrada.ruta.as_path()))
+            };
             // Bajo la fila y no en el puntero, como el de las pestañas.
             let donde = resp.rect.left_bottom() + egui::vec2(sangria(nivel) + 34.0, 0.0);
-            let menu = egui::Popup::context_menu(&resp).at_position(donde);
-            menu.show(|ui| {
-                ui.set_min_width(180.0);
-                if ui.button("Abrir una terminal aquí").clicked() {
-                    let aqui = if entrada.es_carpeta {
-                        &entrada.ruta
-                    } else {
-                        carpeta
-                    };
-                    *salida = Some(Salida::TerminalEn(aqui.to_owned()));
-                    ui.close();
+            let clic_derecho = egui::Popup::context_menu(&resp).at_position(donde);
+            let boton = boton_de_opciones(ui, paleta, &resp);
+            for menu in [clic_derecho, egui::Popup::menu(&boton)] {
+                let elegida = menu.show(|ui| self.opciones(ui, de_quien, archivo, salida));
+                if elegida.is_some_and(|e| e.inner) {
+                    self.ir_a(entrada.ruta.clone());
                 }
-                if ui.button("Copiar la ruta").clicked() {
-                    let ruta = entrada.ruta.to_string_lossy().into_owned();
-                    *salida = Some(Salida::Copiar(ruta));
-                    ui.close();
-                }
-            });
+            }
         }
         if fuera > 0 {
             nota(ui, &format!("y {fuera} más"));
@@ -205,6 +306,37 @@ impl Explorador {
 
 fn sangria(nivel: usize) -> f32 {
     4.0 + nivel as f32 * 14.0
+}
+
+/// «⋯» a la derecha de la fila: se ve al pasar el mouse o con su menú abierto.
+fn boton_de_opciones(ui: &egui::Ui, paleta: &Paleta, fila: &egui::Response) -> egui::Response {
+    let zona = fila.rect.with_min_x(fila.rect.max.x - ANCHO_OPCIONES);
+    let boton = ui.interact(zona, fila.id.with("opciones"), egui::Sense::CLICK);
+    let abierto = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&boton));
+    if fila.contains_pointer() || abierto {
+        let ui = ui.painter();
+        ui.rect_filled(zona, 4.0, paleta.superficie_2);
+        ui.text(
+            zona.center(),
+            egui::Align2::CENTER_CENTER,
+            egui_phosphor::regular::DOTS_THREE,
+            egui::FontId::proportional(15.0),
+            if boton.hovered() || abierto {
+                paleta.texto
+            } else {
+                paleta.texto_tenue
+            },
+        );
+    }
+    boton
+}
+
+/// Nombre de la carpeta, o la unidad si es la raíz del disco.
+fn nombre_de(carpeta: &Path) -> String {
+    match carpeta.file_name() {
+        Some(nombre) => nombre.to_string_lossy().into_owned(),
+        None => carpeta.to_string_lossy().into_owned(),
+    }
 }
 
 fn fila(
@@ -222,7 +354,7 @@ fn fila(
     if !ui.is_rect_visible(rect) {
         return resp;
     }
-    if resp.hovered() || resp.context_menu_opened() {
+    if resp.contains_pointer() || resp.context_menu_opened() {
         ui.painter().rect_filled(rect, 4.0, paleta.superficie_2);
     }
     let x = rect.min.x + sangria(nivel);
@@ -263,8 +395,13 @@ fn fila(
     let inicio = x + 34.0;
     let nombre = recortado(ui, &entrada.nombre, 13.0, color, rect.max.x - 6.0 - inicio);
     let donde = egui::pos2(inicio, rect.center().y - nombre.size().y / 2.0);
+    let cortado = nombre.elided;
     ui.painter().galley(donde, nombre, color);
-    resp
+    if cortado {
+        resp.on_hover_text(&entrada.nombre)
+    } else {
+        resp
+    }
 }
 
 /// Primero las carpetas, y cada grupo por nombre sin distinguir mayúsculas.
@@ -295,4 +432,83 @@ fn contenido_de(carpeta: &Path) -> Contenido {
     let fuera = entradas.len().saturating_sub(MAXIMO);
     entradas.truncate(MAXIMO);
     Some((entradas.into(), fuera))
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+
+    /// Un cuadro con esos eventos; devuelve el cursor y lo que se pidió.
+    fn cuadro(
+        ctx: &egui::Context,
+        explorador: &mut Explorador,
+        tiempo: f64,
+        eventos: Vec<egui::Event>,
+    ) -> (egui::CursorIcon, Option<Salida>) {
+        let entrada = egui::RawInput {
+            time: Some(tiempo),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(300.0, 400.0),
+            )),
+            events: eventos,
+            ..Default::default()
+        };
+        let mut salida = None;
+        let paleta = super::super::tema::paleta_actual(ctx);
+        let mut fin = ctx.run_ui(entrada, |ui| {
+            // Sin tocar el disco: el contenido ya está leído.
+            explorador.consultado = Some(Instant::now());
+            salida = explorador.mostrar(ui, &paleta);
+        });
+        fin.textures_delta.clear();
+        (fin.platform_output.cursor_icon, salida)
+    }
+
+    #[test]
+    fn doble_clic_entra_en_la_carpeta_y_lo_pulsable_muestra_la_manito() {
+        let ctx = egui::Context::default();
+        super::super::tema::mostrar_lo_pulsable(&ctx);
+        let (raiz, dentro) = (PathBuf::from("base"), PathBuf::from("base").join("dentro"));
+        let entrada = Entrada {
+            nombre: "dentro".to_owned(),
+            ruta: dentro.clone(),
+            es_carpeta: true,
+        };
+        let mut explorador = Explorador::default();
+        explorador.seguir("base");
+        explorador
+            .leidas
+            .insert(raiz.clone(), Some((Arc::from([entrada]), 0)));
+        cuadro(&ctx, &mut explorador, 0.0, Vec::new());
+        // La fila, debajo de la cabecera.
+        let fila = (20..100)
+            .step_by(4)
+            .map(|y| egui::pos2(60.0, y as f32))
+            .enumerate()
+            .find(|(i, p)| {
+                let mover = vec![egui::Event::PointerMoved(*p)];
+                cuadro(&ctx, &mut explorador, 1.0 + *i as f64 / 10.0, mover);
+                let icono = cuadro(&ctx, &mut explorador, 1.05 + *i as f64 / 10.0, vec![]).0;
+                icono == egui::CursorIcon::PointingHand
+            })
+            .map(|(_, p)| p)
+            .expect("la fila muestra la manito");
+        let boton = |pressed| egui::Event::PointerButton {
+            pos: fila,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for (i, pulsado) in [true, false, true, false].into_iter().enumerate() {
+            let tiempo = 5.0 + i as f64 * 0.05;
+            cuadro(&ctx, &mut explorador, tiempo, vec![boton(pulsado)]);
+        }
+        assert_eq!(explorador.raiz, dentro);
+        // Más abajo no hay nada que pulsar.
+        let vacio = vec![egui::Event::PointerMoved(egui::pos2(60.0, 390.0))];
+        cuadro(&ctx, &mut explorador, 6.0, vacio);
+        let icono = cuadro(&ctx, &mut explorador, 6.1, Vec::new()).0;
+        assert_eq!(icono, egui::CursorIcon::Default);
+    }
 }

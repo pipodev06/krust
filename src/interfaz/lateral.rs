@@ -135,6 +135,8 @@ pub enum Salida {
     AbrirEn(Editor, PathBuf, Option<u32>),
     MostrarEnCarpeta(PathBuf),
     NuevaPestana(Perfil),
+    /// Llevar la terminal con foco a esa carpeta.
+    IrACarpeta(PathBuf),
     /// Una terminal nueva en esa carpeta.
     TerminalEn(PathBuf),
     /// Texto para el portapapeles (el hash de un commit).
@@ -146,7 +148,7 @@ pub enum Salida {
 pub struct Lateral {
     pub visible: bool,
     vista: Vista,
-    explorador: Explorador,
+    pub explorador: Explorador,
     alcance: Arc<Mutex<HashMap<String, Alcance>>>,
     sondeado: HashMap<String, Instant>,
     /// Último estado de git consultado en segundo plano.

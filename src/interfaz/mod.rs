@@ -351,6 +351,7 @@ impl AplicacionKrust {
             primera_vez,
         } = inicio;
         tema::aplicar(contexto, &configuracion);
+        tema::mostrar_lo_pulsable(contexto);
         // El zoom de la fuente lo manejamos nosotros; el de egui escalaría toda la interfaz.
         contexto.options_mut(|o| o.zoom_with_keyboard = false);
         if let Some(error) = cargar_fuente(contexto, &configuracion.fuente) {
@@ -1915,6 +1916,9 @@ impl AplicacionKrust {
     /// Usa una configuración cuyos colores y fuente ya se aplicaron, comunes a todas las ventanas.
     fn tomar_configuracion(&mut self, nueva: Configuracion) {
         self.atajos = Tabla::nueva(&nueva.atajos);
+        for panel in self.paneles.values_mut() {
+            panel.actualizar_atajos(&nueva);
+        }
         self.configuracion = nueva;
         self.perfiles = None;
     }
@@ -2157,6 +2161,10 @@ impl AplicacionKrust {
         }
         let enfocado = self.pestanas[self.activa].enfocado;
         let filas = std::mem::take(&mut self.filas);
+        self.lateral.explorador.terminal_libre = match self.paneles.get(&enfocado) {
+            Some(panel) => panel.puede_ir_a_otra_carpeta(),
+            None => Err("Ve antes a la terminal."),
+        };
         if let Some(panel) = self.paneles.get(&enfocado) {
             let inicial = panel.carpeta().unwrap_or_default();
             self.lateral.refrescar(&ctx, &panel.grilla, &inicial);
@@ -2229,6 +2237,20 @@ impl AplicacionKrust {
                 }
             }
             Some(lateral::Salida::NuevaPestana(perfil)) => self.nueva_pestana_con(ctx, perfil),
+            Some(lateral::Salida::IrACarpeta(carpeta)) => {
+                let enfocado = self.pestanas[self.activa].enfocado;
+                let carpeta = carpeta.to_string_lossy().into_owned();
+                let resultado = if !panel::es_carpeta_local(&carpeta) {
+                    Err("Esa carpeta ya no está en este equipo.")
+                } else if let Some(panel) = self.paneles.get_mut(&enfocado) {
+                    panel.ir_a_carpeta(&carpeta)
+                } else {
+                    Ok(())
+                };
+                if let Err(motivo) = resultado {
+                    self.mostrar_nota(ctx, motivo);
+                }
+            }
             Some(lateral::Salida::TerminalEn(carpeta)) => {
                 let perfil = self.configuracion.perfil_por_defecto();
                 let carpeta = carpeta.to_string_lossy().into_owned();
@@ -2356,6 +2378,7 @@ impl AplicacionKrust {
                                 egui::Id::unique(("pestana", self.pestanas[i].id)),
                                 egui::Sense::CLICK | egui::Sense::DRAG,
                             );
+                            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                             rects_pestanas.push(rect);
                             if activa && mostrar_activa {
                                 ui.scroll_to_rect(rect, None);

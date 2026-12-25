@@ -236,7 +236,11 @@ fn botones(
             .interact(
                 Rect::from_center_size(centro, vec2(lado, fila.height())),
                 ui.scope_id().with(("bloque", indice, icono)),
-                egui::Sense::CLICK,
+                if pedido.is_some() {
+                    egui::Sense::CLICK
+                } else {
+                    egui::Sense::hover()
+                },
             )
             .on_hover_text(ayuda);
         let color = match (&pedido, respuesta.hovered()) {
