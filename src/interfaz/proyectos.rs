@@ -2,6 +2,7 @@
 
 use eframe::egui;
 
+use super::dialogo;
 use crate::proyectos::{self, Proyecto, limpiar_nombre, mismo_nombre};
 use crate::sesion::PestanaGuardada;
 
@@ -59,28 +60,23 @@ impl Dialogo {
         }
     }
 
-    pub fn mostrar(&mut self, ctx: &egui::Context) -> Resultado {
-        // Con el foco en un botón, Intro es suyo: puede ser «Cancelar».
-        let en_boton = ctx.memory(|m| m.focused().is_some()) && !ctx.text_edit_focused();
-        let (intro, escape) = ctx.input_mut(|i| {
-            (
-                !en_boton && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
-                i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
-            )
-        });
-        if escape {
-            return Resultado::Cerrar;
-        }
+    pub fn mostrar(&mut self, ctx: &egui::Context, zona: egui::Rect) -> Resultado {
         match self {
-            Self::Guardar { .. } => self.mostrar_guardar(ctx, intro),
+            Self::Guardar { .. } => self.mostrar_guardar(ctx, zona),
             Self::Quitar(nombre) => {
-                let mensaje = format!("El proyecto «{nombre}» se quitará de la lista.");
-                match ventana(ctx, "Quitar proyecto", "Quitar", true, |ui| {
-                    ui.label(mensaje);
+                let titulo = format!("¿Quitar «{nombre}»?");
+                let dialogo = dialogo::Dialogo {
+                    titulo: &titulo,
+                    aceptar: "Quitar",
+                    peligro: true,
+                    ..Default::default()
+                };
+                match dialogo.mostrar(ctx, zona, |ui| {
+                    ui.label("Sale de la lista de proyectos. Sus carpetas no se tocan.");
                 }) {
+                    None => Resultado::Abierto,
                     Some(false) => Resultado::Cerrar,
-                    None if !intro => Resultado::Abierto,
-                    _ => match proyectos::quitar(nombre) {
+                    Some(true) => match proyectos::quitar(nombre) {
                         Ok(()) => Resultado::Hecho(format!("Se quitó el proyecto «{nombre}».")),
                         Err(error) => Resultado::Fallo(error),
                     },
@@ -89,7 +85,7 @@ impl Dialogo {
         }
     }
 
-    fn mostrar_guardar(&mut self, ctx: &egui::Context, intro: bool) -> Resultado {
+    fn mostrar_guardar(&mut self, ctx: &egui::Context, zona: egui::Rect) -> Resultado {
         let Self::Guardar {
             nombre,
             pestana,
@@ -103,56 +99,51 @@ impl Dialogo {
         let limpio = limpiar_nombre(nombre);
         let existe = existentes.iter().any(|p| mismo_nombre(&p.nombre, &limpio));
         let boton = if existe { "Reemplazar" } else { "Guardar" };
-        let decision = ventana(
-            ctx,
-            "Guardar como proyecto",
-            boton,
-            !limpio.is_empty(),
-            |ui| {
-                let campo = ui.add(
-                    egui::TextEdit::singleline(nombre)
-                        .hint_text("Nombre")
-                        .desired_width(360.0),
-                );
-                if ctx.memory(|m| m.focused().is_none()) {
-                    campo.request_focus();
-                }
-                ui.add_space(8.0);
-                ui.weak("Comando con el que empieza cada panel (opcional)");
-                egui::ScrollArea::vertical()
-                    .max_height(280.0)
-                    .show(ui, |ui| {
-                        for panel in paneles.iter_mut() {
-                            ui.add_space(4.0);
-                            ui.label(&panel.descripcion);
-                            if panel.admite_comando {
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut panel.comando)
-                                        .hint_text("pnpm dev")
-                                        .font(egui::TextStyle::Monospace)
-                                        .desired_width(360.0),
-                                );
-                            } else {
-                                ui.weak("Se conecta al pulsar Intro.");
-                            }
-                        }
-                    });
-                ui.add_space(4.0);
-                ui.weak("Se guardan sin cifrar: no escribas contraseñas.");
-                if let Some(error) = error {
-                    ui.colored_label(ui.visuals().error_fg_color, error.as_str());
-                }
-            },
-        );
-        let guardar = match decision {
-            Some(guardar) => guardar,
-            None => intro && !limpio.is_empty(),
+        let dialogo = dialogo::Dialogo {
+            titulo: "Guardar como proyecto",
+            aceptar: boton,
+            listo: !limpio.is_empty(),
+            ..Default::default()
         };
-        if decision == Some(false) {
-            return Resultado::Cerrar;
-        }
-        if !guardar {
-            return Resultado::Abierto;
+        let decision = dialogo.mostrar(ctx, zona, |ui| {
+            let campo = ui.add(
+                egui::TextEdit::singleline(nombre)
+                    .hint_text("Nombre")
+                    .desired_width(f32::INFINITY),
+            );
+            if ctx.memory(|m| m.focused().is_none()) {
+                campo.request_focus();
+            }
+            ui.add_space(8.0);
+            ui.weak("Comando con el que empieza cada panel (opcional)");
+            egui::ScrollArea::vertical()
+                .max_height((zona.height() - 240.0).clamp(80.0, 280.0))
+                .show(ui, |ui| {
+                    for panel in paneles.iter_mut() {
+                        ui.add_space(4.0);
+                        ui.label(&panel.descripcion);
+                        if panel.admite_comando {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut panel.comando)
+                                    .hint_text("pnpm dev")
+                                    .font(egui::TextStyle::Monospace)
+                                    .desired_width(f32::INFINITY),
+                            );
+                        } else {
+                            ui.weak("Se conecta al pulsar Intro.");
+                        }
+                    }
+                });
+            ui.add_space(4.0);
+            ui.weak("Se guardan sin cifrar: no escribas contraseñas.");
+            if let Some(error) = error {
+                ui.colored_label(ui.visuals().error_fg_color, error.as_str());
+            }
+        });
+        match decision {
+            None => return Resultado::Abierto,
+            Some(false) => return Resultado::Cerrar,
+            Some(true) => {}
         }
         let proyecto = Proyecto {
             nombre: limpio.clone(),
@@ -171,31 +162,4 @@ impl Dialogo {
             }
         }
     }
-}
-
-/// Ventana con un botón de aceptar y otro de cancelar. `None` si no se pulsó ninguno.
-pub(super) fn ventana(
-    ctx: &egui::Context,
-    titulo: &str,
-    aceptar: &str,
-    listo: bool,
-    contenido: impl FnOnce(&mut egui::Ui),
-) -> Option<bool> {
-    let mut decision = None;
-    super::tema::ventana(ctx, titulo)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-        .show(ctx, |ui| {
-            contenido(ui);
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if ui.add_enabled(listo, egui::Button::new(aceptar)).clicked() {
-                    decision = Some(true);
-                }
-                if ui.button("Cancelar").clicked() {
-                    decision = Some(false);
-                }
-            });
-        });
-    decision
 }

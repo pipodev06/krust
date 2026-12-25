@@ -11,6 +11,7 @@ mod busqueda;
 mod comandos;
 mod comparar;
 mod consulta;
+mod dialogo;
 mod disposicion;
 mod enlaces;
 mod entrada;
@@ -46,6 +47,7 @@ use crate::sesion::{Guardian, NodoGuardado, PestanaGuardada, Sesion};
 use agentes::Cuenta;
 use atajos::{Orden, Tabla};
 use consulta::Consulta;
+use dialogo::Dialogo;
 use disposicion::{Eje, Nodo};
 use enlaces::Destino;
 use panel::Actividad;
@@ -158,7 +160,9 @@ pub struct AplicacionKrust {
     proyectos: Vec<Proyecto>,
     dialogo_proyecto: Option<proyectos::Dialogo>,
     /// Programas que cuelgan de los shells al pedir cerrar, para mostrarlos en el aviso.
-    programas_en_uso: Vec<String>,
+    en_uso: Vec<EnUso>,
+    /// La confirmación pendiente es de una pestaña que no se ve.
+    confirmacion_oculta: bool,
     /// El usuario la cerró y, si hacía falta, lo confirmó.
     cerrada: bool,
     /// Hay más ventanas de Krust abiertas.
@@ -187,6 +191,32 @@ pub struct AplicacionKrust {
     salto: Option<usize>,
     /// La ventana está minimizada o tapada: sus paneles despiertan a la principal.
     oculta: bool,
+}
+
+/// Lo que hay en uso en una pestaña.
+struct EnUso {
+    pestana: String,
+    /// Vacío si solo hay salida escribiéndose o una conexión.
+    programas: Vec<String>,
+}
+
+impl EnUso {
+    fn que(&self) -> String {
+        if self.programas.is_empty() {
+            "en uso".to_owned()
+        } else {
+            self.programas.join(", ")
+        }
+    }
+}
+
+/// Dónde se centran los diálogos.
+#[derive(Clone, Copy)]
+struct Zonas {
+    /// Todo menos la barra de pestañas, para que la ventana se pueda seguir moviendo.
+    ventana: egui::Rect,
+    /// El contenido de la pestaña activa.
+    pestana: egui::Rect,
 }
 
 /// Qué se quiere cerrar cuando se pide confirmación.
@@ -314,7 +344,8 @@ impl AplicacionKrust {
             renombrando: None,
             proyectos: Vec::new(),
             dialogo_proyecto: None,
-            programas_en_uso: Vec::new(),
+            en_uso: Vec::new(),
+            confirmacion_oculta: false,
             cerrada: false,
             hay_otras: false,
             mudanza: None,
@@ -767,19 +798,34 @@ impl AplicacionKrust {
 
     /// Alguno de los paneles tiene algo que perder: salida reciente, pantalla completa, SSH o un
     /// programa en marcha dentro del shell (por ejemplo `claude` esperando en su prompt).
-    /// Deja en `programas_en_uso` los nombres de esos programas.
+    /// Deja en `en_uso` esos programas, por pestaña.
     fn hay_algo_en_uso(&mut self, ids: &[usize]) -> bool {
-        let paneles: Vec<&Panel> = ids.iter().filter_map(|id| self.paneles.get(id)).collect();
-        let ocupado = paneles.iter().any(|p| p.ocupado());
-        let pids: Vec<u32> = paneles.iter().filter_map(|p| p.pid()).collect();
-        let mut nombres: Vec<String> = crate::pty::programas_hijos(&pids)
-            .into_values()
-            .flatten()
-            .collect();
-        nombres.sort();
-        nombres.dedup();
-        self.programas_en_uso = nombres;
-        ocupado || !self.programas_en_uso.is_empty()
+        let paneles = ids.iter().filter_map(|id| self.paneles.get(id));
+        let pids: Vec<u32> = paneles.filter_map(|p| p.pid()).collect();
+        let hijos = crate::pty::programas_hijos(&pids);
+        let mut en_uso = Vec::new();
+        for pestana in &self.pestanas {
+            let mut ocupada = false;
+            let mut programas = Vec::new();
+            for id in pestana.nodo.hojas() {
+                let Some(panel) = self.paneles.get(&id).filter(|_| ids.contains(&id)) else {
+                    continue;
+                };
+                ocupada |= panel.ocupado();
+                let suyos = panel.pid().and_then(|pid| hijos.get(&pid));
+                programas.extend(suyos.into_iter().flatten().cloned());
+            }
+            programas.sort();
+            programas.dedup();
+            if ocupada || !programas.is_empty() {
+                en_uso.push(EnUso {
+                    pestana: self.titulo_de(pestana),
+                    programas,
+                });
+            }
+        }
+        self.en_uso = en_uso;
+        !self.en_uso.is_empty()
     }
 
     /// Cierra el panel, o pide confirmación si tiene algo en uso.
@@ -795,6 +841,8 @@ impl AplicacionKrust {
         let ids = self.pestanas[indice].nodo.hojas();
         if self.configuracion.confirmar_cierre && self.hay_algo_en_uso(&ids) {
             self.confirmacion = Some(Confirmacion::Pestana(self.pestanas[indice].id));
+            // La pregunta sale en su pestaña.
+            self.activa = indice;
         } else {
             self.cerrar_pestana(ctx, indice);
         }
@@ -820,64 +868,92 @@ impl AplicacionKrust {
         }
     }
 
-    /// Diálogo «¿Cerrar?»; Intro confirma y Escape cancela.
-    fn mostrar_confirmacion(&mut self, ctx: &egui::Context) {
+    /// La confirmación pendiente se ve: es de toda la ventana o de la pestaña activa.
+    fn hay_confirmacion_a_la_vista(&self) -> bool {
+        let Some(activa) = self.pestanas.get(self.activa) else {
+            return false;
+        };
+        match self.confirmacion {
+            None => false,
+            Some(Confirmacion::Ventana) => true,
+            Some(Confirmacion::Pestana(id)) => activa.id == id,
+            Some(Confirmacion::Panel(id)) => activa.nodo.hojas().contains(&id),
+        }
+    }
+
+    /// Diálogo «¿Cerrar?»; Intro confirma y Escape cancela. El de una pestaña solo sale en ella.
+    fn mostrar_confirmacion(&mut self, ctx: &egui::Context, zonas: Zonas) {
+        /// Pestañas que se nombran al cerrar la ventana.
+        const MAX_PESTANAS: usize = 6;
         let Some(que) = self.confirmacion else {
             return;
         };
         // Lo que se iba a cerrar pudo terminar solo mientras el aviso estaba abierto.
-        let sigue_abierto = match que {
-            Confirmacion::Ventana => true,
-            Confirmacion::Pestana(id) => self.posicion_de(id).is_some(),
-            Confirmacion::Panel(id) => self.paneles.contains_key(&id),
+        let ids: Vec<usize> = match que {
+            Confirmacion::Ventana => self.paneles.keys().copied().collect(),
+            Confirmacion::Pestana(id) => self
+                .posicion_de(id)
+                .map(|n| self.pestanas[n].nodo.hojas())
+                .unwrap_or_default(),
+            Confirmacion::Panel(id) if self.paneles.contains_key(&id) => vec![id],
+            Confirmacion::Panel(_) => Vec::new(),
         };
-        if !sigue_abierto {
+        if ids.is_empty() {
             self.confirmacion = None;
             return;
         }
-        let en_marcha = if self.programas_en_uso.is_empty() {
-            String::new()
-        } else {
-            format!(" En marcha: {}.", self.programas_en_uso.join(", "))
-        };
-        let mensaje = match que {
-            Confirmacion::Ventana if self.paneles.len() == 1 => {
-                "La terminal tiene algo en uso. Se cerrará.".to_owned()
-            }
-            Confirmacion::Ventana => format!(
-                "Hay {} terminales abiertas en esta ventana y alguna puede estar en uso. Se cerrarán todas.",
-                self.paneles.len()
-            ),
-            Confirmacion::Pestana(_) => "Esta pestaña tiene algo en uso. Se cerrará.".to_owned(),
-            Confirmacion::Panel(_) => "Este panel tiene algo en uso. Se cerrará.".to_owned(),
-        };
-        let mensaje = format!("{mensaje}{en_marcha}");
-        let etiqueta = match que {
-            Confirmacion::Ventana if self.hay_otras => "Cerrar esta ventana",
-            Confirmacion::Ventana => "Cerrar Krust",
-            _ => "Cerrar",
-        };
-        let mut decision = None;
-        tema::ventana(ctx, "Confirmar cierre")
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .show(ctx, |ui| {
-                ui.label(mensaje);
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button(etiqueta).clicked() {
-                        decision = Some(true);
-                    }
-                    if ui.button("Cancelar").clicked() {
-                        decision = Some(false);
-                    }
-                });
-            });
-        if ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
-            decision = Some(true);
-        } else if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            decision = Some(false);
+        if !self.hay_confirmacion_a_la_vista() {
+            self.confirmacion_oculta = true;
+            return;
         }
+        if std::mem::take(&mut self.confirmacion_oculta) {
+            // Al volver a la pestaña, lo que estaba en marcha pudo cambiar.
+            self.hay_algo_en_uso(&ids);
+        }
+        let titulo = match que {
+            Confirmacion::Ventana if self.hay_otras => "¿Cerrar esta ventana?".to_owned(),
+            Confirmacion::Ventana => "¿Cerrar Krust?".to_owned(),
+            Confirmacion::Pestana(_) => {
+                format!("¿Cerrar «{}»?", self.titulo_de(&self.pestanas[self.activa]))
+            }
+            Confirmacion::Panel(id) => {
+                let nombre = self.paneles.get(&id).map(titulo_panel).unwrap_or_default();
+                format!("¿Cerrar el panel «{nombre}»?")
+            }
+        };
+        let mut lineas = Vec::new();
+        if let Confirmacion::Ventana = que {
+            if ids.len() > 1 {
+                lineas.push(format!("Se cerrarán {} terminales.", ids.len()));
+            }
+            for uso in self.en_uso.iter().take(MAX_PESTANAS) {
+                lineas.push(format!("{}: {}", uso.pestana, uso.que()));
+            }
+            if self.en_uso.len() > MAX_PESTANAS {
+                lineas.push(format!("Y {} más.", self.en_uso.len() - MAX_PESTANAS));
+            }
+        } else if let Some(uso) = self.en_uso.first() {
+            lineas.push(if uso.programas.is_empty() {
+                "Tiene algo en uso.".to_owned()
+            } else {
+                format!("En marcha: {}", uso.que())
+            });
+        }
+        let dialogo = Dialogo {
+            titulo: &titulo,
+            aceptar: "Cerrar",
+            peligro: true,
+            ..Dialogo::default()
+        };
+        let zona = match que {
+            Confirmacion::Ventana => zonas.ventana,
+            _ => zonas.pestana,
+        };
+        let decision = dialogo.mostrar(ctx, zona, |ui| {
+            for linea in lineas {
+                ui.label(linea);
+            }
+        });
         let Some(aceptado) = decision else {
             return;
         };
@@ -1028,34 +1104,21 @@ impl AplicacionKrust {
         self.renombrando = Some((pestana.id, self.titulo_de(pestana)));
     }
 
-    fn mostrar_renombrar(&mut self, ctx: &egui::Context) {
+    fn mostrar_renombrar(&mut self, ctx: &egui::Context, zona: egui::Rect) {
         let Some((id, texto)) = &mut self.renombrando else {
             return;
         };
         let id = *id;
-        let mut decision = None;
-        tema::ventana(ctx, "Renombrar pestaña")
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .show(ctx, |ui| {
-                let campo = ui.add(egui::TextEdit::singleline(texto).desired_width(280.0));
-                campo.request_focus();
-                ui.weak("Déjalo vacío para volver al título automático.");
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Guardar").clicked() {
-                        decision = Some(true);
-                    }
-                    if ui.button("Cancelar").clicked() {
-                        decision = Some(false);
-                    }
-                });
-            });
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
-            decision = Some(true);
-        } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-            decision = Some(false);
-        }
+        let dialogo = Dialogo {
+            titulo: "Renombrar pestaña",
+            aceptar: "Guardar",
+            ..Dialogo::default()
+        };
+        let decision = dialogo.mostrar(ctx, zona, |ui| {
+            let campo = ui.add(egui::TextEdit::singleline(texto).desired_width(f32::INFINITY));
+            campo.request_focus();
+            ui.weak("Déjalo vacío para volver al título automático.");
+        });
         let Some(guardar) = decision else {
             return;
         };
@@ -1247,24 +1310,39 @@ impl AplicacionKrust {
         }
     }
 
-    fn hay_pegado_en_duda(&self) -> bool {
-        self.paneles.values().any(|p| p.pegado_en_duda.is_some())
+    /// Panel de la pestaña activa con un pegado por confirmar. Los de otras esperan a que se vean.
+    fn pegado_en_duda(&self) -> Option<usize> {
+        let hojas = self.pestanas.get(self.activa)?.nodo.hojas();
+        hojas.into_iter().find(|id| {
+            let panel = self.paneles.get(id);
+            panel.is_some_and(|p| p.pegado_en_duda.is_some())
+        })
     }
 
     /// Pregunta antes de pegar algo que parece peligroso. Intro no lo pega sin elegir el botón.
-    fn mostrar_pegado_en_duda(&mut self, ctx: &egui::Context) {
-        let mut paneles = self.paneles.values_mut();
-        let Some(panel) = paneles.find(|p| p.pegado_en_duda.is_some()) else {
+    fn mostrar_pegado_en_duda(&mut self, ctx: &egui::Context, zona: egui::Rect) {
+        let Some(id) = self.pegado_en_duda() else {
+            return;
+        };
+        let Some(panel) = self.paneles.get_mut(&id) else {
             return;
         };
         let Some(duda) = &panel.pegado_en_duda else {
             return;
         };
-        let escape = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-        let decision = proyectos::ventana(ctx, "¿Pegar este comando?", "Pegar", true, |ui| {
-            ui.set_max_width(480.0);
-            let zona = egui::ScrollArea::vertical().max_height(360.0);
-            zona.show(ui, |ui| {
+        let titulo = format!("¿Pegar este comando en «{}»?", titulo_panel(panel));
+        let dialogo = Dialogo {
+            titulo: &titulo,
+            aceptar: "Pegar",
+            peligro: true,
+            intro: false,
+            ancho: 480.0,
+            ..Dialogo::default()
+        };
+        let decision = dialogo.mostrar(ctx, zona, |ui| {
+            let alto = (zona.height() - 180.0).clamp(60.0, 360.0);
+            let lista = egui::ScrollArea::vertical().max_height(alto);
+            lista.show(ui, |ui| {
                 for hallazgo in &duda.hallazgos {
                     let icono = egui_phosphor::regular::WARNING;
                     let titulo = format!("{icono}  {}", hallazgo.tipo.titulo());
@@ -1280,7 +1358,7 @@ impl AplicacionKrust {
                 "No se ejecutará hasta que pulses Intro."
             });
         });
-        if decision.is_none() && !escape {
+        if decision.is_none() {
             return;
         }
         if let Some(duda) = panel.pegado_en_duda.take()
@@ -1290,11 +1368,11 @@ impl AplicacionKrust {
         }
     }
 
-    fn mostrar_dialogo_proyecto(&mut self, ctx: &egui::Context) {
+    fn mostrar_dialogo_proyecto(&mut self, ctx: &egui::Context, zona: egui::Rect) {
         let Some(dialogo) = &mut self.dialogo_proyecto else {
             return;
         };
-        match dialogo.mostrar(ctx) {
+        match dialogo.mostrar(ctx, zona) {
             proyectos::Resultado::Abierto => return,
             proyectos::Resultado::Cerrar => {}
             proyectos::Resultado::Hecho(texto) => self.mostrar_nota(ctx, &texto),
@@ -2290,8 +2368,8 @@ impl AplicacionKrust {
             && self.paleta_comandos.is_none()
             && self.renombrando.is_none()
             && self.dialogo_proyecto.is_none()
-            && !self.hay_pegado_en_duda()
-            && self.confirmacion.is_none()
+            && self.pegado_en_duda().is_none()
+            && !self.hay_confirmacion_a_la_vista()
             && !self.ver_actualizacion
             && !self.lateral.hay_diferencia();
         let apariencia = vista_terminal::Apariencia {
@@ -2504,14 +2582,18 @@ impl AplicacionKrust {
         let paleta = tema::paleta_actual(&ctx);
 
         self.vigilar_cierre_de_ventana(&ctx);
-        let ajustes_abiertos = self.menu_perfiles.is_some()
-            || self.confirmacion.is_some()
+        // Las preguntas de una pestaña no impiden pasar a otra.
+        let de_la_pestana = self.pegado_en_duda().is_some()
+            || (self.hay_confirmacion_a_la_vista()
+                && !matches!(self.confirmacion, Some(Confirmacion::Ventana)));
+        let de_la_ventana = self.menu_perfiles.is_some()
+            || matches!(self.confirmacion, Some(Confirmacion::Ventana))
             || self.ver_actualizacion
             || self.paleta_comandos.is_some()
             || self.renombrando.is_some()
             || self.dialogo_proyecto.is_some()
-            || self.hay_pegado_en_duda()
             || self.lateral.hay_diferencia();
+        let ajustes_abiertos = de_la_pestana || de_la_ventana;
         // Mientras se graba un atajo en Ajustes, las teclas son para él.
         let grabando = self.ajustes.grabando_atajo()
             && self.pestanas.get(self.activa).is_some_and(|p| p.ajustes);
@@ -2521,7 +2603,9 @@ impl AplicacionKrust {
             self.atajos.consumir(&ctx)
         };
         for orden in ordenes {
-            if ajustes_abiertos {
+            let cambia_de_pestana =
+                matches!(orden, Orden::PestanaSiguiente | Orden::PestanaAnterior);
+            if de_la_ventana || (de_la_pestana && !cambia_de_pestana) {
                 break;
             }
             if self.pestanas.is_empty() {
@@ -2568,9 +2652,20 @@ impl AplicacionKrust {
         if self.lateral.visible {
             self.dibujar_lateral(ui, paleta);
         }
-        egui::CentralPanel::default()
+        let central = egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
-            .show(ui, |ui| self.dibujar_paneles(ui, paleta));
+            .show(ui, |ui| {
+                let zona = ui.max_rect();
+                self.dibujar_paneles(ui, paleta);
+                zona
+            })
+            .inner;
+        let mut ventana = ctx.content_rect();
+        ventana.min.y = central.min.y;
+        let zonas = Zonas {
+            ventana,
+            pestana: central,
+        };
         // Cerrar un visor también puede cerrar la última pestaña.
         if self.pestanas.is_empty() {
             return;
@@ -2611,14 +2706,15 @@ impl AplicacionKrust {
             mostrar_destino(&ctx, ventana, ventana.center(), texto, paleta);
         }
         self.mostrar_menu_perfiles(&ctx);
-        self.mostrar_confirmacion(&ctx);
+        self.mostrar_confirmacion(&ctx, zonas);
         if self.ver_actualizacion {
-            self.instalar_actualizacion |= actualizar::mostrar(&ctx, &mut self.ver_actualizacion);
+            self.instalar_actualizacion |=
+                actualizar::mostrar(&ctx, zonas.ventana, &mut self.ver_actualizacion);
         }
         self.mostrar_paleta(&ctx);
-        self.mostrar_renombrar(&ctx);
-        self.mostrar_dialogo_proyecto(&ctx);
-        self.mostrar_pegado_en_duda(&ctx);
+        self.mostrar_renombrar(&ctx, zonas.ventana);
+        self.mostrar_dialogo_proyecto(&ctx, zonas.ventana);
+        self.mostrar_pegado_en_duda(&ctx, zonas.pestana);
         self.lateral.mostrar_diferencia(&ctx, paleta);
         bordes_de_ventana(ui, paleta);
         if !self.pestanas.is_empty() {
