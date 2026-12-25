@@ -10,7 +10,7 @@
 ![Rust 2024](https://img.shields.io/badge/Rust-2024-4F7F78?style=flat-square&labelColor=2D3235)
 ![egui 0.38](https://img.shields.io/badge/egui-0.38-4F7F78?style=flat-square&labelColor=2D3235)
 
-[Descargas](#descargas) · [Funciones](#funciones) · [Cómo funciona](#cómo-funciona) · [Instalación](#instalación) · [Uso](#uso) · [Configuración](#configuración) · [Seguridad](#seguridad)
+[Descargas](#descargas) · [Funciones](#funciones) · [Cómo funciona](#cómo-funciona) · [Instalación](#instalación) · [Uso](#uso) · [Configuración](#configuración) · [Seguridad](#seguridad) · [Participa](#participa)
 
 </div>
 
@@ -31,7 +31,7 @@ Descárgalo de la [última versión](https://github.com/pipodev06/krust/releases
 |---|---|
 | **Pestañas y paneles divididos** · mover una pestaña a otra ventana · **proyectos** que abren sus carpetas y comandos · recuperar la sesión al abrir · perfiles de shell (PowerShell, cmd, Git Bash, WSL) | **Qué hace cada sesión** (trabajando, lista, aviso) · aviso cuando un agente de IA termina o pide permiso, o al acabar un comando largo · **historial de avisos** · **monitor** de CPU y memoria · explorador de archivos, con visor de texto e imágenes |
 | **Git y SSH** | **Herramientas** |
-| **Vista Git** de solo lectura: rama, cambios, árbol de commits y diferencias · **perfiles SSH** leídos de `~/.ssh/config`, con aviso si el servidor responde · telnet y puerto serie | **Paleta de comandos** · búsqueda en el historial · resultado y duración de cada comando, con su salida plegable · enlaces con Ctrl+clic · **editor del prompt** (Starship) · temas (Dracula, Nord, Gruvbox, Tokyo Night, Solarized) |
+| **Vista Git** de solo lectura: rama, cambios, árbol de commits y diferencias · **servidores SSH** propios o de `~/.ssh/config`, con aviso si responden e instalación de tu llave · telnet y puerto serie | **Paleta de comandos** · búsqueda en el historial · resultado y duración de cada comando, con su salida plegable · enlaces con Ctrl+clic · **editor del prompt** (Starship) · temas (Dracula, Nord, Gruvbox, Tokyo Night, Solarized) |
 
 <details>
 <summary>Ajustes</summary>
@@ -178,6 +178,14 @@ recursos/                # icono y JetBrains Mono
 - El instalador no tiene firma digital de Windows, por eso SmartScreen puede advertirlo.
 - Git Bash y WSL no avisan su carpeta actual, así que las pestañas nuevas no la heredan.
 - En Windows 11, «Abrir en Krust» está dentro de «Mostrar más opciones».
+
+## Participa
+
+Krust está abierto a quien quiera sumarse, con código o sin él:
+
+- **Prueba y cuenta:** reporta un error o propón una mejora en [Issues](https://github.com/pipodev06/krust/issues).
+- **Programa:** empieza por la [guía para contribuir](CONTRIBUTING.md). Hace falta ayuda para probarlo en Linux y macOS.
+- **Comparte:** si te sirve, deja una estrella al repositorio.
 
 ## Licencia
 
