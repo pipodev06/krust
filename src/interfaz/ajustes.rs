@@ -7,6 +7,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui;
 
+mod prompt;
+
 use super::atajos;
 use super::enlaces;
 use super::fuentes::{self, Fuente};
@@ -31,6 +33,8 @@ pub enum Resultado {
     Guardada(Box<Configuracion>),
     /// Hay que leer de nuevo el archivo.
     Recargar,
+    /// Mostrar una notificación de prueba.
+    ProbarAviso,
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -38,6 +42,7 @@ enum Seccion {
     #[default]
     Apariencia,
     Terminal,
+    Prompt,
     Comportamiento,
     Perfiles,
     Atajos,
@@ -45,9 +50,10 @@ enum Seccion {
 }
 
 impl Seccion {
-    const TODAS: [(Seccion, &'static str); 6] = [
+    const TODAS: [(Seccion, &'static str); 7] = [
         (Seccion::Apariencia, "Apariencia"),
         (Seccion::Terminal, "Terminal"),
+        (Seccion::Prompt, "Prompt"),
         (Seccion::Comportamiento, "Comportamiento"),
         (Seccion::Perfiles, "Perfiles"),
         (Seccion::Atajos, "Atajos"),
@@ -604,7 +610,12 @@ impl Ajustes {
                     match self.seccion {
                         Seccion::Apariencia => self.apariencia(ui),
                         Seccion::Terminal => self.terminal(ui),
-                        Seccion::Comportamiento => self.comportamiento(ui),
+                        Seccion::Prompt => self.prompt(ui),
+                        Seccion::Comportamiento => {
+                            if self.comportamiento(ui) {
+                                resultado = Some(Resultado::ProbarAviso);
+                            }
+                        }
                         Seccion::Perfiles => self.perfiles(ui),
                         Seccion::Atajos => self.atajos(ui),
                         Seccion::Avanzado => {
@@ -628,7 +639,7 @@ impl Ajustes {
             return None;
         }
         self.mirado = Some(Instant::now());
-        if self.seccion == Seccion::Avanzado {
+        if self.seccion == Seccion::Prompt {
             self.starship = pasos_de_starship();
         }
         let fecha = fecha_del_archivo();
@@ -1134,7 +1145,9 @@ impl Ajustes {
         });
     }
 
-    fn comportamiento(&mut self, ui: &mut egui::Ui) {
+    /// Con `true`, el usuario pidió una notificación de prueba.
+    fn comportamiento(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut probar = false;
         ui.heading("Comportamiento");
         ui.add_space(8.0);
         egui::Grid::new("comportamiento")
@@ -1167,10 +1180,27 @@ impl Ajustes {
                 ui.end_row();
 
                 ui.label("Avisos");
-                ui.checkbox(
-                    &mut b.avisos,
-                    "Notificar cuando un agente termina o pide permiso y Krust está detrás",
-                );
+                ui.vertical(|ui| {
+                    ui.checkbox(
+                        &mut b.avisos,
+                        "Notificar cuando un agente termina o pide permiso y Krust está detrás",
+                    );
+                    ui.horizontal(|ui| {
+                        ui.add_enabled_ui(b.avisos, |ui| {
+                            ui.label("También los comandos de más de");
+                            ui.add(
+                                egui::DragValue::new(&mut b.aviso_de_comando)
+                                    .range(0..=86_400)
+                                    .suffix(" s"),
+                            )
+                            .on_hover_text("Con 0 no se avisa de los comandos");
+                        });
+                    });
+                    probar = ui
+                        .button("Probar notificación")
+                        .on_hover_text("Si no aparece, revisa el modo No interrumpir del sistema")
+                        .clicked();
+                });
                 ui.end_row();
 
                 ui.label("Pegar comandos");
@@ -1213,11 +1243,13 @@ impl Ajustes {
             b.confirmar_cierre = d.confirmar_cierre;
             b.permitir_osc52 = d.permitir_osc52;
             b.avisos = d.avisos;
+            b.aviso_de_comando = d.aviso_de_comando;
             b.visor = d.visor;
             b.revisar_pegado = d.revisar_pegado;
             b.vigilar_procesos = d.vigilar_procesos;
             b.editor = d.editor;
         });
+        probar
     }
 
     fn perfiles(&mut self, ui: &mut egui::Ui) {
@@ -1572,52 +1604,6 @@ impl Ajustes {
                 }
             });
         });
-        ui.add_space(16.0);
-        ui.heading("Prompt con estilo (Starship)");
-        ui.add_space(4.0);
-        ui.label(
-            "Starship da un prompt tipo Powerlevel10k en PowerShell, cmd, bash y zsh. \
-             Usa una Nerd Font (la incluida lo es) y ejecuta los pasos que falten, en orden:",
-        );
-        ui.add_space(8.0);
-        ui.checkbox(
-            &mut self.borrador.usar_starship,
-            "Usar Starship en PowerShell dentro de Krust",
-        );
-        ui.weak("Solo cambia Krust, en las pestañas nuevas. Fuera de Krust manda tu $PROFILE.");
-        if let Some(ruta) = estilo_de_starship().filter(|r| r.is_file()) {
-            ui.add_space(6.0);
-            if ui.button("Personalizar starship.toml").clicked() {
-                let destino = enlaces::Destino::Archivo {
-                    ruta,
-                    linea: None,
-                    columna: None,
-                };
-                if let Err(error) = enlaces::abrir(&destino, &self.borrador.editor) {
-                    self.mensaje = Some(error);
-                }
-            }
-        }
-        let shell = std::env::var("SHELL").unwrap_or_default();
-        let pasos = guia_de_starship(std::env::consts::OS, &shell);
-        for ((que, orden), hecho) in pasos.into_iter().zip(self.starship) {
-            ui.add_space(8.0);
-            if hecho {
-                ui.colored_label(
-                    ui.visuals().text_color(),
-                    format!("{}  {que}: hecho", egui_phosphor::regular::CHECK_CIRCLE),
-                );
-                if que == ACTIVAR_FUERA {
-                    ui.weak("Para tenerlo solo en Krust, quítalo de tu perfil con esta orden:");
-                    orden_copiable(ui, DESACTIVAR_FUERA);
-                }
-            } else {
-                ui.label(format!("{}  {que}", egui_phosphor::regular::CIRCLE));
-                orden_copiable(ui, &orden);
-            }
-        }
-        ui.add_space(8.0);
-        ui.weak("Krust no toca los archivos de tu shell: esas líneas las ejecutas tú. El cambio se ve en las pestañas nuevas.");
         resultado
     }
 }

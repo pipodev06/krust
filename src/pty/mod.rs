@@ -734,6 +734,11 @@ fn comando_shell(
     } else {
         comando.env_remove("KRUST_AVISA");
     }
+    if integracion.prompt_propio
+        && let Some(ruta) = crate::configuracion::prompt::Prompt::ruta().filter(|r| r.is_file())
+    {
+        comando.env("STARSHIP_CONFIG", ruta);
+    }
     let propio = std::path::Path::new(directorio.trim());
     if !directorio.trim().is_empty() && propio.is_dir() {
         comando.cwd(propio);
@@ -773,6 +778,8 @@ pub struct Integracion {
     pub avisar: bool,
     /// Usa el prompt de Starship en PowerShell, lo active o no el perfil del usuario.
     pub starship: bool,
+    /// Starship usa el prompt elegido en Ajustes y no el del usuario.
+    pub prompt_propio: bool,
     /// Krust notifica lo que hacen los agentes: sus propios avisos (hooks) pueden callar.
     pub avisa_de_agentes: bool,
 }
@@ -796,6 +803,9 @@ Set-PSReadLineOption -ContinuationPrompt '>> ' -ExtraPromptLineCount 0 } }; ";
 /// Script de PowerShell que envuelve el `prompt` del usuario para anunciar la carpeta
 /// actual (OSC 9;9) y las marcas de prompt (OSC 133) antes de cada línea de comandos, y la lectura
 /// de la línea para anunciar cuándo empieza a ejecutarse. No modifica ningún archivo.
+///
+/// Al abrir no hay nada que separar: del primer prompt se quita la línea en blanco inicial, y se le
+/// descuenta a PSReadLine, que cuenta las que ocupa.
 // El `Write-Error` silencioso devuelve a `$?` su valor, que el prompt del usuario puede mostrar.
 const SCRIPT_POWERSHELL: &str = "\
 $global:__krust_prompt = $function:prompt; \
@@ -803,6 +813,13 @@ function global:prompt { \
 $ok = $?; \
 if (-not $ok) { Write-Error '' -ErrorAction Ignore }; \
 $r = & $global:__krust_prompt; \
+if (-not $global:__krust_visto) { \
+$global:__krust_visto = $true; \
+$s = ([string]$r).TrimStart([char]13, [char]10); \
+if ($s.Length -lt ([string]$r).Length -and (Get-Module PSReadLine)) { \
+$n = (Get-PSReadLineOption).ExtraPromptLineCount; \
+if ($n -gt 0) { Set-PSReadLineOption -ExtraPromptLineCount ($n - 1) } }; \
+$r = $s }; \
 $l = $executionContext.SessionState.Path.CurrentLocation; \
 $e = [char]27; $q = [char]34; $st = $e + '\\'; \
 $m = $e + ']133;D;' + $(if ($ok) { 0 } else { 1 }) + $st + $e + ']133;A' + $st; \
@@ -845,6 +862,7 @@ mod pruebas {
     const TODO: Integracion = Integracion {
         avisar: true,
         starship: true,
+        prompt_propio: false,
         avisa_de_agentes: true,
     };
 

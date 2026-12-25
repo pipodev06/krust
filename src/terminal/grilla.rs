@@ -182,6 +182,8 @@ pub struct Grilla {
     pub portapapeles_osc52: Option<String>,
     /// Aviso que un programa pidió mostrar (OSC 9 y 777); la aplicación lo recoge.
     pub mensaje: Option<String>,
+    /// Lo que tardó y el código de salida del último comando que terminó, hasta que se atienda.
+    pub terminado: Option<(std::time::Duration, Option<i32>)>,
     /// Recompone las líneas partidas al cambiar el ancho; si no, se recortan o se rellenan.
     pub reflujo: bool,
     /// Marcas de prompt que anuncia el shell (OSC 133), de la más antigua a la más reciente.
@@ -302,6 +304,7 @@ impl Grilla {
             enlaces_por_ignorar: 0,
             portapapeles_osc52: None,
             mensaje: None,
+            terminado: None,
             reflujo: true,
             marcas: Vec::new(),
             pliegues: Vec::new(),

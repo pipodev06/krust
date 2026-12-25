@@ -37,6 +37,13 @@ jobs:
           path: instalador/salida/*.exe
           if-no-files-found: error
           retention-days: 14
+      # Para probarlo sin instalarlo. No se publica.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ejecutable
+          path: target/release/krust.exe
+          if-no-files-found: error
+          retention-days: 3
 
   # Aparte, para que lo que se ejecuta al compilar no tenga permiso de certificar.
   origen:

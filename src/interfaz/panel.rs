@@ -59,6 +59,7 @@ fn integracion_de(configuracion: &Configuracion) -> Integracion {
     Integracion {
         avisar: configuracion.integracion_shell,
         starship: configuracion.usar_starship,
+        prompt_propio: configuracion.usar_starship && configuracion.prompt.activo,
         avisa_de_agentes: configuracion.avisos,
     }
 }
@@ -542,9 +543,13 @@ impl Panel {
         nombre
     }
 
-    /// Aviso que pidió un programa (OSC 9 y 777), salvo que esté repitiéndolos sin parar.
-    pub fn tomar_mensaje(&mut self) -> Option<String> {
+    /// Aviso que pidió un programa (OSC 9 y 777), salvo que esté repitiéndolos sin parar. Si el
+    /// panel está a la vista se descarta, y no cuenta como repetido la próxima vez.
+    pub fn tomar_mensaje(&mut self, a_la_vista: bool) -> Option<String> {
         let mensaje = self.grilla.mensaje.take()?;
+        if a_la_vista {
+            return None;
+        }
         if let Some((cuando, ultimo)) = &self.ultimo_mensaje {
             let espera = if *ultimo == mensaje {
                 ENTRE_MENSAJES_IGUALES

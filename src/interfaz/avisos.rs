@@ -1,7 +1,10 @@
 //! Avisos del sistema (los que salen en una esquina de la pantalla). Al hacer clic en uno se va al
 //! panel que lo envió.
 
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
+use std::time::Instant;
 
 use eframe::egui;
 
@@ -11,19 +14,77 @@ struct Aviso {
     panel: usize,
 }
 
+/// Avisos que se recuerdan.
+const MAX_HISTORIAL: usize = 50;
+
+/// Un aviso ya dado, para la lista del panel lateral.
+#[derive(Clone)]
+pub struct Pasado {
+    pub titulo: String,
+    pub texto: String,
+    pub panel: usize,
+    pub cuando: Instant,
+    /// Lo dio la vigilancia de procesos.
+    pub de_riesgo: bool,
+}
+
+/// Los últimos avisos de todas las ventanas, el más reciente primero. No se guardan en disco.
+static HISTORIAL: Mutex<VecDeque<Pasado>> = Mutex::new(VecDeque::new());
+/// Hay avisos que no se han visto en la lista.
+static SIN_VER: AtomicBool = AtomicBool::new(false);
+
 /// Panel del último aviso en el que se hizo clic, hasta que alguien lo atienda.
 static CLIC: Mutex<Option<usize>> = Mutex::new(None);
 static CONTEXTO: OnceLock<egui::Context> = OnceLock::new();
 
+fn limpiar(texto: &str, maximo: usize) -> String {
+    texto
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(maximo)
+        .collect()
+}
+
 /// Muestra un aviso. El texto puede venir de un programa: se limpia y se corta.
 pub fn mostrar(ctx: &egui::Context, titulo: &str, texto: &str, panel: usize) {
-    let limpiar = |t: &str, maximo| t.chars().filter(|c| !c.is_control()).take(maximo).collect();
     let _ = CONTEXTO.set(ctx.clone());
     sistema::enviar(Aviso {
         titulo: limpiar(titulo, 60),
         texto: limpiar(texto, 200),
         panel,
     });
+}
+
+/// Anota un aviso en la lista, se haya mostrado o no.
+pub fn anotar(titulo: &str, texto: &str, panel: usize, de_riesgo: bool) {
+    let mut historial = HISTORIAL.lock().unwrap_or_else(PoisonError::into_inner);
+    historial.truncate(MAX_HISTORIAL - 1);
+    historial.push_front(Pasado {
+        titulo: limpiar(titulo, 60),
+        texto: limpiar(texto, 300),
+        panel,
+        cuando: Instant::now(),
+        de_riesgo,
+    });
+    SIN_VER.store(true, Ordering::Relaxed);
+}
+
+pub fn hay_sin_ver() -> bool {
+    SIN_VER.load(Ordering::Relaxed)
+}
+
+/// Los últimos avisos, que quedan como vistos.
+pub fn ver_historial() -> Vec<Pasado> {
+    SIN_VER.store(false, Ordering::Relaxed);
+    let historial = HISTORIAL.lock().unwrap_or_else(PoisonError::into_inner);
+    historial.iter().cloned().collect()
+}
+
+pub fn vaciar_historial() {
+    HISTORIAL
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
 }
 
 /// Panel al que hay que ir porque se hizo clic en su aviso.

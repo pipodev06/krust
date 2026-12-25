@@ -12,6 +12,7 @@ use eframe::egui;
 
 use super::agentes::{Agente, Cuenta};
 use super::arbol_git::{self, recortado};
+use super::avisos;
 use super::consulta::Consulta;
 use super::enlaces::{self, Destino, Objetivo};
 use super::git;
@@ -33,6 +34,7 @@ enum Vista {
     Archivos,
     Git,
     Perfiles,
+    Avisos,
 }
 
 /// Si un servidor SSH responde.
@@ -358,6 +360,11 @@ impl Lateral {
                         salida = Some(s);
                     }
                 }
+                Vista::Avisos => {
+                    if let Some(s) = lista_de_avisos(ui, paleta) {
+                        salida = Some(s);
+                    }
+                }
             });
         salida
     }
@@ -366,6 +373,8 @@ impl Lateral {
     /// `esperan`: algún agente te espera.
     fn elegir_vista(&mut self, ui: &mut egui::Ui, paleta: &Paleta, esperan: bool) {
         const ALTO: f32 = 28.0;
+        /// Las cinco que hay entre los seis botones.
+        const SEPARACIONES: f32 = 20.0;
         let vistas = [
             (
                 Vista::Sesiones,
@@ -380,6 +389,7 @@ impl Lateral {
             ),
             (Vista::Git, egui_phosphor::regular::GIT_BRANCH, "Git"),
             (Vista::Perfiles, egui_phosphor::regular::GLOBE, "Perfiles"),
+            (Vista::Avisos, egui_phosphor::regular::BELL, "Avisos"),
         ];
         let anchos: Vec<f32> = vistas
             .iter()
@@ -391,7 +401,7 @@ impl Lateral {
             })
             .collect();
         let ancho_total = ui.available_width();
-        let todas = anchos.iter().sum::<f32>() + 16.0 <= ancho_total;
+        let todas = anchos.iter().sum::<f32>() + SEPARACIONES <= ancho_total;
         // En un panel angosto los demás botones se estrechan, y si aun así no caben, ninguno lleva
         // texto: si la fila midiera más que el panel, quedaría un hueco junto a la terminal.
         let de_la_activa = vistas
@@ -399,12 +409,12 @@ impl Lateral {
             .zip(&anchos)
             .find(|((vista, ..), _)| *vista == self.vista)
             .map_or(0.0, |(_, ancho)| *ancho);
-        let resto = (ancho_total - de_la_activa - 16.0) / 4.0;
+        let resto = (ancho_total - de_la_activa - SEPARACIONES) / 5.0;
         let texto_en_activa = resto >= 26.0;
         let de_icono = if texto_en_activa {
             resto.min(34.0)
         } else {
-            ((ancho_total - 16.0) / 5.0).clamp(20.0, 34.0)
+            ((ancho_total - SEPARACIONES) / 6.0).clamp(20.0, 34.0)
         };
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
@@ -440,7 +450,8 @@ impl Lateral {
                     egui::FontId::proportional(16.0),
                     color,
                 );
-                if vista == Vista::Agentes && esperan {
+                let nuevos = vista == Vista::Avisos && !activa && avisos::hay_sin_ver();
+                if nuevos || (vista == Vista::Agentes && esperan) {
                     ui.painter().circle_filled(
                         egui::pos2(x_icono + 9.0, rect.min.y + 7.0),
                         3.5,
@@ -1240,6 +1251,64 @@ fn sesiones(ui: &mut egui::Ui, paleta: &Paleta, filas: &[FilaSesion]) -> Option<
         anterior = Some(fila.pestana);
         if tarjeta(ui, paleta, fila).clicked() {
             salida = Some(Salida::Ir(fila.panel));
+        }
+    }
+    salida
+}
+
+/// Los últimos avisos, incluidos los que no se llegaron a ver en la esquina de la pantalla.
+fn lista_de_avisos(ui: &mut egui::Ui, paleta: &Paleta) -> Option<Salida> {
+    let pasados = avisos::ver_historial();
+    if pasados.is_empty() {
+        ui.label("Sin avisos.");
+        ui.add_space(4.0);
+        ui.weak(
+            "Aquí quedan los de agentes, comandos largos y programas que parecen peligrosos, \
+             hasta que cierres Krust.",
+        );
+        return None;
+    }
+    if ui.button("Borrar todos").clicked() {
+        avisos::vaciar_historial();
+    }
+    let mut salida = None;
+    for (n, aviso) in pasados.iter().enumerate() {
+        ui.add_space(6.0);
+        let (icono, color) = if aviso.de_riesgo {
+            (egui_phosphor::regular::WARNING, paleta.advertencia)
+        } else {
+            (egui_phosphor::regular::BELL, paleta.primario)
+        };
+        let marco = egui::Frame::new()
+            .stroke(egui::Stroke::new(1.0, paleta.borde))
+            .corner_radius(6.0)
+            .inner_margin(8.0)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.colored_label(color, icono);
+                    ui.add(egui::Label::new(&aviso.titulo).truncate().selectable(false));
+                });
+                let texto = egui::RichText::new(&aviso.texto)
+                    .size(12.0)
+                    .color(paleta.texto_tenue);
+                ui.add(egui::Label::new(texto).wrap().selectable(false));
+                let hace = arbol_git::hace(aviso.cuando.elapsed().as_secs());
+                let hace = egui::RichText::new(hace)
+                    .size(11.0)
+                    .color(paleta.texto_tenue);
+                ui.add(egui::Label::new(hace).selectable(false));
+            });
+        let resp = ui
+            .interact(
+                marco.response.rect,
+                ui.id().with(("aviso", n)),
+                egui::Sense::CLICK,
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Ir a su terminal");
+        if resp.clicked() {
+            salida = Some(Salida::Ir(aviso.panel));
         }
     }
     salida

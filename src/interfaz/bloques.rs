@@ -14,7 +14,7 @@ use crate::terminal::grilla::{Bloque, Grilla, ModoRaton};
 const NOTABLE: Duration = Duration::from_secs(1);
 
 /// `4.2 s`, `3 min 5 s` o `1 h 2 min`.
-fn texto_de_duracion(duracion: Duration) -> String {
+pub fn texto_de_duracion(duracion: Duration) -> String {
     let segundos = duracion.as_secs();
     match segundos {
         0 => format!("{} ms", duracion.as_millis()),

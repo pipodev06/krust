@@ -224,11 +224,11 @@ impl Ventanas {
                 .find(|s| s.abrir().ir_a(panel))
                 .map(|s| s.id)
         };
-        if let Some(destino) = destino {
-            ctx.send_viewport_cmd_to(destino, ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd_to(destino, ViewportCommand::Focus);
-            ctx.request_repaint_of(destino);
-        }
+        // Si ese panel ya se cerró, al menos se trae Krust al frente.
+        let destino = destino.unwrap_or(ViewportId::ROOT);
+        ctx.send_viewport_cmd_to(destino, ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd_to(destino, ViewportCommand::Focus);
+        ctx.request_repaint_of(destino);
     }
 
     /// Atiende las pestañas que se soltaron fuera de su ventana o se separaron con el teclado.

@@ -1338,28 +1338,31 @@ impl AplicacionKrust {
         };
         let mut pendiente = None;
         let mut avisar = false;
+        let mut nota = None;
         let notificar = self.configuracion.avisos && krust_detras;
+        let largo = self.configuracion.aviso_de_comando;
         for (id, panel) in &mut self.paneles {
-            let cambio = panel.actualizar_aviso(a_la_vista.contains(id), &mut pendiente);
+            let visto = a_la_vista.contains(id);
+            let cambio = panel.actualizar_aviso(visto, &mut pendiente);
             avisar |= cambio;
-            let mensaje = panel.tomar_mensaje();
+            let mensaje = panel.tomar_mensaje(visto);
+            let terminado = panel.grilla.terminado.take().filter(|(duracion, _)| {
+                !visto && largo > 0 && duracion.as_secs() >= u64::from(largo)
+            });
             let agente = if cambio {
                 panel.agente_a_avisar()
             } else {
                 panel.agente.as_ref().map(|a| a.nombre)
             };
-            if !notificar {
-                continue;
-            }
-            let titulo = titulo_panel(panel);
-            if let Some(mensaje) = mensaje {
+            let nombre = titulo_panel(panel);
+            let (titulo, texto) = if let Some(mensaje) = mensaje {
                 // El título lo pone Krust: el mensaje es de un programa y podría engañar.
-                avisos::mostrar(
-                    ctx,
-                    agente.unwrap_or("Terminal"),
-                    &format!("{titulo}: {mensaje}"),
-                    *id,
-                );
+                let titulo = agente.unwrap_or("Terminal").to_owned();
+                let texto = format!("{nombre}: {mensaje}");
+                if !krust_detras {
+                    nota = Some(texto.clone());
+                }
+                (titulo, texto)
             } else if let Some(agente) = agente
                 && cambio
             {
@@ -1368,8 +1371,24 @@ impl AplicacionKrust {
                 } else {
                     "terminó"
                 };
-                avisos::mostrar(ctx, &format!("{agente} {que}"), &titulo, *id);
+                (format!("{agente} {que}"), nombre)
+            } else if let Some((duracion, codigo)) = terminado {
+                let titulo = match codigo {
+                    None | Some(0) => "Comando terminado",
+                    Some(_) => "Comando con error",
+                };
+                let duracion = bloques::texto_de_duracion(duracion);
+                (titulo.to_owned(), format!("{nombre}: tardó {duracion}"))
+            } else {
+                continue;
+            };
+            avisos::anotar(&titulo, &texto, *id, false);
+            if notificar {
+                avisos::mostrar(ctx, &titulo, &texto, *id);
             }
+        }
+        if let Some(nota) = nota {
+            self.mostrar_nota(ctx, &nota);
         }
         if avisar && !ventana_activa {
             ctx.send_viewport_cmd_to(
@@ -1639,12 +1658,10 @@ impl AplicacionKrust {
                 continue;
             }
             self.riesgos_avisados.insert(clave, Instant::now());
-            avisos::mostrar(
-                ctx,
-                &format!("Posible riesgo: {}", hallazgo.tipo.titulo()),
-                &format!("{} {}", hallazgo.tipo.motivo(), hallazgo.detalle),
-                id,
-            );
+            let titulo = format!("Posible riesgo: {}", hallazgo.tipo.titulo());
+            let texto = format!("{} {}", hallazgo.tipo.motivo(), hallazgo.detalle);
+            avisos::anotar(&titulo, &texto, id, true);
+            avisos::mostrar(ctx, &titulo, &texto, id);
         }
     }
 
@@ -2235,6 +2252,12 @@ impl AplicacionKrust {
                     self.aplicar_configuracion(&ctx, nueva);
                 }
                 self.ajustes.recargar(&self.configuracion, aviso);
+            }
+            Some(ajustes::Resultado::ProbarAviso) => {
+                let panel = self.paneles.keys().next().copied().unwrap_or(SIN_PANEL);
+                let texto = "Los avisos funcionan. Haz clic para ir a una terminal.";
+                avisos::anotar("Prueba de Krust", texto, panel, false);
+                avisos::mostrar(&ctx, "Prueba de Krust", texto, panel);
             }
             None => {}
         }

@@ -122,6 +122,7 @@ impl Grilla {
         {
             m.codigo = codigo;
             m.duracion = m.empezo.map(|i| i.elapsed());
+            self.terminado = m.duracion.map(|d| (d, codigo));
         }
     }
 

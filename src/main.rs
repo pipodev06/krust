@@ -3,6 +3,7 @@
 
 mod actualizaciones;
 mod argumentos;
+mod bloqueo;
 mod configuracion;
 mod interfaz;
 mod proyectos;
@@ -31,6 +32,10 @@ fn main() -> eframe::Result {
             return Ok(());
         }
     };
+    // Con una carpeta o un perfil no se reabre: el Explorador no los pasaría.
+    if !argumentos.explicito && bloqueo::reabrir_sin_el() {
+        return Ok(());
+    }
     let primera_vez = configuracion::Configuracion::ruta().is_some_and(|r| !r.exists());
     let (configuracion, mut aviso) = configuracion::Configuracion::cargar();
     // Con una carpeta o un perfil concretos se abre solo eso, sin tocar la sesión guardada.

@@ -1,5 +1,6 @@
 //! Configuración del usuario: un archivo TOML en la carpeta de configuración del sistema.
 
+pub mod prompt;
 pub mod ssh;
 
 use std::collections::BTreeMap;
@@ -226,6 +227,8 @@ pub struct Configuracion {
     /// Avisa con una notificación del sistema cuando un agente termina o pide permiso y Krust no
     /// está en primer plano.
     pub avisos: bool,
+    /// Segundos desde los que un comando se considera largo y se avisa al terminar; 0 no avisa.
+    pub aviso_de_comando: u32,
     /// Busca versiones nuevas en GitHub una vez al día. No descarga nada por su cuenta.
     pub buscar_actualizaciones: bool,
     /// Al abrir, recupera las pestañas, paneles y carpetas de la vez anterior.
@@ -242,6 +245,8 @@ pub struct Configuracion {
     pub integracion_shell: bool,
     /// Usa el prompt de Starship en PowerShell, si está instalado. Vale solo dentro de Krust.
     pub usar_starship: bool,
+    /// Prompt elegido en Ajustes, que reemplaza al `starship.toml` del usuario.
+    pub prompt: prompt::Prompt,
     /// Líneas que se conservan en el historial.
     pub lineas_historial: usize,
 }
@@ -270,6 +275,7 @@ impl Default for Configuracion {
             confirmar_cierre: true,
             permitir_osc52: true,
             avisos: true,
+            aviso_de_comando: 30,
             buscar_actualizaciones: true,
             restaurar_sesion: true,
             panel_lateral: false,
@@ -278,6 +284,7 @@ impl Default for Configuracion {
             atajos: BTreeMap::new(),
             integracion_shell: true,
             usar_starship: true,
+            prompt: prompt::Prompt::default(),
             lineas_historial: crate::terminal::grilla::LIMITE_HISTORIAL,
         }
     }
@@ -322,6 +329,9 @@ permitir_osc52 = true
 # Notificación del sistema cuando un agente (Claude, Codex…) termina o pide permiso y Krust no
 # está en primer plano
 avisos = true
+
+# Avisar también al terminar un comando que tardó al menos estos segundos. Con 0, no avisa
+aviso_de_comando = 30
 
 # Buscar versiones nuevas en GitHub una vez al día. No descarga nada sin preguntar
 buscar_actualizaciones = true
@@ -443,11 +453,20 @@ impl Configuracion {
         configuracion.margen = configuracion.margen.clamp(0.0, 64.0);
         configuracion.interlineado = configuracion.interlineado.clamp(1.0, 2.5);
         configuracion.ancho_pestana = configuracion.ancho_pestana.clamp(80.0, 400.0);
+        configuracion.prompt.completar();
         let c = &configuracion.colores;
         for texto in [&c.fondo, &c.texto, &c.primario].into_iter().chain(&c.ansi) {
             if !texto.is_empty() && !crate::interfaz::es_color_valido(texto) {
                 return Err(format!(
                     "Configuración inválida: el color «{texto}» debe ser como #1a2b3c."
+                ));
+            }
+        }
+        let p = &configuracion.prompt;
+        for texto in p.piezas.iter().map(|p| &p.color).chain([&p.color_simbolo]) {
+            if !crate::interfaz::es_color_valido(texto) {
+                return Err(format!(
+                    "Configuración inválida: el color «{texto}» del prompt debe ser como #1a2b3c."
                 ));
             }
         }
@@ -481,7 +500,8 @@ impl Configuracion {
         let temporal = ruta.with_extension("toml.tmp");
         std::fs::write(&temporal, texto)
             .and_then(|()| std::fs::rename(&temporal, &ruta))
-            .map_err(|e| format!("No se pudo guardar la configuración: {e}"))
+            .map_err(|e| format!("No se pudo guardar la configuración: {e}"))?;
+        self.prompt.escribir()
     }
 
     /// Ruta del archivo: `<carpeta de configuración>/krust/config.toml`.
@@ -525,7 +545,11 @@ impl Configuracion {
         };
         match std::fs::read_to_string(&ruta) {
             Ok(texto) => match Self::desde_texto(&texto) {
-                Ok(configuracion) => (configuracion, None),
+                Ok(configuracion) => {
+                    // Por si se editó a mano o el archivo del prompt se borró.
+                    let aviso = configuracion.prompt.escribir().err();
+                    (configuracion, aviso)
+                }
                 Err(error) => (Self::default(), Some(error)),
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
