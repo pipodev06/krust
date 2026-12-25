@@ -1,7 +1,7 @@
 //! La campana de la barra superior con los últimos avisos, y la franja que enseña sobre la terminal
 //! los de riesgo.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
@@ -29,9 +29,9 @@ pub struct ListaDeAvisos {
     desplegado: Option<u64>,
     /// Hay que abrir la lista en el próximo cuadro.
     abrir: bool,
-    /// Procesos avisados que siguen en marcha; `None` mientras no se sabe.
-    vivos: Option<HashSet<u32>>,
-    consulta: Option<Consulta<HashSet<u32>>>,
+    /// Si cada proceso avisado sigue en marcha. Falta el que aún no se consultó.
+    vivos: HashMap<u32, bool>,
+    consulta: Option<Consulta<HashMap<u32, bool>>>,
     consultado: Option<Instant>,
 }
 
@@ -84,7 +84,7 @@ impl ListaDeAvisos {
     fn contenido(&mut self, ui: &mut egui::Ui, paleta: &Paleta) -> Option<Pedido> {
         ui.set_width(360.0);
         let mut pedido = None;
-        let pasados = avisos::ver_historial();
+        let pasados = avisos::ver_historial(true);
         self.revisar_procesos(ui.ctx(), &pasados);
         ui.horizontal(|ui| {
             ui.label("Avisos");
@@ -121,7 +121,11 @@ impl ListaDeAvisos {
     pub fn pestana(&mut self, ui: &mut egui::Ui, paleta: &Paleta) -> Option<usize> {
         /// Ancho desde el que caben las dos partes.
         const DOS_PARTES: f32 = 640.0;
-        let pasados = avisos::ver_historial();
+        // Abierta en otra pantalla, quizá nadie la mira.
+        let delante = ui.input(|i| i.viewport().focused.unwrap_or(true));
+        let pasados = avisos::ver_historial(delante);
+        // Los de otra ventana no redibujan esta, y «hace 2 min» debe avanzar.
+        ui.ctx().request_repaint_after(REVISION);
         self.revisar_procesos(ui.ctx(), &pasados);
         let fondo = ui.visuals().panel_fill;
         ui.painter().rect_filled(ui.max_rect(), 0.0, fondo);
@@ -157,6 +161,8 @@ impl ListaDeAvisos {
                 .iter()
                 .find(|a| self.desplegado == Some(a.id))
                 .unwrap_or(&pasados[0]);
+            // Si llega otro, el que se está leyendo no cambia.
+            self.desplegado = Some(elegido.id);
             let corte = zona.min.x + (zona.width() * 0.4).clamp(280.0, 440.0);
             let izquierda = zona.with_max_x(corte - 12.0);
             ui.scope_builder(egui::UiBuilder::new().max_rect(izquierda), |ui| {
@@ -189,8 +195,6 @@ impl ListaDeAvisos {
                     }
                 });
             });
-            // «Hace 2 min» debe avanzar aunque no pase nada más.
-            ui.ctx().request_repaint_after(Duration::from_secs(30));
         });
         destino
     }
@@ -222,7 +226,7 @@ impl ListaDeAvisos {
             if let Some(riesgo) = &aviso.riesgo {
                 let orden = egui::RichText::new(&riesgo.detalle).monospace().size(12.0);
                 ui.add(egui::Label::new(orden).wrap());
-                let vivo = self.vivos.as_ref().map(|v| v.contains(&riesgo.pid));
+                let vivo = self.vivos.get(&riesgo.pid);
                 let (estado, color) = match vivo {
                     Some(true) => ("Sigue en marcha", paleta.advertencia),
                     Some(false) => ("Ya terminó", paleta.texto_tenue),
@@ -249,12 +253,12 @@ impl ListaDeAvisos {
     fn revisar_procesos(&mut self, ctx: &egui::Context, pasados: &[Pasado]) {
         if let Some(vivos) = self.consulta.as_mut().and_then(Consulta::tomar) {
             self.consulta = None;
-            self.vivos = vivos;
+            self.vivos = vivos.unwrap_or_default();
         }
         let procesos: Vec<(u32, String)> = pasados
             .iter()
             .filter_map(|a| a.riesgo.as_ref())
-            .map(|r| (r.pid, r.programa.clone()))
+            .map(|r| (r.pid, r.proceso.clone()))
             .collect();
         if procesos.is_empty() || self.consulta.is_some() {
             return;
@@ -263,7 +267,7 @@ impl ListaDeAvisos {
         if self.consultado.is_none_or(|c| c.elapsed() >= REVISION) {
             self.consultado = Some(Instant::now());
             self.consulta = Some(Consulta::nueva(ctx, move || {
-                Some(crate::pty::siguen_en_marcha(&procesos))
+                crate::pty::siguen_en_marcha(&procesos)
             }));
         }
     }

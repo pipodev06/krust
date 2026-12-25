@@ -175,17 +175,20 @@ pub fn examinar(pids: &[u32], vistos: Option<HashSet<u32>>) -> Examen {
     examen
 }
 
-/// Cuáles de esos procesos siguen en marcha. Se compara también el nombre: el sistema reutiliza los
-/// números de los que terminan.
-pub fn siguen_en_marcha(buscados: &[(u32, String)]) -> HashSet<u32> {
+/// Si cada uno de esos procesos sigue en marcha. Se compara también el nombre: el sistema reutiliza
+/// los números de los que terminan. `None` si no se pudo consultar.
+pub fn siguen_en_marcha(buscados: &[(u32, String)]) -> Option<HashMap<u32, bool>> {
     let procesos = procesos_del_sistema();
-    let vivo = |(pid, nombre): &&(u32, String)| {
-        procesos.iter().any(|p| {
-            // Linux corta los nombres largos.
-            p.pid == *pid && nombre.to_lowercase().starts_with(&p.nombre.to_lowercase())
-        })
+    if procesos.is_empty() {
+        return None;
+    }
+    let vivo = |(pid, nombre): &(u32, String)| {
+        let sigue = procesos
+            .iter()
+            .any(|p| p.pid == *pid && p.nombre == *nombre);
+        (*pid, sigue)
     };
-    buscados.iter().filter(vivo).map(|(pid, _)| *pid).collect()
+    Some(buscados.iter().map(vivo).collect())
 }
 
 /// Lo que corre en los paneles, según el proceso principal de cada uno.

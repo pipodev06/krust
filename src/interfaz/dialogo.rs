@@ -113,9 +113,11 @@ pub fn marco<R>(
     let paleta = tema::paleta_actual(ctx);
     let id = egui::Id::unique(("dialogo", clave));
     let cuadro = ctx.cumulative_frame_nr();
+    // Cada ventana cuenta sus propios cuadros.
+    let visto = id.with(ctx.viewport_id());
     let anterior = ctx.data_mut(|d| {
-        let anterior = d.get_temp::<u64>(id);
-        d.insert_temp(id, cuadro);
+        let anterior = d.get_temp::<u64>(visto);
+        d.insert_temp(visto, cuadro);
         anterior
     });
     if anterior.is_none_or(|a| a + 1 < cuadro) {

@@ -468,7 +468,8 @@ impl Panel {
     }
 
     /// Carpeta en la que está el shell, o en la que se abrió si no la anuncia. `None` si no se
-    /// conoce o no sirve para abrir otro panel: en una conexión la ruta es del servidor.
+    /// conoce o no sirve para abrir otro panel: en una conexión la ruta es del servidor. Sin otra,
+    /// los shells empiezan en la personal.
     pub fn carpeta(&self) -> Option<String> {
         if self.perfil.es_remoto() {
             return None;
@@ -477,6 +478,7 @@ impl Panel {
             .into_iter()
             .find(|c| es_carpeta_local(c))
             .cloned()
+            .or_else(|| Some(std::env::home_dir()?.to_string_lossy().into_owned()))
     }
 
     /// Tiempo sin que salga nada.

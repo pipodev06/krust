@@ -189,7 +189,7 @@ pub struct AplicacionKrust {
     paleta_comandos: Option<comandos::Paleta>,
     renombrando: Option<Renombrado>,
     /// Pestañas cerradas en esta ventana que se pueden reabrir; la última, al final.
-    cerradas: Vec<PestanaGuardada>,
+    cerradas: Vec<(Instant, PestanaGuardada)>,
     lista_avisos: lista_avisos::ListaDeAvisos,
     monitor: monitor::Monitor,
     /// Proyectos guardados, leídos al abrir la paleta o el menú de perfiles.
@@ -218,6 +218,8 @@ pub struct AplicacionKrust {
     procesos_vistos: HashSet<u32>,
     /// Cuándo se avisó por última vez de cada riesgo en cada panel.
     riesgos_avisados: HashMap<(usize, riesgos::Tipo), Instant>,
+    /// Procesos ya mirados en la ventana de la que vino una pestaña.
+    vistos_en_otra: HashSet<u32>,
     /// Pestaña de la última terminal que se vio: ahí se abren los archivos elegidos desde otras.
     ultima_terminal: usize,
     /// Sesiones de esta ventana en este cuadro, y las que tienen un agente.
@@ -410,6 +412,7 @@ impl AplicacionKrust {
             procesos_en: Instant::now(),
             procesos_vistos: HashSet::new(),
             riesgos_avisados: HashMap::new(),
+            vistos_en_otra: HashSet::new(),
             ultima_terminal: 0,
             filas: Vec::new(),
             agentes: Vec::new(),
@@ -477,6 +480,7 @@ impl AplicacionKrust {
         self.activa = posicion;
         self.paneles.extend(traslado.paneles);
         self.visores.extend(traslado.visores);
+        self.vistos_en_otra.extend(&traslado.procesos_vistos);
         self.procesos_vistos.extend(traslado.procesos_vistos);
         self.riesgos_avisados.extend(traslado.riesgos_avisados);
         self.pasar_a(ctx, ventana);
@@ -564,7 +568,7 @@ impl AplicacionKrust {
 
     /// Reabre la última pestaña que se cerró. Los programas que tenía no vuelven.
     fn reabrir_pestana(&mut self, ctx: &egui::Context) {
-        let Some(guardada) = self.cerradas.pop() else {
+        let Some((_, guardada)) = self.cerradas.pop() else {
             self.mostrar_nota(ctx, "No hay pestañas cerradas que reabrir.");
             return;
         };
@@ -823,7 +827,8 @@ impl AplicacionKrust {
     /// Muestra el archivo junto al panel con foco, o en el visor que la pestaña ya tenga.
     fn ver_archivo(&mut self, ctx: &egui::Context, ruta: PathBuf, linea: Option<u32>) {
         if self.pestanas[self.activa].especial.is_some() {
-            let Some(indice) = self.posicion_de(self.ultima_terminal) else {
+            let otra = || self.pestanas.iter().position(|p| p.especial.is_none());
+            let Some(indice) = self.posicion_de(self.ultima_terminal).or_else(otra) else {
                 self.mostrar_nota(ctx, "Abre una terminal para ver archivos.");
                 return;
             };
@@ -888,13 +893,18 @@ impl AplicacionKrust {
 
     /// Anota la pestaña que se va a cerrar, para poder reabrirla.
     fn recordar_cerrada(&mut self, indice: usize) {
-        const MAX_CERRADAS: usize = 10;
         if let Some(guardada) = self.guardar_pestana(&self.pestanas[indice]) {
-            if self.cerradas.len() == MAX_CERRADAS {
-                self.cerradas.remove(0);
-            }
-            self.cerradas.push(guardada);
+            self.sumar_cerradas(vec![(Instant::now(), guardada)]);
         }
+    }
+
+    /// Agrega pestañas para reabrir, también las de otra ventana. Quedan las últimas.
+    fn sumar_cerradas(&mut self, otras: Vec<(Instant, PestanaGuardada)>) {
+        const MAX_CERRADAS: usize = 10;
+        self.cerradas.extend(otras);
+        self.cerradas.sort_by_key(|(cuando, _)| *cuando);
+        let sobran = self.cerradas.len().saturating_sub(MAX_CERRADAS);
+        self.cerradas.drain(..sobran);
     }
 
     fn quitar_panel(&mut self, ctx: &egui::Context, id: usize) {
@@ -1163,6 +1173,7 @@ impl AplicacionKrust {
         if self.configuracion.confirmar_cierre && self.hay_algo_en_uso(&ids) {
             self.confirmacion = Some(Confirmacion::Demas(queda));
         } else {
+            self.confirmacion_oculta |= self.confirmacion.is_some();
             self.cerrar_las_demas(ctx, queda);
         }
     }
@@ -1868,6 +1879,8 @@ impl AplicacionKrust {
             self.procesos = None;
             let EnPaneles { examen, riesgos } = resultado.unwrap_or_default();
             self.procesos_vistos = examen.vistos;
+            // Los de una pestaña que llegó durante el examen no están en él.
+            self.procesos_vistos.extend(self.vistos_en_otra.drain());
             self.avisar_riesgos(ctx, riesgos);
             let programas = examen.programas;
             let mut nuevos = Vec::new();
@@ -1894,7 +1907,7 @@ impl AplicacionKrust {
         self.procesos_en = Instant::now();
         let pids: Vec<u32> = self.paneles.values().filter_map(Panel::pid).collect();
         let vigilar = self.configuracion.vigilar_procesos;
-        let vistos = std::mem::take(&mut self.procesos_vistos);
+        let vistos = self.procesos_vistos.clone();
         self.procesos = Some(Consulta::nueva(ctx, move || {
             let mut examen = crate::pty::examinar(&pids, vigilar.then_some(vistos));
             let riesgos = examen
@@ -1932,7 +1945,8 @@ impl AplicacionKrust {
             let titulo = format!("Posible riesgo: {}", hallazgo.tipo.titulo());
             let texto = format!("{} {}", hallazgo.tipo.motivo(), hallazgo.detalle);
             let riesgo = avisos::Riesgo {
-                programa: proceso.nombre,
+                programa: proceso.nombre.clone(),
+                proceso: proceso.nombre,
                 detalle: hallazgo.detalle,
                 pid: proceso.pid,
             };
@@ -2072,7 +2086,12 @@ impl AplicacionKrust {
             Some(lateral::Salida::TerminalEn(carpeta)) => {
                 let perfil = self.configuracion.perfil_por_defecto();
                 let carpeta = carpeta.to_string_lossy().into_owned();
-                self.agregar_pestana(&ctx, perfil, Some(carpeta));
+                // Desde que se listó pudo cambiar por un enlace a otro equipo.
+                if panel::es_carpeta_local(&carpeta) {
+                    self.agregar_pestana(&ctx, perfil, Some(carpeta));
+                } else {
+                    self.mostrar_nota(&ctx, "Esa carpeta ya no está en este equipo.");
+                }
             }
             Some(lateral::Salida::Abrir(destino)) => {
                 self.abrir_destino(&ctx, destino);

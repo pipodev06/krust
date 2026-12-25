@@ -41,6 +41,8 @@ pub struct Pasado {
 pub struct Riesgo {
     pub detalle: String,
     pub programa: String,
+    /// Su nombre tal cual, para saber si sigue en marcha. No se muestra.
+    pub proceso: String,
     pub pid: u32,
 }
 
@@ -108,6 +110,7 @@ pub fn anotar(titulo: &str, texto: &str, panel: usize, terminal: &str, riesgo: O
         riesgo: riesgo.map(|r| Riesgo {
             detalle: limpiar(&r.detalle, 300),
             programa: limpiar(&r.programa, 60),
+            proceso: r.proceso,
             pid: r.pid,
         }),
         sin_terminal: false,
@@ -134,10 +137,10 @@ pub fn marcar_vistos(paneles: &[usize]) {
     }
 }
 
-/// Los últimos avisos, que quedan como vistos.
-pub fn ver_historial() -> Vec<Pasado> {
+/// Los últimos avisos. Con `vistos`, el usuario los tiene delante.
+pub fn ver_historial(vistos: bool) -> Vec<Pasado> {
     let mut historial = historial();
-    historial.iter_mut().for_each(|a| a.visto = true);
+    historial.iter_mut().for_each(|a| a.visto |= vistos);
     historial.iter().cloned().collect()
 }
 
@@ -525,6 +528,7 @@ mod pruebas {
         let riesgo = Riesgo {
             detalle: "orden".to_owned(),
             programa: "p.exe".to_owned(),
+            proceso: String::new(),
             pid: 1,
         };
         anotar("Riesgo", "", PANEL, "t", Some(riesgo));

@@ -202,10 +202,13 @@ fn enlaza_a_la_red(ruta: &Path, mut leer: impl FnMut(&Path) -> Leido) -> bool {
         };
         // Windows entrega los destinos locales como `\\?\C:\...` y los de red como `\\?\UNC\...`.
         let texto = destino.to_string_lossy();
-        let local = texto
-            .strip_prefix(r"\\?\")
-            .filter(|resto| !resto.to_lowercase().starts_with("unc"));
-        if local.is_none() && nombra_otro_equipo(&destino) {
+        // Otras formas (`\\?\GLOBALROOT\...`) también pueden salir del equipo: solo vale una unidad.
+        let local = texto.strip_prefix(r"\\?\").is_some_and(|resto| {
+            let unidad = resto.as_bytes();
+            resto.to_lowercase().starts_with("volume{")
+                || (unidad.len() >= 2 && unidad[0].is_ascii_alphabetic() && unidad[1] == b':')
+        });
+        if !local && nombra_otro_equipo(&destino) {
             return true;
         }
         recorrido.pop();
@@ -558,6 +561,8 @@ mod pruebas {
             let destino = match parte.to_str()? {
                 r"C:\a\red" => r"\\?\UNC\equipo\c$",
                 r"C:\a\red2" => r"\\equipo\c$",
+                r"C:\a\raiz" => r"\\?\GLOBALROOT\Device\Mup\equipo\c$",
+                r"C:\a\global" => r"\\?\Global\UNC\equipo\c$",
                 r"C:\a\doble" => r"b\..\red",
                 r"C:\a\local" => r"\\?\D:\datos",
                 r"C:\a\ciclo" => "ciclo",
@@ -566,7 +571,16 @@ mod pruebas {
             };
             Some(Some(PathBuf::from(destino)))
         };
-        for ruta in ["red", r"red\x.txt", "red2", r"doble\x", "ciclo", "ilegible"] {
+        for ruta in [
+            "red",
+            r"red\x.txt",
+            "red2",
+            "raiz",
+            "global",
+            r"doble\x",
+            "ciclo",
+            "ilegible",
+        ] {
             assert!(
                 enlaza_a_la_red(&Path::new(r"C:\a").join(ruta), leer),
                 "{ruta}"

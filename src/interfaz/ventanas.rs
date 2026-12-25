@@ -395,7 +395,7 @@ impl Ventanas {
             }
             !termino
         });
-        self.principal.cerradas.append(&mut para_reabrir);
+        self.principal.sumar_cerradas(para_reabrir);
         if !self.principal.termino() {
             return false;
         }
@@ -420,10 +420,9 @@ impl Ventanas {
                 .push((Instant::now(), self.principal.pestanas_guardadas().0));
         }
         self.principal.soltar_avisos();
-        let mut para_reabrir = std::mem::take(&mut self.principal.cerradas);
+        let para_reabrir = std::mem::take(&mut self.principal.cerradas);
         self.reemplazar_principal(ctx, indice);
-        para_reabrir.append(&mut self.principal.cerradas);
-        self.principal.cerradas = para_reabrir;
+        self.principal.sumar_cerradas(para_reabrir);
         false
     }
 
