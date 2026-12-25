@@ -242,7 +242,8 @@ impl ListaDeAvisos {
                     .add_enabled(!aviso.sin_terminal, boton)
                     .on_disabled_hover_text("Su terminal ya se cerró")
                     .clicked();
-                if ui.button("Copiar").clicked() {
+                // Los demás solo dicen que algo terminó: no hay nada útil que copiar.
+                if aviso.riesgo.is_some() && ui.button("Copiar").clicked() {
                     ui.ctx().copy_text(aviso.para_copiar());
                 }
             });

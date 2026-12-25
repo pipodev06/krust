@@ -225,11 +225,10 @@ impl Ajustes {
 
     /// Cómo quedaría, con la fuente y los colores de la terminal.
     fn muestra_del_prompt(&self, ui: &mut egui::Ui) {
+        const TAMANO_MINIMO: f32 = 6.0;
         let paleta = tema::paleta_actual(ui.ctx());
         let b = &self.borrador;
         let prompt = &b.prompt;
-        let fuente = egui::FontId::monospace(b.tamano_fuente);
-        let alto = (b.tamano_fuente * b.interlineado).round();
         let mut datos = trozos_de_ejemplo(prompt);
         let comando: [Trozo; 2] = [
             (
@@ -246,8 +245,24 @@ impl Ajustes {
             datos.extend(comando);
             lineas.push(datos);
         }
+        let celdas = lineas
+            .iter()
+            .map(|l| l.iter().map(|(t, ..)| t.chars().count()).sum::<usize>())
+            .max()
+            .unwrap_or(0) as f32;
+        let ancho = ui.available_width();
+        // Si no cabe, se achica: cortada no se vería el final.
+        let mut tamano = b.tamano_fuente;
+        let mut ancho_de_celda =
+            ui.fonts_mut(|f| f.glyph_width(&egui::FontId::monospace(tamano), 'M'));
+        while tamano > TAMANO_MINIMO && ancho_de_celda * celdas + 24.0 > ancho {
+            tamano = (tamano - 0.5).max(TAMANO_MINIMO);
+            ancho_de_celda = ui.fonts_mut(|f| f.glyph_width(&egui::FontId::monospace(tamano), 'M'));
+        }
+        let fuente = egui::FontId::monospace(tamano);
+        let alto = (tamano * b.interlineado).round();
         let tam = egui::vec2(
-            ui.available_width().min(640.0),
+            (ancho_de_celda * celdas + 24.0).max(640.0).min(ancho),
             alto * lineas.len() as f32 + 24.0,
         );
         let (rect, _) = ui.allocate_exact_size(tam, egui::Sense::hover());
@@ -259,7 +274,7 @@ impl Ajustes {
             egui::Stroke::new(1.0, paleta.borde),
             egui::StrokeKind::Inside,
         );
-        let celda = egui::vec2(ui.fonts_mut(|f| f.glyph_width(&fuente, 'M')), alto);
+        let celda = egui::vec2(ancho_de_celda, alto);
         for (n, linea) in lineas.into_iter().enumerate() {
             let mut lugar = rect.min + egui::vec2(12.0, 12.0 + n as f32 * alto);
             for (texto, color, fondo) in linea {
