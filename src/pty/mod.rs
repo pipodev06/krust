@@ -161,6 +161,7 @@ pub fn examinar(pids: &[u32], vistos: Option<HashSet<u32>>) -> Examen {
                 {
                     examen.nuevos.push(Lanzado {
                         raiz,
+                        pid: proceso.pid,
                         ruta,
                         argumentos,
                     });
@@ -171,6 +172,19 @@ pub fn examinar(pids: &[u32], vistos: Option<HashSet<u32>>) -> Examen {
         examen.programas.insert(raiz, nombres);
     }
     examen
+}
+
+/// Cuáles de esos procesos siguen en marcha. Se compara también el nombre: el sistema reutiliza los
+/// números de los que terminan.
+pub fn siguen_en_marcha(buscados: &[(u32, String)]) -> HashSet<u32> {
+    let procesos = procesos_del_sistema();
+    let vivo = |(pid, nombre): &&(u32, String)| {
+        procesos.iter().any(|p| {
+            // Linux corta los nombres largos.
+            p.pid == *pid && nombre.to_lowercase().starts_with(&p.nombre.to_lowercase())
+        })
+    };
+    buscados.iter().filter(vivo).map(|(pid, _)| *pid).collect()
 }
 
 /// Lo que corre en los paneles, según el proceso principal de cada uno.
@@ -186,6 +200,7 @@ pub struct Examen {
 pub struct Lanzado {
     /// Proceso principal del panel.
     pub raiz: u32,
+    pub pid: u32,
     /// Ejecutable; vacía si no se pudo leer.
     pub ruta: String,
     /// Con el programa en el primer lugar.

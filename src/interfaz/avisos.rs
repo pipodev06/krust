@@ -2,8 +2,8 @@
 //! panel que lo envió.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Instant;
 
 use eframe::egui;
@@ -17,21 +17,51 @@ struct Aviso {
 /// Avisos que se recuerdan.
 const MAX_HISTORIAL: usize = 50;
 
-/// Un aviso ya dado, para la lista del panel lateral.
+/// Un aviso ya dado, para la lista de la campana.
 #[derive(Clone)]
 pub struct Pasado {
+    pub id: u64,
     pub titulo: String,
     pub texto: String,
     pub panel: usize,
+    /// Nombre que tenía su terminal.
+    pub terminal: String,
     pub cuando: Instant,
     /// Lo dio la vigilancia de procesos.
-    pub de_riesgo: bool,
+    pub riesgo: Option<Riesgo>,
+    /// Su terminal ya se cerró.
+    pub sin_terminal: bool,
+    visto: bool,
+    /// Se descartó o se vieron sus detalles: ya no sale en la franja.
+    atendido: bool,
 }
 
-/// Los últimos avisos de todas las ventanas, el más reciente primero. No se guardan en disco.
+/// El proceso que causó un aviso.
+#[derive(Clone)]
+pub struct Riesgo {
+    pub detalle: String,
+    pub programa: String,
+    pub pid: u32,
+}
+
+impl Pasado {
+    pub fn para_copiar(&self) -> String {
+        let mut texto = format!("{}\n{}", self.titulo, self.texto);
+        if let Some(r) = &self.riesgo {
+            texto += &format!("\n{}\n{} (PID {})", r.detalle, r.programa, r.pid);
+        }
+        texto
+    }
+}
+
+/// Los últimos avisos de todas las ventanas, el más reciente primero. No se guardan en disco: un
+/// comando puede llevar contraseñas.
 static HISTORIAL: Mutex<VecDeque<Pasado>> = Mutex::new(VecDeque::new());
-/// Hay avisos que no se han visto en la lista.
-static SIN_VER: AtomicBool = AtomicBool::new(false);
+static SIGUIENTE: AtomicU64 = AtomicU64::new(1);
+
+fn historial() -> MutexGuard<'static, VecDeque<Pasado>> {
+    HISTORIAL.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Panel del último aviso en el que se hizo clic, hasta que alguien lo atienda.
 static CLIC: Mutex<Option<usize>> = Mutex::new(None);
@@ -56,35 +86,80 @@ pub fn mostrar(ctx: &egui::Context, titulo: &str, texto: &str, panel: usize) {
 }
 
 /// Anota un aviso en la lista, se haya mostrado o no.
-pub fn anotar(titulo: &str, texto: &str, panel: usize, de_riesgo: bool) {
-    let mut historial = HISTORIAL.lock().unwrap_or_else(PoisonError::into_inner);
-    historial.truncate(MAX_HISTORIAL - 1);
+pub fn anotar(titulo: &str, texto: &str, panel: usize, terminal: &str, riesgo: Option<Riesgo>) {
+    let mut historial = historial();
+    if historial.len() >= MAX_HISTORIAL {
+        // Muchos avisos corrientes no deben llevarse uno de riesgo.
+        let sobra = historial.iter().rposition(|a| a.riesgo.is_none());
+        historial.remove(sobra.unwrap_or(MAX_HISTORIAL - 1));
+    }
     historial.push_front(Pasado {
+        id: SIGUIENTE.fetch_add(1, Ordering::Relaxed),
         titulo: limpiar(titulo, 60),
         texto: limpiar(texto, 300),
         panel,
+        terminal: limpiar(terminal, 60),
         cuando: Instant::now(),
-        de_riesgo,
+        riesgo: riesgo.map(|r| Riesgo {
+            detalle: limpiar(&r.detalle, 300),
+            programa: limpiar(&r.programa, 60),
+            pid: r.pid,
+        }),
+        sin_terminal: false,
+        visto: false,
+        atendido: false,
     });
-    SIN_VER.store(true, Ordering::Relaxed);
 }
 
 pub fn hay_sin_ver() -> bool {
-    SIN_VER.load(Ordering::Relaxed)
+    historial().iter().any(|a| !a.visto)
+}
+
+/// Terminales con avisos sin ver, y si alguno es de riesgo.
+pub fn sin_ver() -> Vec<(usize, bool)> {
+    let historial = historial();
+    let sin_ver = historial.iter().filter(|a| !a.visto);
+    sin_ver.map(|a| (a.panel, a.riesgo.is_some())).collect()
+}
+
+/// Los avisos de esas terminales, que el usuario tiene delante, quedan como vistos.
+pub fn marcar_vistos(paneles: &[usize]) {
+    for aviso in historial().iter_mut() {
+        aviso.visto |= paneles.contains(&aviso.panel);
+    }
 }
 
 /// Los últimos avisos, que quedan como vistos.
 pub fn ver_historial() -> Vec<Pasado> {
-    SIN_VER.store(false, Ordering::Relaxed);
-    let historial = HISTORIAL.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut historial = historial();
+    historial.iter_mut().for_each(|a| a.visto = true);
     historial.iter().cloned().collect()
 }
 
+/// El último aviso de riesgo de esas terminales que no se ha atendido.
+pub fn riesgo_pendiente(paneles: &[usize]) -> Option<Pasado> {
+    let historial = historial();
+    let mut pendientes = historial
+        .iter()
+        .filter(|a| a.riesgo.is_some() && !a.atendido && paneles.contains(&a.panel));
+    pendientes.next().cloned()
+}
+
+pub fn atender(id: u64) {
+    if let Some(aviso) = historial().iter_mut().find(|a| a.id == id) {
+        aviso.atendido = true;
+    }
+}
+
+/// Se cerró esa terminal: sus avisos quedan, pero ya no llevan a ella.
+pub fn terminal_cerrada(panel: usize) {
+    for aviso in historial().iter_mut().filter(|a| a.panel == panel) {
+        aviso.sin_terminal = true;
+    }
+}
+
 pub fn vaciar_historial() {
-    HISTORIAL
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clear();
+    historial().clear();
 }
 
 /// Panel al que hay que ir porque se hizo clic en su aviso.
@@ -433,4 +508,30 @@ mod sistema {
     }
 
     pub fn terminar() {}
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+
+    #[test]
+    fn los_avisos_corrientes_no_desplazan_a_uno_de_riesgo() {
+        const PANEL: usize = usize::MAX - 7;
+        let riesgo = Riesgo {
+            detalle: "orden".to_owned(),
+            programa: "p.exe".to_owned(),
+            pid: 1,
+        };
+        anotar("Riesgo", "", PANEL, "t", Some(riesgo));
+        for _ in 0..MAX_HISTORIAL * 2 {
+            anotar("Corriente", "", PANEL, "t", None);
+        }
+        assert_eq!(historial().len(), MAX_HISTORIAL);
+        let aviso = riesgo_pendiente(&[PANEL]).expect("sigue en la lista");
+        // Verlo no lo quita de la franja; atenderlo, sí.
+        marcar_vistos(&[PANEL]);
+        assert!(riesgo_pendiente(&[PANEL]).is_some());
+        atender(aviso.id);
+        assert!(riesgo_pendiente(&[PANEL]).is_none());
+    }
 }

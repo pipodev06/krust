@@ -19,6 +19,7 @@ mod fuentes;
 mod git;
 mod glifos;
 mod lateral;
+mod lista_avisos;
 mod panel;
 mod pegado;
 mod proyectos;
@@ -73,7 +74,7 @@ struct Pestana {
 #[derive(Default)]
 struct EnPaneles {
     examen: crate::pty::Examen,
-    riesgos: Vec<(u32, riesgos::Hallazgo)>,
+    riesgos: Vec<(crate::pty::Lanzado, riesgos::Hallazgo)>,
 }
 
 /// Una pestaña camino a otra ventana, con sus paneles vivos.
@@ -101,7 +102,7 @@ const TIEMPO_DE_LECTURA: Duration = Duration::from_millis(12);
 
 /// Lo que ocupan los botones a la derecha de las pestañas, con algo de barra libre para arrastrar
 /// la ventana.
-const ANCHO_DE_BOTONES: f32 = 330.0;
+const ANCHO_DE_BOTONES: f32 = 366.0;
 
 /// Cada cuánto se vuelven a consultar los perfiles que se muestran.
 const VIGENCIA_DE_PERFILES: Duration = Duration::from_secs(5);
@@ -157,6 +158,7 @@ pub struct AplicacionKrust {
     renombrando: Option<Renombrado>,
     /// Pestañas cerradas en esta ventana que se pueden reabrir; la última, al final.
     cerradas: Vec<PestanaGuardada>,
+    lista_avisos: lista_avisos::ListaDeAvisos,
     /// Proyectos guardados, leídos al abrir la paleta o el menú de perfiles.
     proyectos: Vec<Proyecto>,
     dialogo_proyecto: Option<proyectos::Dialogo>,
@@ -355,6 +357,7 @@ impl AplicacionKrust {
             paleta_comandos: None,
             renombrando: None,
             cerradas: Vec::new(),
+            lista_avisos: lista_avisos::ListaDeAvisos::default(),
             proyectos: Vec::new(),
             dialogo_proyecto: None,
             en_uso: Vec::new(),
@@ -843,6 +846,7 @@ impl AplicacionKrust {
             self.terminar_ajustes(ctx);
         }
         self.paneles.remove(&id);
+        avisos::terminal_cerrada(id);
         let origen = self.visores.remove(&id).and_then(|v| v.origen);
         let pestana = &mut self.pestanas[indice];
         let nodo = std::mem::replace(&mut pestana.nodo, Nodo::Hoja(usize::MAX));
@@ -1553,11 +1557,12 @@ impl AplicacionKrust {
             } else {
                 continue;
             };
-            avisos::anotar(&titulo, &texto, *id, false);
+            avisos::anotar(&titulo, &texto, *id, &titulo_panel(panel), None);
             if notificar {
                 avisos::mostrar(ctx, &titulo, &texto, *id);
             }
         }
+        avisos::marcar_vistos(&a_la_vista);
         if let Some(nota) = nota {
             self.mostrar_nota(ctx, &nota);
         }
@@ -1804,11 +1809,14 @@ impl AplicacionKrust {
         let vigilar = self.configuracion.vigilar_procesos;
         let vistos = std::mem::take(&mut self.procesos_vistos);
         self.procesos = Some(Consulta::nueva(ctx, move || {
-            let examen = crate::pty::examinar(&pids, vigilar.then_some(vistos));
+            let mut examen = crate::pty::examinar(&pids, vigilar.then_some(vistos));
             let riesgos = examen
                 .nuevos
-                .iter()
-                .filter_map(|l| Some((l.raiz, riesgos::revisar_proceso(&l.ruta, &l.argumentos)?)))
+                .drain(..)
+                .filter_map(|l| {
+                    let hallazgo = riesgos::revisar_proceso(&l.ruta, &l.argumentos)?;
+                    Some((l, hallazgo))
+                })
                 .collect();
             Some(EnPaneles { examen, riesgos })
         }));
@@ -1816,11 +1824,16 @@ impl AplicacionKrust {
 
     /// Avisa de los procesos que parecen peligrosos; el clic lleva a su panel. Solo avisa: detenerlos
     /// es decisión del usuario.
-    fn avisar_riesgos(&mut self, ctx: &egui::Context, riesgos: Vec<(u32, riesgos::Hallazgo)>) {
+    fn avisar_riesgos(
+        &mut self,
+        ctx: &egui::Context,
+        riesgos: Vec<(crate::pty::Lanzado, riesgos::Hallazgo)>,
+    ) {
         // Un programa puede lanzar el mismo muchas veces seguidas.
         const PAUSA: Duration = Duration::from_secs(60);
-        for (pid, hallazgo) in riesgos {
-            let Some((&id, _)) = self.paneles.iter().find(|(_, p)| p.pid() == Some(pid)) else {
+        for (proceso, hallazgo) in riesgos {
+            let mut paneles = self.paneles.iter();
+            let Some((&id, panel)) = paneles.find(|(_, p)| p.pid() == Some(proceso.raiz)) else {
                 continue;
             };
             let clave = (id, hallazgo.tipo);
@@ -1831,7 +1844,14 @@ impl AplicacionKrust {
             self.riesgos_avisados.insert(clave, Instant::now());
             let titulo = format!("Posible riesgo: {}", hallazgo.tipo.titulo());
             let texto = format!("{} {}", hallazgo.tipo.motivo(), hallazgo.detalle);
-            avisos::anotar(&titulo, &texto, id, true);
+            let nombre = std::path::Path::new(&proceso.ruta).file_name();
+            let riesgo = avisos::Riesgo {
+                programa: nombre.map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+                detalle: hallazgo.detalle,
+                pid: proceso.pid,
+            };
+            let (motivo, terminal) = (hallazgo.tipo.motivo(), titulo_panel(panel));
+            avisos::anotar(&titulo, motivo, id, &terminal, Some(riesgo));
             avisos::mostrar(ctx, &titulo, &texto, id);
         }
     }
@@ -1994,6 +2014,8 @@ impl AplicacionKrust {
             Duplicar(usize),
             CerrarDemas(usize),
             Reabrir,
+            /// Ir a esa terminal.
+            Ir(usize),
         }
         let mut accion = None;
         let titulos: Vec<String> = self.pestanas.iter().map(|p| self.titulo_de(p)).collect();
@@ -2007,6 +2029,7 @@ impl AplicacionKrust {
         renombrando = renombrando.filter(|r| self.posicion_de(r.pestana).is_some());
 
         let ventana = ui.max_rect();
+        let sin_ver = avisos::sin_ver();
         egui::Panel::top("pestanas").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -2090,9 +2113,8 @@ impl AplicacionKrust {
                                 );
                                 ui.painter().rect_filled(barra, 0.0, paleta.primario);
                             }
-                            let mayor = self.pestanas[i]
-                                .nodo
-                                .hojas()
+                            let hojas = self.pestanas[i].nodo.hojas();
+                            let mayor = hojas
                                 .iter()
                                 .filter_map(|id| self.paneles.get(id))
                                 .map(|p| p.aviso_actividad)
@@ -2104,7 +2126,22 @@ impl AplicacionKrust {
                                 Actividad::Lista => Some(paleta.exito),
                                 Actividad::Campana => Some(paleta.advertencia),
                             };
-                            if let Some(color_punto) = punto {
+                            let mut suyos = sin_ver.iter().filter(|(id, _)| hojas.contains(id));
+                            if let Some(primero) = suyos.next() {
+                                let de_riesgo = primero.1 || suyos.any(|(_, riesgo)| *riesgo);
+                                let color = if de_riesgo {
+                                    paleta.advertencia
+                                } else {
+                                    punto.unwrap_or(paleta.primario)
+                                };
+                                ui.painter().text(
+                                    egui::pos2(rect.max.x - 35.0, rect.center().y),
+                                    egui::Align2::CENTER_CENTER,
+                                    egui_phosphor::regular::BELL,
+                                    egui::FontId::proportional(13.0),
+                                    color,
+                                );
+                            } else if let Some(color_punto) = punto {
                                 ui.painter().circle_filled(
                                     egui::pos2(rect.max.x - 36.0, rect.center().y),
                                     3.0,
@@ -2340,6 +2377,10 @@ impl AplicacionKrust {
                         accion = Some(Accion::Ajustes);
                     }
 
+                    if let Some(panel) = self.lista_avisos.mostrar(ui, paleta) {
+                        accion = Some(Accion::Ir(panel));
+                    }
+
                     let (rect, resp) =
                         ui.allocate_exact_size(egui::vec2(32.0, 28.0), egui::Sense::CLICK);
                     if resp.hovered() || self.lateral.visible {
@@ -2376,6 +2417,7 @@ impl AplicacionKrust {
             Some(Accion::CerrarDemas(i)) => {
                 self.solicitar_cerrar_las_demas(&ctx, self.pestanas[i].id);
             }
+            Some(Accion::Ir(panel)) => self.saltar_a(panel),
             Some(Accion::Reabrir) => self.reabrir_pestana(&ctx),
             Some(Accion::Separar(i)) => {
                 self.mudanza = Some(Mudanza {
@@ -2523,7 +2565,7 @@ impl AplicacionKrust {
             Some(ajustes::Resultado::ProbarAviso) => {
                 let panel = self.paneles.keys().next().copied().unwrap_or(SIN_PANEL);
                 let texto = "Los avisos funcionan. Haz clic para ir a una terminal.";
-                avisos::anotar("Prueba de Krust", texto, panel, false);
+                avisos::anotar("Prueba de Krust", texto, panel, "", None);
                 avisos::mostrar(&ctx, "Prueba de Krust", texto, panel);
             }
             None => {}
@@ -2843,6 +2885,10 @@ impl AplicacionKrust {
         }
         if self.lateral.visible {
             self.dibujar_lateral(ui, paleta);
+        }
+        let hojas = self.pestanas[self.activa].nodo.hojas();
+        if let Some(aviso) = lista_avisos::franja(ui, paleta, &hojas) {
+            self.lista_avisos.ver(&ctx, aviso);
         }
         let central = egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
