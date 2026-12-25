@@ -220,8 +220,10 @@ pub struct Configuracion {
     pub fuente: String,
     /// Programa que se lanza en vez del shell por defecto; vacío usa el de siempre.
     pub shell: String,
-    /// Perfiles de terminal. Vacío: se detectan los instalados en el equipo.
+    /// Perfiles propios. Uno con el nombre de un detectado lo reemplaza.
     pub perfiles: Vec<Perfil>,
+    /// Perfiles detectados que no se ofrecen.
+    pub perfiles_ocultos: Vec<String>,
     /// Servidores SSH agregados desde el panel lateral. Van después de los perfiles.
     pub servidores: Vec<Servidor>,
     /// Nombre del perfil que abre «nueva pestaña»; vacío o desconocido: el primero.
@@ -286,6 +288,7 @@ impl Default for Configuracion {
             fuente: String::new(),
             shell: String::new(),
             perfiles: Vec::new(),
+            perfiles_ocultos: Vec::new(),
             perfil_predeterminado: String::new(),
             editor: String::new(),
             visor: true,
@@ -393,8 +396,9 @@ editor = \"\"
 # Los nombres están en Ajustes. Teclas: letras, números, tab, izquierda, derecha, arriba,
 # abajo, repag, avpag, mas, menos, coma, etc. Hace falta ctrl o alt.
 
-# Perfiles de terminal (se ofrecen en el menú ▾ junto al «+»). Sin ellos se usan los
-# instalados en el equipo. Ejemplo:
+# Perfiles de terminal (se ofrecen en el menú ▾ junto al «+»). Van después de
+# los detectados en el equipo; con el nombre de uno de ellos, lo reemplaza. Los de
+# perfiles_ocultos = [\"WSL\"] no se ofrecen. Ejemplo:
 #   [[perfiles]]
 #   nombre = \"Mi shell\"
 #   programa = \"pwsh.exe\"
@@ -436,19 +440,90 @@ fn apartar_si_esta_danada(ruta: &std::path::Path) -> Result<(), String> {
 }
 
 impl Configuracion {
-    /// Perfiles que se ofrecen al abrir pestañas: los configurados o, si no hay, los detectados.
-    /// Con un `shell` suelto y sin perfiles, ese shell va primero como «Personalizado».
-    pub fn perfiles_disponibles(&self) -> Vec<Perfil> {
-        let mut lista = if !self.perfiles.is_empty() {
-            self.perfiles.clone()
-        } else {
-            let mut lista = Vec::new();
-            if !self.shell.trim().is_empty() {
-                lista.push(Perfil::detectado("Personalizado", self.shell.trim(), &[]));
+    /// Los que hay sin configurar nada: el `shell` suelto, como «Personalizado», y los detectados.
+    pub fn perfiles_del_equipo(&self) -> Vec<Perfil> {
+        let shell = Some(self.shell.trim()).filter(|s| !s.is_empty());
+        let mut lista: Vec<Perfil> = shell
+            .map(|s| Perfil::detectado("Personalizado", s, &[]))
+            .into_iter()
+            .collect();
+        lista.extend(perfiles_detectados());
+        lista
+    }
+
+    /// Los propios en su orden, con los del equipo que falten en su sitio de siempre.
+    fn perfiles_locales(&self, base: &[Perfil]) -> Vec<Perfil> {
+        let lugar_en_base = |p: &Perfil| base.iter().position(|b| b.nombre == p.nombre);
+        let mut lista = self.perfiles.clone();
+        for (i, perfil) in base.iter().enumerate() {
+            if lista.iter().any(|p| p.nombre == perfil.nombre) {
+                continue;
             }
-            lista.extend(perfiles_detectados());
+            let anterior = (0..lista.len())
+                .filter_map(|n| Some((lugar_en_base(&lista[n]).filter(|b| *b < i)?, n)))
+                .max();
+            let lugar = match anterior {
+                Some((_, n)) => n + 1,
+                None => lista
+                    .iter()
+                    .position(|p| lugar_en_base(p).is_some())
+                    .or_else(|| (!lista.is_empty()).then_some(0))
+                    .unwrap_or_default(),
+            };
+            lista.insert(lugar, perfil.clone());
+        }
+        let ofrecidos: Vec<Perfil> = lista
+            .iter()
+            .filter(|p| lugar_en_base(p).is_none() || !self.perfiles_ocultos.contains(&p.nombre))
+            .cloned()
+            .collect();
+        // Sin ninguno no se podría abrir una pestaña.
+        if ofrecidos.is_empty() {
             lista
-        };
+        } else {
+            ofrecidos
+        }
+    }
+
+    /// Pasa una lista completa, como se guardaba antes, a solo lo que cambió el usuario: se ofrecen
+    /// los mismos perfiles y en el mismo orden.
+    fn adaptar_perfiles(&mut self, base: &[Perfil]) {
+        let falta = |b: &&Perfil| !self.perfiles.iter().any(|p| p.nombre == b.nombre);
+        self.perfiles_ocultos = base
+            .iter()
+            .filter(falta)
+            .map(|b| b.nombre.clone())
+            .collect();
+        let mut sin_copias = self.clone();
+        sin_copias.perfiles.retain(|p| !base.contains(p));
+        if sin_copias.perfiles_locales(base) == self.perfiles_locales(base) {
+            *self = sin_copias;
+        }
+    }
+
+    /// Cambia un perfil del equipo sin moverlo de su lugar. Igual al detectado, deja de ser un cambio.
+    pub fn cambiar_perfil_del_equipo(&mut self, base: &[Perfil], nuevo: Perfil) {
+        let lugar = self.perfiles.iter().position(|p| p.nombre == nuevo.nombre);
+        match lugar {
+            Some(lugar) => self.perfiles[lugar] = nuevo,
+            None => {
+                let todos = Self {
+                    perfiles_ocultos: Vec::new(),
+                    ..self.clone()
+                }
+                .perfiles_locales(base);
+                let antes = todos.iter().take_while(|p| p.nombre != nuevo.nombre);
+                let lugar = antes
+                    .filter(|p| self.perfiles.iter().any(|q| q.nombre == p.nombre))
+                    .count();
+                self.perfiles.insert(lugar, nuevo);
+            }
+        }
+    }
+
+    /// Perfiles que se ofrecen al abrir pestañas: los del equipo, los propios y los servidores SSH.
+    pub fn perfiles_disponibles(&self) -> Vec<Perfil> {
+        let mut lista = self.perfiles_locales(&self.perfiles_del_equipo());
         for servidor in &self.servidores {
             if !lista.iter().any(|p| p.nombre == servidor.nombre) {
                 lista.push(servidor.perfil());
@@ -458,23 +533,6 @@ impl Configuracion {
             lista.extend(perfiles_ssh(&lista));
         }
         lista
-    }
-
-    /// Deja los perfiles del equipo como venían y conserva los que agregó el usuario.
-    pub fn restaurar_detectados(&mut self) {
-        let mut lista = perfiles_detectados();
-        let es_propio = |p: &Perfil| {
-            p.conexion != Conexion::Programa || !lista.iter().any(|d| d.nombre == p.nombre)
-        };
-        let propios: Vec<Perfil> = std::mem::take(&mut self.perfiles)
-            .into_iter()
-            .filter(es_propio)
-            .collect();
-        // Sin propios, la lista vacía sigue lo que haya instalado en el equipo.
-        if !propios.is_empty() {
-            lista.extend(propios);
-            self.perfiles = lista;
-        }
     }
 
     /// El perfil de «nueva pestaña».
@@ -505,6 +563,14 @@ impl Configuracion {
         configuracion.interlineado = configuracion.interlineado.clamp(1.0, 2.5);
         configuracion.ancho_pestana = configuracion.ancho_pestana.clamp(80.0, 400.0);
         configuracion.prompt.completar();
+        // Antes, tener perfiles propios quitaba los detectados.
+        let antigua = !configuracion.perfiles.is_empty()
+            && toml::from_str::<toml::Table>(texto)
+                .is_ok_and(|t| !t.contains_key("perfiles_ocultos"));
+        if antigua {
+            let base = configuracion.perfiles_del_equipo();
+            configuracion.adaptar_perfiles(&base);
+        }
         let c = &configuracion.colores;
         for texto in [&c.fondo, &c.texto, &c.primario].into_iter().chain(&c.ansi) {
             if !texto.is_empty() && !crate::interfaz::es_color_valido(texto) {
@@ -720,27 +786,53 @@ mod pruebas {
     }
 
     #[test]
-    fn restaurar_los_detectados_no_borra_los_perfiles_propios() {
-        let propio = Perfil {
-            nombre: "Router".to_owned(),
-            conexion: Conexion::Telnet,
-            destino: "10.0.0.1".to_owned(),
-            ..Perfil::default()
+    fn los_perfiles_propios_conviven_con_los_del_equipo() {
+        let nombres = |c: &Configuracion, base: &[Perfil]| -> String {
+            let lista = c.perfiles_locales(base);
+            lista.iter().map(|p| p.nombre.as_str()).collect()
         };
-        let detectados = perfiles_detectados();
-        let mut cambiado = detectados[0].clone();
-        cambiado.argumentos.push("-x".to_owned());
+        let perfil = |nombre: &str| Perfil::detectado(nombre, "x.exe", &[]);
+        let base = [perfil("A"), perfil("B"), perfil("C")];
         let mut c = Configuracion {
-            perfiles: vec![cambiado.clone(), propio.clone()],
+            perfiles: vec![perfil("Z")],
             ..Configuracion::default()
         };
-        c.restaurar_detectados();
-        assert_eq!(c.perfiles.last(), Some(&propio));
-        assert_eq!(c.perfiles[..detectados.len()], detectados);
+        assert_eq!(nombres(&c, &base), "ABCZ");
+        // Cambiar uno no lo mueve.
+        for nombre in ["C", "A"] {
+            let mut cambiado = perfil(nombre);
+            cambiado.argumentos.push("-x".to_owned());
+            c.cambiar_perfil_del_equipo(&base, cambiado);
+            assert_eq!(nombres(&c, &base), "ABCZ");
+        }
+        assert_eq!(c.perfiles_locales(&base)[2].argumentos, ["-x"]);
+        c.perfiles_ocultos = vec!["B".to_owned(), "C".to_owned()];
+        assert_eq!(nombres(&c, &base), "AZ");
+    }
 
-        c.perfiles = vec![cambiado];
-        c.restaurar_detectados();
-        assert!(c.perfiles.is_empty(), "sin propios sigue al equipo");
+    #[test]
+    fn una_lista_de_perfiles_antigua_se_ofrece_igual() {
+        let perfil = |nombre: &str| Perfil::detectado(nombre, "x.exe", &[]);
+        let base = [perfil("A"), perfil("B"), perfil("C")];
+        for (antes, quedan, ocultos) in [
+            // Copias sin cambios: vuelven a seguir al equipo.
+            ("ABC", "", ""),
+            ("ABCZ", "Z", ""),
+            ("AZ", "Z", "BC"),
+            // Con otro orden se conservan.
+            ("CABZ", "CABZ", ""),
+        ] {
+            let letra = |c: char| perfil(&c.to_string());
+            let mut c = Configuracion {
+                perfiles: antes.chars().map(letra).collect(),
+                ..Configuracion::default()
+            };
+            c.adaptar_perfiles(&base);
+            let unir = |l: &[Perfil]| l.iter().map(|p| p.nombre.as_str()).collect::<String>();
+            assert_eq!(unir(&c.perfiles_locales(&base)), antes);
+            assert_eq!(unir(&c.perfiles), quedan);
+            assert_eq!(c.perfiles_ocultos.concat(), ocultos);
+        }
     }
 
     #[test]

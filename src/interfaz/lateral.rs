@@ -19,7 +19,7 @@ use super::git;
 use super::servidores;
 use super::tema::Paleta;
 use crate::configuracion::servidores::Servidor;
-use crate::configuracion::{Configuracion, Perfil, ssh};
+use crate::configuracion::{Conexion, Configuracion, Perfil, ssh};
 use crate::terminal::grilla::Grilla;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -963,36 +963,34 @@ impl Lateral {
     ) -> Option<Salida> {
         let mut salida = None;
         let ctx = ui.ctx().clone();
-        ui.weak("Clic para abrir una pestaña nueva con ese perfil.");
+        ui.menu_button(
+            format!("{}  Agregar conexión", egui_phosphor::regular::PLUS),
+            |ui| {
+                use servidores::Orden;
+                for (texto, orden) in [
+                    ("Servidor SSH", Orden::Nuevo),
+                    ("Telnet", Orden::NuevoTelnet),
+                    ("Puerto serie", Orden::NuevoSerie),
+                ] {
+                    if ui.button(texto).clicked() {
+                        salida = Some(Salida::Servidor(orden, String::new()));
+                    }
+                }
+            },
+        );
+        ui.add_space(2.0);
+        ui.weak("Clic en un perfil para abrirlo en una pestaña nueva.");
         for nombre in ["Terminales", "Servidores SSH", "Telnet y serie"] {
             let ssh_grupo = nombre == "Servidores SSH";
             let grupo: Vec<&Perfil> = perfiles
                 .iter()
                 .filter(|p| nombre == nombre_de_grupo(p))
                 .collect();
-            if grupo.is_empty() && !ssh_grupo {
+            if grupo.is_empty() {
                 continue;
             }
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.weak(nombre);
-                if ssh_grupo {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let nuevo = format!("{}  Nuevo", egui_phosphor::regular::PLUS);
-                        if ui
-                            .button(nuevo)
-                            .on_hover_text("Agregar un servidor SSH")
-                            .clicked()
-                        {
-                            salida =
-                                Some(Salida::Servidor(servidores::Orden::Nuevo, String::new()));
-                        }
-                    });
-                }
-            });
-            if grupo.is_empty() {
-                ui.weak("Sin servidores.");
-            }
+            ui.weak(nombre);
             for perfil in grupo {
                 if ssh_grupo {
                     self.sondear(&ctx, perfil);
@@ -1020,12 +1018,12 @@ impl Lateral {
                         salida = Some(Salida::NuevaPestana(perfil.clone()));
                     }
                     // Los de `~/.ssh/config` se editan en su archivo.
-                    let propio = propios
+                    let servidor = propios
                         .iter()
                         .find(|s| ssh_grupo && s.nombre == perfil.nombre);
-                    let Some(servidor) = propio else {
+                    if servidor.is_none() && perfil.conexion == Conexion::Programa {
                         return;
-                    };
+                    }
                     let mut elegida = None;
                     fila.context_menu(|ui| elegida = menu_de_servidor(ui, servidor));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1034,7 +1032,7 @@ impl Lateral {
                         });
                     });
                     if let Some(orden) = elegida {
-                        salida = Some(Salida::Servidor(orden, servidor.nombre.clone()));
+                        salida = Some(Salida::Servidor(orden, perfil.nombre.clone()));
                     }
                 });
             }
@@ -1046,13 +1044,14 @@ impl Lateral {
     }
 }
 
-fn menu_de_servidor(ui: &mut egui::Ui, servidor: &Servidor) -> Option<servidores::Orden> {
+/// Opciones de una conexión guardada. Sin `servidor` es telnet o un puerto serie.
+fn menu_de_servidor(ui: &mut egui::Ui, servidor: Option<&Servidor>) -> Option<servidores::Orden> {
     use servidores::Orden;
-    let con_llave = !servidor.llave.is_empty();
+    let con_llave = servidor.is_some_and(|s| !s.llave.is_empty());
     let opciones = [
         ("Editar", Orden::Editar, true),
         ("Duplicar", Orden::Duplicar, true),
-        ("Probar acceso", Orden::Probar, true),
+        ("Probar acceso", Orden::Probar, servidor.is_some()),
         ("Instalar la llave", Orden::Instalar, con_llave),
         ("Cambiar clave de la llave", Orden::Clave, con_llave),
     ];

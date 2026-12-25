@@ -1596,15 +1596,46 @@ impl AplicacionKrust {
         let guardado = self.configuracion.servidores.iter();
         let servidor = guardado.clone().find(|s| s.nombre == nombre).cloned();
         let mut ocupados: Vec<String> = self.perfiles().iter().map(|p| p.nombre.clone()).collect();
-        if orden == Orden::Nuevo {
-            self.dialogo_servidor = Some(Dialogo::editar(None, Servidor::default(), ocupados));
+        let nueva = |conexion| Perfil {
+            conexion,
+            ..Perfil::default()
+        };
+        let conexion = match orden {
+            Orden::Nuevo => {
+                self.dialogo_servidor = Some(Dialogo::editar(None, Servidor::default(), ocupados));
+                return;
+            }
+            Orden::NuevoTelnet => Some(nueva(Conexion::Telnet)),
+            Orden::NuevoSerie => Some(nueva(Conexion::Serie)),
+            // Con el mismo nombre que un servidor, el perfil es el que se ofrece.
+            _ => {
+                let mut perfiles = self.configuracion.perfiles.iter();
+                perfiles
+                    .find(|p| p.nombre == nombre && p.conexion != Conexion::Programa)
+                    .cloned()
+            }
+        };
+        if let Some(mut perfil) = conexion {
+            self.dialogo_servidor = Some(match orden {
+                Orden::Quitar => Dialogo::Quitar(nombre.to_owned()),
+                Orden::Editar => {
+                    ocupados.retain(|n| n != nombre);
+                    Dialogo::conexion(Some(nombre.to_owned()), perfil, ocupados)
+                }
+                _ => {
+                    if orden == Orden::Duplicar {
+                        perfil.nombre = format!("{nombre} (copia)");
+                    }
+                    Dialogo::conexion(None, perfil, ocupados)
+                }
+            });
             return;
         }
         let Some(mut servidor) = servidor else {
             return;
         };
         match orden {
-            Orden::Nuevo => {}
+            Orden::Nuevo | Orden::NuevoTelnet | Orden::NuevoSerie => {}
             Orden::Editar => {
                 ocupados.retain(|n| n != nombre);
                 let original = Some(nombre.to_owned());
@@ -1672,8 +1703,35 @@ impl AplicacionKrust {
                     self.instalar_llave(ctx, &servidor);
                 }
             }
+            servidores::Resultado::GuardarConexion { original, perfil } => {
+                self.cambiar_servidores(ctx, |c| {
+                    let anterior = original.unwrap_or_default();
+                    let lugar = c.perfiles.iter().position(|p| {
+                        !anterior.is_empty()
+                            && p.nombre == anterior
+                            && p.conexion != Conexion::Programa
+                    });
+                    match lugar {
+                        Some(lugar) => {
+                            if c.perfil_predeterminado == anterior {
+                                c.perfil_predeterminado.clone_from(&perfil.nombre);
+                            }
+                            c.perfiles[lugar] = perfil;
+                        }
+                        None => c.perfiles.push(perfil),
+                    }
+                });
+            }
             servidores::Resultado::Quitar(nombre) => {
-                self.cambiar_servidores(ctx, |c| c.servidores.retain(|s| s.nombre != nombre));
+                self.cambiar_servidores(ctx, |c| {
+                    let es_conexion =
+                        |p: &Perfil| p.nombre == nombre && p.conexion != Conexion::Programa;
+                    if c.perfiles.iter().any(es_conexion) {
+                        c.perfiles.retain(|p| !es_conexion(p));
+                    } else {
+                        c.servidores.retain(|s| s.nombre != nombre);
+                    }
+                });
             }
         }
         self.dialogo_servidor = None;

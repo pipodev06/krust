@@ -459,7 +459,7 @@ mod pruebas {
         let mut fin = ctx.run_ui(entrada, |ui| {
             // Sin tocar el disco: el contenido ya está leído.
             explorador.consultado = Some(Instant::now());
-            salida = explorador.mostrar(ui, &paleta);
+            salida = explorador.mostrar(ui, paleta);
         });
         fin.textures_delta.clear();
         (fin.platform_output.cursor_icon, salida)

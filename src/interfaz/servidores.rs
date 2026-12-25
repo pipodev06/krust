@@ -1,20 +1,24 @@
-//! Diálogos para agregar, editar y quitar servidores SSH.
+//! Diálogos para agregar, editar y quitar conexiones: servidores SSH, telnet y puertos serie.
 
 use std::path::{Path, PathBuf};
 
 use eframe::egui;
 
-use super::ajustes::selector_de_color;
+use super::ajustes::{self, campos_de_serie, campos_de_telnet, selector_de_color};
 use super::dialogo;
 use super::tema;
 use crate::configuracion::servidores::{self, PUERTO_SSH, Servidor};
+use crate::configuracion::{Conexion, Perfil};
 
 const ANCHO: f32 = 260.0;
 
-/// Lo que se pide sobre un servidor desde el panel lateral.
+/// Lo que se pide sobre una conexión desde el panel lateral.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Orden {
+    /// Un servidor SSH.
     Nuevo,
+    NuevoTelnet,
+    NuevoSerie,
     Editar,
     Duplicar,
     Probar,
@@ -27,6 +31,8 @@ pub enum Orden {
 
 pub enum Dialogo {
     Editar(Box<Edicion>),
+    /// Telnet o puerto serie, que se guardan como perfiles.
+    Conexion(Box<EdicionDeConexion>),
     Quitar(String),
 }
 
@@ -43,6 +49,13 @@ pub struct Edicion {
     error: Option<String>,
 }
 
+pub struct EdicionDeConexion {
+    original: Option<String>,
+    perfil: Perfil,
+    ocupados: Vec<String>,
+    puertos: Option<Vec<String>>,
+}
+
 pub enum Resultado {
     Abierto,
     Cerrar,
@@ -51,10 +64,23 @@ pub enum Resultado {
         servidor: Servidor,
         instalar: bool,
     },
+    GuardarConexion {
+        original: Option<String>,
+        perfil: Perfil,
+    },
     Quitar(String),
 }
 
 impl Dialogo {
+    pub fn conexion(original: Option<String>, perfil: Perfil, ocupados: Vec<String>) -> Self {
+        Self::Conexion(Box::new(EdicionDeConexion {
+            original,
+            perfil,
+            ocupados,
+            puertos: None,
+        }))
+    }
+
     pub fn editar(original: Option<String>, servidor: Servidor, ocupados: Vec<String>) -> Self {
         Self::Editar(Box::new(Edicion {
             destino: servidor.destino.clone(),
@@ -71,6 +97,7 @@ impl Dialogo {
     pub fn mostrar(&mut self, ctx: &egui::Context, zona: egui::Rect) -> Resultado {
         match self {
             Self::Editar(edicion) => edicion.mostrar(ctx, zona),
+            Self::Conexion(edicion) => edicion.mostrar(ctx, zona),
             Self::Quitar(nombre) => {
                 let titulo = format!("¿Quitar «{nombre}»?");
                 let dialogo = dialogo::Dialogo {
@@ -80,7 +107,7 @@ impl Dialogo {
                     ..Default::default()
                 };
                 match dialogo.mostrar(ctx, zona, |ui| {
-                    ui.label("Sale de la lista. El servidor y la llave no se tocan.");
+                    ui.label("Sale de la lista. En el otro equipo no cambia nada.");
                 }) {
                     None => Resultado::Abierto,
                     Some(false) => Resultado::Cerrar,
@@ -88,6 +115,80 @@ impl Dialogo {
                 }
             }
         }
+    }
+}
+
+impl EdicionDeConexion {
+    fn mostrar(&mut self, ctx: &egui::Context, zona: egui::Rect) -> Resultado {
+        let telnet = self.perfil.conexion == Conexion::Telnet;
+        let mut leido = self.perfil.clone();
+        leido.destino = leido.destino.trim().to_owned();
+        leido.nombre = leido.nombre.trim().to_owned();
+        if leido.nombre.is_empty() {
+            leido.nombre.clone_from(&leido.destino);
+        }
+        let repetido = self
+            .ocupados
+            .iter()
+            .any(|n| n.to_lowercase() == leido.nombre.to_lowercase());
+        let dialogo = dialogo::Dialogo {
+            titulo: match (self.original.is_none(), telnet) {
+                (true, true) => "Nueva conexión telnet",
+                (true, false) => "Nuevo puerto serie",
+                (false, true) => "Editar conexión telnet",
+                (false, false) => "Editar puerto serie",
+            },
+            clave: "conexion",
+            aceptar: "Guardar",
+            listo: !leido.destino.is_empty() && !repetido,
+            ancho: 500.0,
+            ..Default::default()
+        };
+        let decision = dialogo.mostrar(ctx, zona, |ui| {
+            ui.add_space(4.0);
+            egui::Grid::new("conexion")
+                .num_columns(2)
+                .spacing([16.0, 10.0])
+                .show(ui, |ui| {
+                    if telnet {
+                        campos_de_telnet(ui, &mut self.perfil, true);
+                    } else {
+                        let clave = egui::Id::unique("conexion_serie");
+                        campos_de_serie(ui, clave, &mut self.perfil, &mut self.puertos);
+                    }
+                    ui.label("Nombre");
+                    ui.vertical(|ui| {
+                        campo_de_nombre(ui, &mut self.perfil.nombre, ajustes::ANCHO, repetido)
+                    });
+                    ui.end_row();
+                    ui.label("Color de pestaña");
+                    let base = tema::paleta_actual(ui.ctx()).peligro;
+                    selector_de_color(ui, &mut self.perfil.color, base);
+                    ui.end_row();
+                });
+        });
+        match decision {
+            None => Resultado::Abierto,
+            Some(false) => Resultado::Cerrar,
+            Some(true) => Resultado::GuardarConexion {
+                original: self.original.clone(),
+                perfil: leido,
+            },
+        }
+    }
+}
+
+fn campo_de_nombre(ui: &mut egui::Ui, nombre: &mut String, ancho: f32, repetido: bool) {
+    ui.add(
+        egui::TextEdit::singleline(nombre)
+            .hint_text("El del destino, si lo dejas vacío")
+            .desired_width(ancho),
+    );
+    if repetido {
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            "Ya hay un perfil con ese nombre.",
+        );
     }
 }
 
@@ -182,19 +283,7 @@ impl Edicion {
         ui.end_row();
 
         ui.label("Nombre");
-        ui.vertical(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.servidor.nombre)
-                    .hint_text("El del servidor, si lo dejas vacío")
-                    .desired_width(ANCHO),
-            );
-            if repetido {
-                ui.colored_label(
-                    ui.visuals().warn_fg_color,
-                    "Ya hay un perfil con ese nombre.",
-                );
-            }
-        });
+        ui.vertical(|ui| campo_de_nombre(ui, &mut self.servidor.nombre, ANCHO, repetido));
         ui.end_row();
 
         ui.label("Puerto");
