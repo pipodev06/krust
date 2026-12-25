@@ -825,21 +825,28 @@ Set-PSReadLineOption -ContinuationPrompt '>> ' -ExtraPromptLineCount 0 } }; ";
 /// actual (OSC 9;9) y las marcas de prompt (OSC 133) antes de cada línea de comandos, y la lectura
 /// de la línea para anunciar cuándo empieza a ejecutarse. No modifica ningún archivo.
 ///
-/// Al abrir no hay nada que separar: del primer prompt se quita la línea en blanco inicial, y se le
-/// descuenta a PSReadLine, que cuenta las que ocupa.
+/// Al abrir y después de `clear` no hay nada que separar: en la primera fila, al prompt se le quita
+/// la línea en blanco inicial, y se le descuenta a PSReadLine, que cuenta las que ocupa. En el
+/// siguiente se le devuelve, por si el prompt del usuario solo la fijó al empezar.
 // El `Write-Error` silencioso devuelve a `$?` su valor, que el prompt del usuario puede mostrar.
 const SCRIPT_POWERSHELL: &str = "\
 $global:__krust_prompt = $function:prompt; \
 function global:prompt { \
 $ok = $?; \
 if (-not $ok) { Write-Error '' -ErrorAction Ignore }; \
+if ($null -ne $global:__krust_lineas) { \
+Set-PSReadLineOption -ExtraPromptLineCount $global:__krust_lineas; \
+$global:__krust_lineas = $null; \
+if (-not $ok) { Write-Error '' -ErrorAction Ignore } }; \
 $r = & $global:__krust_prompt; \
-if (-not $global:__krust_visto) { \
+$arriba = -not $global:__krust_visto; \
 $global:__krust_visto = $true; \
+if (-not $arriba) { try { $arriba = [Console]::CursorTop -eq 0 } catch { } }; \
+if ($arriba) { \
 $s = ([string]$r).TrimStart([char]13, [char]10); \
 if ($s.Length -lt ([string]$r).Length -and (Get-Module PSReadLine)) { \
 $n = (Get-PSReadLineOption).ExtraPromptLineCount; \
-if ($n -gt 0) { Set-PSReadLineOption -ExtraPromptLineCount ($n - 1) } }; \
+if ($n -gt 0) { $global:__krust_lineas = $n; Set-PSReadLineOption -ExtraPromptLineCount ($n - 1) } }; \
 $r = $s }; \
 $l = $executionContext.SessionState.Path.CurrentLocation; \
 $e = [char]27; $q = [char]34; $st = $e + '\\'; \

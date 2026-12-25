@@ -13,7 +13,7 @@ use unicode_width::UnicodeWidthChar;
 use super::agentes::{Agente, Cuenta};
 use super::arbol_git::{self, recortado};
 use super::consulta::Consulta;
-use super::enlaces::{self, Destino};
+use super::enlaces::{self, Destino, Editor};
 use super::explorador::Explorador;
 use super::git;
 use super::tema::Paleta;
@@ -106,7 +106,10 @@ struct Revision {
 /// Diferencias de un archivo, abiertas sobre la terminal.
 struct Diferencia {
     titulo: String,
+    /// El archivo, si sigue existiendo en este equipo.
+    ruta: Option<PathBuf>,
     lineas: Consulta<Vec<String>>,
+    editores: Consulta<Vec<Editor>>,
 }
 
 fn nombre_de_grupo(perfil: &Perfil) -> &'static str {
@@ -124,6 +127,10 @@ pub enum Salida {
     /// Contar los cambios del agente de ese panel desde ahora.
     MarcarRevisado(usize),
     Abrir(Destino),
+    /// Con el editor de Ajustes o el programa del sistema, no en el visor.
+    AbrirFuera(Destino),
+    AbrirEn(Editor, PathBuf, Option<u32>),
+    MostrarEnCarpeta(PathBuf),
     NuevaPestana(Perfil),
     /// Una terminal nueva en esa carpeta.
     TerminalEn(PathBuf),
@@ -264,7 +271,8 @@ impl Lateral {
         salida
     }
 
-    /// Botones de las vistas, siempre en una fila: si no caben, solo la activa lleva texto.
+    /// Botones de las vistas, siempre en una fila que ocupa todo el ancho, con una línea entre ellos.
+    /// Si no caben, solo la activa lleva texto.
     /// `esperan`: algún agente te espera.
     fn elegir_vista(&mut self, ui: &mut egui::Ui, paleta: &Paleta, esperan: bool) {
         const ALTO: f32 = 28.0;
@@ -306,17 +314,33 @@ impl Lateral {
         let resto = (ancho_total - de_la_activa - SEPARACIONES) / 4.0;
         let texto_en_activa = resto >= 26.0;
         let de_icono = if texto_en_activa {
-            resto.min(34.0)
+            resto
         } else {
-            ((ancho_total - SEPARACIONES) / 5.0).clamp(20.0, 34.0)
+            ((ancho_total - SEPARACIONES) / 5.0).max(20.0)
         };
+        // Lo que sobra se reparte: cada botón queda centrado en su parte.
+        let sobra = if todas {
+            (ancho_total - SEPARACIONES - anchos.iter().sum::<f32>()) / 5.0
+        } else {
+            0.0
+        };
+        let activo = vistas.iter().position(|(vista, ..)| *vista == self.vista);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            for ((vista, icono, nombre), ancho) in vistas.into_iter().zip(anchos) {
+            for (i, ((vista, icono, nombre), ancho)) in vistas.into_iter().zip(anchos).enumerate() {
                 let activa = self.vista == vista;
                 let con_texto = todas || (activa && texto_en_activa);
-                let tam = egui::vec2(if con_texto { ancho } else { de_icono }, ALTO);
+                let tam = egui::vec2(if con_texto { ancho + sobra } else { de_icono }, ALTO);
                 let (rect, resp) = ui.allocate_exact_size(tam, egui::Sense::CLICK);
+                // Junto al activo ya separa su fondo.
+                if i > 0 && activo != Some(i) && activo != Some(i - 1) {
+                    ui.painter().vline(
+                        rect.min.x - 2.0,
+                        rect.shrink2(egui::vec2(0.0, 7.0)).y_range(),
+                        egui::Stroke::new(1.0, paleta.borde),
+                    );
+                }
+                let inicio = rect.center().x - ancho / 2.0;
                 let color = if activa {
                     paleta.primario
                 } else if resp.hovered() {
@@ -333,7 +357,7 @@ impl Lateral {
                     ui.painter().rect_filled(rect, 6.0, fondo);
                 }
                 let x_icono = if con_texto {
-                    rect.min.x + 17.0
+                    inicio + 17.0
                 } else {
                     rect.center().x
                 };
@@ -353,7 +377,7 @@ impl Lateral {
                 }
                 if con_texto {
                     ui.painter().text(
-                        egui::pos2(rect.min.x + 30.0, rect.center().y),
+                        egui::pos2(inicio + 30.0, rect.center().y),
                         egui::Align2::LEFT_CENTER,
                         nombre,
                         egui::FontId::proportional(13.0),
@@ -395,10 +419,16 @@ impl Lateral {
     }
 
     /// Ventana con las diferencias del archivo elegido. Escape la cierra.
-    pub fn mostrar_diferencia(&mut self, ctx: &egui::Context, paleta: &Paleta) {
-        let Some(diferencia) = &mut self.diferencia else {
-            return;
-        };
+    pub fn mostrar_diferencia(
+        &mut self,
+        ctx: &egui::Context,
+        paleta: &Paleta,
+        editor_propio: bool,
+    ) -> Option<Salida> {
+        let diferencia = self.diferencia.as_mut()?;
+        let mut salida = None;
+        // Con un menú abierto, Escape es para el menú.
+        let con_menu = egui::Popup::is_any_open(ctx);
         let mut abierta = true;
         let area = ctx.content_rect().size();
         let tamano = egui::vec2((area.x * 0.7).max(400.0), (area.y * 0.7).max(180.0));
@@ -420,8 +450,8 @@ impl Lateral {
             .show(ctx, |ui| {
                 let ajustar = &mut self.ajustar_lineas;
                 *ajustar ^= ui.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::Z));
-                ui.toggle_value(ajustar, "Ajustar líneas")
-                    .on_hover_text("El texto largo sigue en la línea siguiente (Alt+Z)");
+                salida = franja_de_diferencia(ui, diferencia, ajustar, editor_propio);
+                ui.separator();
                 let ajustar = *ajustar;
                 let lineas = match diferencia.lineas.revisar() {
                     None => {
@@ -445,12 +475,18 @@ impl Lateral {
                     let letra = ui
                         .painter()
                         .layout_no_wrap("0".repeat(20), fuente, paleta.texto);
-                    // Queda sitio para la barra de desplazamiento.
-                    ((ui.available_width() - 14.0) / (letra.size().x / 20.0)) as usize
+                    (ui.available_width() / (letra.size().x / 20.0)) as usize
                 } else {
                     usize::MAX
                 };
                 let filas = partir_lineas(lineas, columnas.max(20));
+                // La barra de desplazamiento va en el margen: así el texto deja lo mismo a cada lado.
+                const BARRA: f32 = 14.0;
+                let zona = ui.available_rect_before_wrap();
+                ui.allocate_rect(zona, egui::Sense::empty());
+                let zona = zona.with_max_x(zona.max.x + BARRA);
+                let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(zona));
+                ui.set_clip_rect(ui.clip_rect().union(zona));
                 egui::ScrollArea::new([!ajustar, true])
                     .id_salt(ajustar)
                     .auto_shrink([false, false])
@@ -468,9 +504,12 @@ impl Lateral {
                     });
             });
         ctx.set_global_style(estilo);
-        if !abierta || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        let escape = !con_menu && ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        // El visor se abre debajo: la ventana lo taparía.
+        if !abierta || escape || matches!(salida, Some(Salida::Abrir(_))) {
             self.diferencia = None;
         }
+        salida
     }
 
     /// Consulta git en segundo plano cuando cambia la carpeta o pasan unos segundos.
@@ -681,8 +720,11 @@ impl Lateral {
             git::Contra::Desde(_) => "cambios durante el agente".to_owned(),
         };
         let (raiz, archivo) = (raiz.to_owned(), ruta.to_owned());
+        let completa: PathBuf = raiz.join(ruta).components().collect();
         self.diferencia = Some(Diferencia {
             titulo: format!("{ruta} · {origen}"),
+            ruta: (!enlaces::es_de_red(&completa) && completa.is_file()).then_some(completa),
+            editores: Consulta::nueva(ctx, || Some(enlaces::editores_instalados())),
             lineas: Consulta::nueva(ctx, move || git::diferencia(&raiz, &contra, &archivo)),
         });
     }
@@ -1205,8 +1247,85 @@ fn tarjeta(ui: &mut egui::Ui, paleta: &Paleta, fila: &FilaSesion) -> egui::Respo
     resp
 }
 
-/// Corta cada línea en trozos de `columnas` celdas (un ideograma o un emoji ocupa dos), con el primer byte de la línea entera: dice
-/// de qué tipo es.
+/// Opciones de la ventana de diferencias. `editor_propio`: hay un editor elegido en Ajustes.
+fn franja_de_diferencia(
+    ui: &mut egui::Ui,
+    diferencia: &mut Diferencia,
+    ajustar: &mut bool,
+    editor_propio: bool,
+) -> Option<Salida> {
+    use egui_phosphor::regular as iconos;
+    let mut salida = None;
+    ui.horizontal(|ui| {
+        ui.toggle_value(ajustar, "Ajustar líneas")
+            .on_hover_text("El texto largo sigue en la línea siguiente (Alt+Z)");
+        let lineas = diferencia.lineas.revisar().and_then(Option::as_ref);
+        if let Some(lineas) = lineas.filter(|l| !l.is_empty()) {
+            let copiar = ui
+                .button(iconos::COPY)
+                .on_hover_text("Copiar las diferencias");
+            if copiar.clicked() {
+                salida = Some(Salida::Copiar(lineas.join("\n")));
+            }
+        }
+        // Un archivo borrado no se puede abrir.
+        let Some(ruta) = diferencia.ruta.clone() else {
+            return;
+        };
+        let linea = lineas.and_then(|l| primera_cambiada(l));
+        let destino = Destino::Archivo {
+            ruta: ruta.clone(),
+            linea,
+            columna: None,
+        };
+        let editores = diferencia.editores.revisar().and_then(Option::as_ref);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.menu_button(format!("Abrir con {}", iconos::CARET_DOWN), |ui| {
+                if editor_propio && ui.button("Editor de Ajustes").clicked() {
+                    salida = Some(Salida::AbrirFuera(destino.clone()));
+                }
+                for editor in editores.into_iter().flatten() {
+                    if ui.button(editor.nombre).clicked() {
+                        salida = Some(Salida::AbrirEn(editor.clone(), ruta.clone(), linea));
+                    }
+                }
+                if !editor_propio && ui.button("Programa del sistema").clicked() {
+                    salida = Some(Salida::AbrirFuera(destino.clone()));
+                }
+                ui.separator();
+                if ui.button("Mostrar en su carpeta").clicked() {
+                    salida = Some(Salida::MostrarEnCarpeta(ruta.clone()));
+                }
+                if ui.button("Copiar ruta").clicked() {
+                    salida = Some(Salida::Copiar(ruta.to_string_lossy().into_owned()));
+                }
+            });
+            if ui
+                .button("Ver archivo")
+                .on_hover_text("Abrirlo en Krust")
+                .clicked()
+            {
+                salida = Some(Salida::Abrir(destino.clone()));
+            }
+        });
+    });
+    salida
+}
+
+/// Línea del archivo actual donde empieza el primer cambio.
+fn primera_cambiada(lineas: &[String]) -> Option<u32> {
+    let inicio = lineas.iter().position(|l| l.starts_with("@@"))?;
+    let (_, nuevo) = lineas[inicio].split_once('+')?;
+    let numero: u32 = nuevo.split([',', ' ']).next()?.parse().ok()?;
+    let iguales = lineas[inicio + 1..]
+        .iter()
+        .take_while(|l| !l.starts_with(['+', '-', '@']))
+        .count();
+    Some((numero + iguales as u32).max(1))
+}
+
+/// Corta cada línea en trozos de `columnas` celdas (un ideograma o un emoji ocupa dos), con el
+/// primer byte de la línea entera: dice de qué tipo es.
 fn partir_lineas(lineas: &[String], columnas: usize) -> Vec<(u8, &str)> {
     let mut filas = Vec::new();
     for linea in lineas {
@@ -1228,6 +1347,21 @@ fn partir_lineas(lineas: &[String], columnas: usize) -> Vec<(u8, &str)> {
 #[cfg(test)]
 mod pruebas {
     use super::*;
+
+    #[test]
+    fn el_editor_se_abre_en_el_primer_cambio() {
+        let en = |texto: &str| {
+            let lineas: Vec<String> = texto.lines().map(str::to_owned).collect();
+            primera_cambiada(&lineas)
+        };
+        assert_eq!(
+            en("@@ -186,3 +186,6 @@ fn a() {\n uno\n dos\n+tres"),
+            Some(188)
+        );
+        assert_eq!(en("@@ -0,0 +1 @@\n+uno"), Some(1));
+        assert_eq!(en("@@ -1,2 +0,0 @@\n-uno"), Some(1));
+        assert_eq!(en("Binary files a and b differ"), None);
+    }
 
     #[test]
     fn una_linea_larga_sigue_en_la_siguiente_con_su_tipo() {

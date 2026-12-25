@@ -284,7 +284,10 @@ fn es_abrible(ruta: &Path) -> bool {
 }
 
 /// Muestra el archivo en el explorador del sistema, sin abrirlo.
-fn mostrar_en_carpeta(ruta: &Path) -> Result<(), String> {
+pub fn mostrar_en_carpeta(ruta: &Path) -> Result<(), String> {
+    if es_de_red(ruta) {
+        return Err("Por seguridad no se abren rutas de red.".to_owned());
+    }
     #[cfg(windows)]
     let resultado = {
         use std::os::windows::process::CommandExt;
@@ -372,18 +375,11 @@ pub fn abrir(destino: &Destino, editor: &str) -> Result<(), String> {
             if !editor.trim().is_empty() {
                 let mut partes = argumentos_de_editor(editor, ruta, *linea, *columna).into_iter();
                 let programa = partes.next().ok_or("El editor configurado está vacío.")?;
-                let mut orden = Command::new(&programa);
                 // Un lanzador como `code.cmd` mostraría una consola; un editor de consola
                 // como `vim` sí necesita la suya.
                 let minuscula = programa.to_lowercase();
-                if minuscula.ends_with(".cmd") || minuscula.ends_with(".bat") {
-                    crate::pty::sin_ventana(&mut orden);
-                }
-                return orden
-                    .args(partes)
-                    .spawn()
-                    .map(|_| ())
-                    .map_err(|e| format!("No se pudo abrir el editor «{programa}»: {e}"));
+                let lanzador = minuscula.ends_with(".cmd") || minuscula.ends_with(".bat");
+                return lanzar_editor(&programa, partes, lanzador);
             }
             // Una carpeta con extensión puede ser una aplicación (`.app` en macOS).
             let carpeta_comun = ruta.is_dir() && ruta.extension().is_none();
@@ -393,6 +389,72 @@ pub fn abrir(destino: &Destino, editor: &str) -> Result<(), String> {
             abrir_con_el_sistema(&ruta.to_string_lossy())
         }
     }
+}
+
+fn lanzar_editor(
+    programa: &str,
+    argumentos: impl Iterator<Item = String>,
+    sin_consola: bool,
+) -> Result<(), String> {
+    let mut orden = Command::new(programa);
+    if sin_consola {
+        crate::pty::sin_ventana(&mut orden);
+    }
+    orden
+        .args(argumentos)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("No se pudo abrir el editor «{programa}»: {e}"))
+}
+
+/// Un editor de código instalado en el equipo.
+#[derive(Clone)]
+pub struct Editor {
+    pub nombre: &'static str,
+    programa: PathBuf,
+    /// Lo que sigue al programa, como en la plantilla de Ajustes.
+    argumentos: &'static str,
+}
+
+/// Editores con ventana propia que están en el PATH.
+pub fn editores_instalados() -> Vec<Editor> {
+    const CONOCIDOS: [(&str, &str, &str); 6] = [
+        ("Zed", "zed", "{archivo}:{linea}"),
+        ("VS Code", "code", "-g {archivo}:{linea}"),
+        ("Cursor", "cursor", "-g {archivo}:{linea}"),
+        ("Windsurf", "windsurf", "-g {archivo}:{linea}"),
+        ("VSCodium", "codium", "-g {archivo}:{linea}"),
+        ("Sublime Text", "subl", "{archivo}:{linea}"),
+    ];
+    let extensiones: &[&str] = if cfg!(windows) {
+        &[".exe", ".cmd"]
+    } else {
+        &[""]
+    };
+    let buscar = |(nombre, orden, argumentos)| {
+        let programa = extensiones
+            .iter()
+            .find_map(|extension| crate::pty::buscar_en_path(&format!("{orden}{extension}")))?;
+        Some(Editor {
+            nombre,
+            programa,
+            argumentos,
+        })
+    };
+    CONOCIDOS.into_iter().filter_map(buscar).collect()
+}
+
+/// Abre un archivo local en ese editor.
+pub fn abrir_en(editor: &Editor, ruta: &Path, linea: Option<u32>) -> Result<(), String> {
+    if es_de_red(ruta) {
+        return Err("Por seguridad no se abren rutas de red.".to_owned());
+    }
+    let argumentos = argumentos_de_editor(editor.argumentos, ruta, linea, None);
+    lanzar_editor(
+        &editor.programa.to_string_lossy(),
+        argumentos.into_iter(),
+        true,
+    )
 }
 
 fn abrir_con_el_sistema(objetivo: &str) -> Result<(), String> {

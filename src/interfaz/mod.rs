@@ -2054,6 +2054,11 @@ impl AplicacionKrust {
             });
         // Los estados cambian con el tiempo (silencio, permisos): se vuelve a mirar cada segundo.
         ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        self.atender_lateral(&ctx, salida);
+    }
+
+    /// Hace lo que se eligió en el panel lateral o en la ventana de diferencias.
+    fn atender_lateral(&mut self, ctx: &egui::Context, salida: Option<lateral::Salida>) {
         match salida {
             Some(lateral::Salida::Ir(panel)) => self.saltar_a(panel),
             Some(lateral::Salida::MarcarRevisado(panel)) => {
@@ -2063,7 +2068,7 @@ impl AplicacionKrust {
                     Some(Some(Some(_))) => Cuenta::Revision,
                     _ => Cuenta::Seguimiento,
                 };
-                self.tomar_base(&ctx, panel, cuenta);
+                self.tomar_base(ctx, panel, cuenta);
             }
             Some(lateral::Salida::Copiar(texto)) => ctx.copy_text(texto),
             Some(lateral::Salida::Confiar(raiz)) => {
@@ -2079,22 +2084,33 @@ impl AplicacionKrust {
                     }
                 }
                 for id in sin_base {
-                    self.tomar_base(&ctx, id, Cuenta::Seguimiento);
+                    self.tomar_base(ctx, id, Cuenta::Seguimiento);
                 }
             }
-            Some(lateral::Salida::NuevaPestana(perfil)) => self.nueva_pestana_con(&ctx, perfil),
+            Some(lateral::Salida::NuevaPestana(perfil)) => self.nueva_pestana_con(ctx, perfil),
             Some(lateral::Salida::TerminalEn(carpeta)) => {
                 let perfil = self.configuracion.perfil_por_defecto();
                 let carpeta = carpeta.to_string_lossy().into_owned();
                 // Desde que se listó pudo cambiar por un enlace a otro equipo.
                 if panel::es_carpeta_local(&carpeta) {
-                    self.agregar_pestana(&ctx, perfil, Some(carpeta));
+                    self.agregar_pestana(ctx, perfil, Some(carpeta));
                 } else {
-                    self.mostrar_nota(&ctx, "Esa carpeta ya no está en este equipo.");
+                    self.mostrar_nota(ctx, "Esa carpeta ya no está en este equipo.");
                 }
             }
             Some(lateral::Salida::Abrir(destino)) => {
-                self.abrir_destino(&ctx, destino);
+                self.abrir_destino(ctx, destino);
+            }
+            Some(lateral::Salida::AbrirFuera(destino)) => self.abrir_fuera(&destino),
+            Some(lateral::Salida::AbrirEn(editor, ruta, linea)) => {
+                if let Err(error) = enlaces::abrir_en(&editor, &ruta, linea) {
+                    self.aviso = Some(error);
+                }
+            }
+            Some(lateral::Salida::MostrarEnCarpeta(ruta)) => {
+                if let Err(error) = enlaces::mostrar_en_carpeta(&ruta) {
+                    self.aviso = Some(error);
+                }
             }
             None => {}
         }
@@ -3117,7 +3133,9 @@ impl AplicacionKrust {
         self.mostrar_paleta(&ctx);
         self.mostrar_dialogo_proyecto(&ctx, zonas.ventana);
         self.mostrar_pegado_en_duda(&ctx, zonas.pestana);
-        self.lateral.mostrar_diferencia(&ctx, paleta);
+        let editor_propio = !self.configuracion.editor.trim().is_empty();
+        let salida = self.lateral.mostrar_diferencia(&ctx, paleta, editor_propio);
+        self.atender_lateral(&ctx, salida);
         bordes_de_ventana(ui, paleta);
         if !self.pestanas.is_empty() {
             self.actualizar_titulo(&ctx);

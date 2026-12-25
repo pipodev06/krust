@@ -173,7 +173,7 @@ impl Monitor {
             .filter(|u| !self.solo_krust || !dueno(u).is_empty())
             .filter(|u| {
                 u.proceso.nombre.to_lowercase().contains(&buscado)
-                    || u.proceso.pid.to_string() == buscado
+                    || u.proceso.pid.to_string().starts_with(&buscado)
             })
             .collect();
         lista.sort_by(|a, b| {
@@ -289,7 +289,18 @@ impl Monitor {
         ui.separator();
 
         if filas.is_empty() {
-            ui.weak("Ningún programa coincide.");
+            let buscado = self.filtro.trim();
+            if buscado.parse::<u32>().is_err() {
+                ui.weak("Ningún programa coincide.");
+            } else if self.solo_krust {
+                ui.weak(format!(
+                    "Ningún proceso {buscado} en Krust. Búscalo en «Todo el equipo»."
+                ));
+            } else {
+                ui.weak(format!(
+                    "No hay un proceso {buscado} en marcha. Puede que ya terminara."
+                ));
+            }
             return;
         }
         ui.spacing_mut().item_spacing.y = 0.0;
