@@ -8,6 +8,7 @@ iniciada y `rsign` (cargo install rsign2). La llave privada se lee de
 ~/.krust/krust.key, o de donde indique KRUST_LLAVE, y nunca sale de este equipo.
 """
 
+import contextlib
 import getpass
 import json
 import os
@@ -36,14 +37,43 @@ def pedir_clave(pregunta: str) -> str:
 
 
 def firmar(orden: list[str]) -> bool:
-    """Ejecuta `rsign`. En Windows la contraseña se pide aquí, porque él no muestra lo que se escribe.
+    """Ejecuta `rsign`. La contraseña se pide aquí, porque él no muestra lo que se escribe.
 
-    `rsign` solo la lee del teclado: se le deja escrita en la consola. Así no pasa por la línea de
+    `rsign` solo la lee del teclado: se le deja escrita en la terminal. Así no pasa por la línea de
     comandos, que otros programas pueden ver.
     """
-    if os.name != "nt":
-        return subprocess.run(orden).returncode == 0
+    clave = pedir_clave("Contraseña de la llave: ")
+    return (firmar_en_windows if os.name == "nt" else firmar_en_unix)(orden, clave)
 
+
+def firmar_en_unix(orden: list[str], clave: str) -> bool:
+    """Le da a `rsign` una terminal propia y escribe en ella."""
+    import pty
+    import termios
+
+    hijo, terminal = pty.fork()
+    if hijo == 0:
+        try:
+            os.execvp(orden[0], orden)
+        finally:
+            os._exit(127)
+    # Sin eco: lo escrito volvería en la salida.
+    modo = termios.tcgetattr(terminal)
+    modo[3] &= ~termios.ECHO
+    termios.tcsetattr(terminal, termios.TCSANOW, modo)
+    os.write(terminal, f"{clave}\n".encode())
+    salida = b""
+    # En Linux, leer una terminal que ya se cerró da un error en vez del final.
+    with contextlib.suppress(OSError):
+        while trozo := os.read(terminal, 4096):
+            salida += trozo
+    os.close(terminal)
+    print(salida.decode(errors="replace").replace("Password: ", "").strip())
+    return os.waitstatus_to_exitcode(os.waitpid(hijo, 0)[1]) == 0
+
+
+def firmar_en_windows(orden: list[str], clave: str) -> bool:
+    """Deja la contraseña en la consola, como si se hubiera escrito."""
     import ctypes
     from ctypes import wintypes
 
@@ -60,14 +90,15 @@ def firmar(orden: list[str]) -> bool:
             ("control", wintypes.DWORD),
         ]
 
-    clave = pedir_clave("Contraseña de la llave: ") + "\r"
-    unidades = memoryview(clave.encode("utf-16-le")).cast("H")
+    unidades = memoryview(f"{clave}\r".encode("utf-16-le")).cast("H")
     teclas = (Tecla * len(unidades))(*(Tecla(1, 1, 1, 0, 0, u, 0) for u in unidades))
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.CreateFileW.restype = wintypes.HANDLE
     leer_y_escribir, compartir, existente = 0xC0000000, 3, 3
     consola = wintypes.HANDLE(
-        kernel32.CreateFileW("CONIN$", leer_y_escribir, compartir, None, existente, 0, None)
+        kernel32.CreateFileW(
+            "CONIN$", leer_y_escribir, compartir, None, existente, 0, None
+        )
     )
     try:
         escritas = wintypes.DWORD()
@@ -75,7 +106,7 @@ def firmar(orden: list[str]) -> bool:
             consola, teclas, len(teclas), ctypes.byref(escritas)
         ):
             raise ctypes.WinError(ctypes.get_last_error())
-        return subprocess.run(orden).returncode == 0
+        return subprocess.run(orden, check=False).returncode == 0
     finally:
         # Si `rsign` no llegó a leerla, no debe quedar escrita para lo que venga después.
         kernel32.FlushConsoleInputBuffer(consola)
@@ -137,10 +168,14 @@ def main() -> int:
         origen = subprocess.run(
             ["gh", "attestation", "verify", str(instalador), "--repo", REPOSITORIO]
             + ["--signer-workflow", f"{REPOSITORIO}/.github/workflows/instalador.yml"]
-            + ["--source-ref", f"refs/tags/{etiqueta}", "--deny-self-hosted-runners"]
+            + ["--source-ref", f"refs/tags/{etiqueta}", "--deny-self-hosted-runners"],
+            check=False,
         )
         if origen.returncode != 0:
-            print("GitHub no certifica el origen del instalador: no se firmó.", file=sys.stderr)
+            print(
+                "GitHub no certifica el origen del instalador: no se firmó.",
+                file=sys.stderr,
+            )
             return 1
         orden = ["rsign", "sign", "-s", str(privada), "-t", nombre]
         if not firmar([*orden, "-x", str(firma), str(instalador)]):
