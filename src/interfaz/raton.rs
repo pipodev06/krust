@@ -95,6 +95,26 @@ pub fn codificar(evento: &EventoRaton, sgr: bool) -> Option<Vec<u8>> {
     ])
 }
 
+/// Ningún botón del ratón está pulsado de verdad, diga lo que diga la última noticia del sistema.
+#[cfg(windows)]
+pub fn ningun_boton_pulsado() -> bool {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetAsyncKeyState(tecla: i32) -> i16;
+    }
+    // Los dos, porque se pueden intercambiar para zurdos.
+    // SAFETY: solo consulta el estado de una tecla; no recibe punteros.
+    [1, 2]
+        .into_iter()
+        .all(|boton| unsafe { GetAsyncKeyState(boton) } >= 0)
+}
+
+/// En los demás sistemas no se puede saber.
+#[cfg(not(windows))]
+pub fn ningun_boton_pulsado() -> bool {
+    false
+}
+
 #[cfg(test)]
 mod pruebas {
     use super::*;

@@ -20,6 +20,8 @@ pub enum Orden {
     /// Mueve la pestaña activa un lugar: -1 a la izquierda, 1 a la derecha.
     MoverPestana(i8),
     Foco(Direccion),
+    /// Pestaña con lo que gastan los programas.
+    Monitor,
     Ajustes,
     /// Abre la búsqueda en el panel con el foco.
     Buscar,
@@ -108,6 +110,7 @@ const DEFINICIONES: &[Definicion] = &[
         Orden::Foco(Direccion::Abajo),
     ),
     d("ajustes", "ctrl+coma", Orden::Ajustes),
+    d("monitor", "ctrl+shift+m", Orden::Monitor),
     d("buscar", "ctrl+shift+f", Orden::Buscar),
     d("panel_lateral", "ctrl+shift+b", Orden::Lateral),
     d("paleta_comandos", "ctrl+shift+p", Orden::Paleta),
@@ -198,6 +201,7 @@ fn etiqueta(orden: Orden) -> Option<&'static str> {
         Orden::Foco(Direccion::Derecha) => "Foco al panel de la derecha",
         Orden::Foco(Direccion::Arriba) => "Foco al panel de arriba",
         Orden::Foco(Direccion::Abajo) => "Foco al panel de abajo",
+        Orden::Monitor => "Monitor de procesador y memoria",
         Orden::Ajustes => "Abrir los ajustes",
         Orden::Buscar => "Buscar en el historial",
         Orden::Lateral => "Mostrar u ocultar el panel lateral",

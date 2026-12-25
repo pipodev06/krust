@@ -6,6 +6,7 @@ mod argumentos;
 mod bloqueo;
 mod configuracion;
 mod interfaz;
+mod monitor;
 mod proyectos;
 mod pty;
 mod registro;

@@ -1,0 +1,419 @@
+//! Pestaña con lo que gastan los programas. Solo mide mientras está a la vista.
+
+use std::cmp::Ordering;
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use eframe::egui;
+
+use super::arbol_git::recortado;
+use super::consulta::Consulta;
+use super::dialogo::Dialogo;
+use super::tema::Paleta;
+use crate::monitor::{self, Muestra, Uso};
+
+const CADA: Duration = Duration::from_secs(2);
+/// La primera cifra de procesador necesita dos muestras: la segunda llega antes.
+const PRIMERA: Duration = Duration::from_millis(500);
+/// Pasado este tiempo sin mirar, se empieza de nuevo.
+const VIEJA: Duration = Duration::from_secs(10);
+const ALTO_FILA: f32 = 24.0;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Columna {
+    Nombre,
+    Terminal,
+    Pid,
+    Cpu,
+    Memoria,
+}
+
+/// Ejecutable y argumentos.
+type Orden = (String, Vec<String>);
+
+pub struct Monitor {
+    consulta: Option<Consulta<Muestra>>,
+    anterior: Option<Muestra>,
+    pedido: Option<Instant>,
+    usos: Vec<Uso>,
+    columna: Columna,
+    descendente: bool,
+    solo_krust: bool,
+    filtro: String,
+    /// PID e inicio del proceso elegido, y cómo se lanzó.
+    elegido: Option<(u32, u64)>,
+    orden: Option<Consulta<Orden>>,
+    por_detener: Option<Uso>,
+    error: Option<String>,
+}
+
+impl Default for Monitor {
+    fn default() -> Self {
+        Self {
+            consulta: None,
+            anterior: None,
+            pedido: None,
+            usos: Vec::new(),
+            columna: Columna::Cpu,
+            descendente: true,
+            solo_krust: false,
+            filtro: String::new(),
+            elegido: None,
+            orden: None,
+            por_detener: None,
+            error: None,
+        }
+    }
+}
+
+enum Fila<'a> {
+    Grupo(&'a str, f32, u64),
+    Proceso(&'a Uso, &'a str),
+}
+
+impl Monitor {
+    /// `terminales`: proceso principal y nombre de cada una.
+    pub fn mostrar(&mut self, ui: &mut egui::Ui, paleta: &Paleta, terminales: &[(u32, String)]) {
+        self.medir(ui.ctx());
+        let zona = ui.max_rect();
+        ui.painter().rect_filled(zona, 0.0, ui.visuals().panel_fill);
+        let marco = egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 12));
+        marco.show(ui, |ui| {
+            self.cabecera(ui, paleta);
+            ui.add_space(8.0);
+            if self.usos.is_empty() {
+                ui.weak("Midiendo…");
+                return;
+            }
+            let duenos = monitor::duenos(&self.usos, terminales);
+            let usos = std::mem::take(&mut self.usos);
+            let elegido = usos.iter().find(|u| self.elegido == Some(clave(u)));
+            let alto = ui.available_height() - if elegido.is_some() { 72.0 } else { 0.0 };
+            let filas = self.filas(&usos, &duenos);
+            ui.allocate_ui(egui::vec2(ui.available_width(), alto.max(60.0)), |ui| {
+                self.tabla(ui, paleta, &filas);
+            });
+            if let Some(uso) = elegido {
+                self.detalle(ui, paleta, uso);
+            }
+            self.usos = usos;
+        });
+        self.confirmar(ui.ctx(), zona);
+    }
+
+    fn medir(&mut self, ctx: &egui::Context) {
+        if self.anterior.as_ref().is_some_and(|m| m.edad() > VIEJA) {
+            self.anterior = None;
+        }
+        if let Some(muestra) = self.consulta.as_mut().and_then(Consulta::tomar) {
+            self.consulta = None;
+            if let Some(muestra) = muestra {
+                if let Some(anterior) = &self.anterior {
+                    self.usos = muestra.desde(anterior);
+                }
+                self.anterior = Some(muestra);
+            }
+        }
+        let espera = if self.usos.is_empty() { PRIMERA } else { CADA };
+        let pasado = self.pedido.map_or(espera, |p| p.elapsed());
+        if self.consulta.is_none() && pasado >= espera {
+            self.pedido = Some(Instant::now());
+            self.consulta = Some(Consulta::nueva(ctx, || Some(Muestra::tomar())));
+        }
+        ctx.request_repaint_after(espera.saturating_sub(pasado).max(PRIMERA / 5));
+    }
+
+    fn cabecera(&mut self, ui: &mut egui::Ui, paleta: &Paleta) {
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Monitor").size(18.0));
+            ui.add_space(16.0);
+            let cpu: f32 = self.usos.iter().map(|u| u.cpu).sum();
+            dato(
+                ui,
+                paleta,
+                "Procesador",
+                &format!("{:.0} %", cpu.min(100.0)),
+            );
+            if let Some((usada, total)) = self.anterior.as_ref().and_then(|m| m.memoria) {
+                let texto = format!("{} de {}", en_bytes(usada), en_bytes(total));
+                dato(ui, paleta, "Memoria", &texto);
+            }
+            dato(ui, paleta, "Procesos", &self.usos.len().to_string());
+        });
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.solo_krust, false, "Todo el equipo");
+            ui.selectable_value(&mut self.solo_krust, true, "Solo en Krust");
+            ui.add_space(8.0);
+            ui.add(
+                egui::TextEdit::singleline(&mut self.filtro)
+                    .hint_text("Buscar programa o PID")
+                    .desired_width(200.0),
+            );
+            if let Some(error) = &self.error {
+                ui.colored_label(paleta.peligro, error);
+            }
+        });
+    }
+
+    fn filas<'a>(&self, usos: &'a [Uso], duenos: &HashMap<u32, &'a str>) -> Vec<Fila<'a>> {
+        let buscado = self.filtro.trim().to_lowercase();
+        let dueno = |u: &Uso| duenos.get(&u.proceso.pid).copied().unwrap_or("");
+        let mut lista: Vec<&Uso> = usos
+            .iter()
+            .filter(|u| !self.solo_krust || !dueno(u).is_empty())
+            .filter(|u| {
+                u.proceso.nombre.to_lowercase().contains(&buscado)
+                    || u.proceso.pid.to_string() == buscado
+            })
+            .collect();
+        lista.sort_by(|a, b| {
+            let (pa, pb) = (&a.proceso, &b.proceso);
+            let nombre = |u: &Uso| u.proceso.nombre.to_lowercase();
+            let orden = match self.columna {
+                Columna::Nombre => nombre(a).cmp(&nombre(b)),
+                Columna::Terminal => dueno(a).cmp(dueno(b)),
+                Columna::Pid => pa.pid.cmp(&pb.pid),
+                Columna::Cpu => a.cpu.total_cmp(&b.cpu),
+                Columna::Memoria => pa.memoria.cmp(&pb.memoria),
+            };
+            let orden = if self.descendente {
+                orden.reverse()
+            } else {
+                orden
+            };
+            // Los empates (muchos en 0 %) no deben cambiar de sitio en cada medida.
+            orden
+                .then(pb.memoria.cmp(&pa.memoria))
+                .then(pa.pid.cmp(&pb.pid))
+        });
+        if !self.solo_krust {
+            return lista
+                .into_iter()
+                .map(|u| Fila::Proceso(u, dueno(u)))
+                .collect();
+        }
+        let mut grupos: Vec<(&str, Vec<&Uso>)> = Vec::new();
+        for uso in lista {
+            match grupos.iter_mut().find(|(nombre, _)| *nombre == dueno(uso)) {
+                Some((_, suyos)) => suyos.push(uso),
+                None => grupos.push((dueno(uso), vec![uso])),
+            }
+        }
+        let mut filas = Vec::new();
+        for (nombre, suyos) in grupos {
+            let cpu = suyos.iter().map(|u| u.cpu).sum();
+            let memoria = suyos.iter().map(|u| u.proceso.memoria).sum();
+            filas.push(Fila::Grupo(nombre, cpu, memoria));
+            filas.extend(suyos.into_iter().map(|u| Fila::Proceso(u, "")));
+        }
+        filas
+    }
+
+    fn tabla(&mut self, ui: &mut egui::Ui, paleta: &Paleta, filas: &[Fila]) {
+        let ancho = ui.available_width() - 12.0;
+        // Bordes derechos de las columnas, desde el inicio de la fila.
+        let con_terminal = !self.solo_krust && ancho >= 560.0;
+        let (memoria, cpu, pid) = (ancho - 8.0, ancho - 108.0, ancho - 188.0);
+        let terminal = ancho - 420.0;
+        let fin_nombre = if con_terminal { terminal } else { pid - 70.0 };
+
+        let (cabecera, _) = ui.allocate_exact_size(egui::vec2(ancho, 26.0), egui::Sense::hover());
+        let mut columnas = vec![
+            (Columna::Nombre, "Programa", 0.0, fin_nombre),
+            (Columna::Pid, "PID", pid - 60.0, pid),
+            (Columna::Cpu, "CPU", cpu - 60.0, cpu),
+            (Columna::Memoria, "Memoria", memoria - 80.0, memoria),
+        ];
+        if con_terminal {
+            columnas.push((Columna::Terminal, "Terminal", terminal, pid - 70.0));
+        }
+        for (columna, texto, desde, hasta) in columnas {
+            let rect = egui::Rect::from_min_max(
+                cabecera.min + egui::vec2(desde, 0.0),
+                egui::pos2(cabecera.min.x + hasta, cabecera.max.y),
+            );
+            let id = ui.scope_id().with(("columna", texto));
+            let resp = ui.interact(rect, id, egui::Sense::CLICK);
+            let activa = self.columna == columna;
+            let color = if activa || resp.hovered() {
+                paleta.texto
+            } else {
+                paleta.texto_tenue
+            };
+            let flecha = match (activa, self.descendente) {
+                (false, _) => "",
+                (true, true) => egui_phosphor::regular::CARET_DOWN,
+                (true, false) => egui_phosphor::regular::CARET_UP,
+            };
+            let texto_a_la_izquierda = matches!(columna, Columna::Nombre | Columna::Terminal);
+            let (donde, lado, texto) = if texto_a_la_izquierda {
+                let donde = egui::pos2(rect.min.x + 8.0, rect.center().y);
+                (
+                    donde,
+                    egui::Align2::LEFT_CENTER,
+                    format!("{texto} {flecha}"),
+                )
+            } else {
+                let donde = egui::pos2(rect.max.x, rect.center().y);
+                (
+                    donde,
+                    egui::Align2::RIGHT_CENTER,
+                    format!("{flecha} {texto}"),
+                )
+            };
+            let fuente = egui::FontId::proportional(12.0);
+            ui.painter().text(donde, lado, texto.trim(), fuente, color);
+            if resp.clicked() {
+                self.descendente = if activa {
+                    !self.descendente
+                } else {
+                    !texto_a_la_izquierda
+                };
+                self.columna = columna;
+            }
+        }
+        ui.separator();
+
+        if filas.is_empty() {
+            ui.weak("Ningún programa coincide.");
+            return;
+        }
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let zona = egui::ScrollArea::vertical().auto_shrink([false, false]);
+        zona.show_rows(ui, ALTO_FILA, filas.len(), |ui, rango| {
+            for fila in &filas[rango] {
+                let tam = egui::vec2(ancho, ALTO_FILA);
+                let (rect, resp) = ui.allocate_exact_size(tam, egui::Sense::CLICK);
+                let y = rect.center().y;
+                let poner = |x: f32, texto: String, color| {
+                    let donde = egui::pos2(rect.min.x + x, y);
+                    let fuente = egui::FontId::proportional(13.0);
+                    let lado = egui::Align2::RIGHT_CENTER;
+                    ui.painter().text(donde, lado, texto, fuente, color);
+                };
+                let izquierda = |x: f32, texto: &str, color, hasta: f32| {
+                    let texto = recortado(ui, texto, 13.0, color, hasta - x - 8.0);
+                    let donde = egui::pos2(rect.min.x + x, y - texto.size().y / 2.0);
+                    ui.painter().galley(donde, texto, color);
+                };
+                match fila {
+                    Fila::Grupo(nombre, uso, bytes) => {
+                        ui.painter().rect_filled(rect, 4.0, paleta.superficie_2);
+                        izquierda(8.0, nombre, paleta.primario, fin_nombre);
+                        poner(cpu, format!("{uso:.1} %"), paleta.primario);
+                        poner(memoria, en_bytes(*bytes), paleta.primario);
+                    }
+                    Fila::Proceso(uso, dueno) => {
+                        let elegido = self.elegido == Some(clave(uso));
+                        if elegido || resp.hovered() {
+                            let fondo = if elegido {
+                                paleta.primario_suave
+                            } else {
+                                paleta.superficie_2
+                            };
+                            ui.painter().rect_filled(rect, 4.0, fondo);
+                        }
+                        let sangria = if self.solo_krust { 24.0 } else { 8.0 };
+                        izquierda(sangria, &uso.proceso.nombre, paleta.texto, fin_nombre);
+                        if con_terminal {
+                            izquierda(terminal + 8.0, dueno, paleta.texto_tenue, pid - 70.0);
+                        }
+                        poner(pid, uso.proceso.pid.to_string(), paleta.texto_tenue);
+                        let color = match uso.cpu {
+                            c if c >= 25.0 => paleta.peligro,
+                            c if c >= 5.0 => paleta.advertencia,
+                            c if c >= 0.05 => paleta.texto,
+                            _ => paleta.texto_tenue,
+                        };
+                        poner(cpu, format!("{:.1} %", uso.cpu), color);
+                        poner(memoria, en_bytes(uso.proceso.memoria), paleta.texto);
+                        if resp.clicked() {
+                            self.error = None;
+                            self.elegido = (!elegido).then_some(clave(uso));
+                            let pid = uso.proceso.pid;
+                            self.orden = (!elegido).then(|| {
+                                Consulta::nueva(ui.ctx(), move || {
+                                    crate::pty::detalle_de_proceso(pid)
+                                })
+                            });
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    /// Cómo se lanzó el proceso elegido, y el botón para detenerlo.
+    fn detalle(&mut self, ui: &mut egui::Ui, paleta: &Paleta, uso: &Uso) {
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let puede = !monitor::es_intocable(&uso.proceso);
+                let boton = ui
+                    .add_enabled(puede, egui::Button::new("Detener"))
+                    .on_disabled_hover_text("Es del sistema o es el propio Krust");
+                if boton.clicked() {
+                    self.por_detener = Some(uso.clone());
+                }
+                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.label(format!("{} · PID {}", uso.proceso.nombre, uso.proceso.pid));
+                    let texto = match self.orden.as_mut().and_then(|o| o.revisar()) {
+                        None => "Consultando…".to_owned(),
+                        Some(None) => "El sistema no deja ver cómo se lanzó.".to_owned(),
+                        Some(Some((ruta, argumentos))) if argumentos.is_empty() => ruta.clone(),
+                        Some(Some((_, argumentos))) => argumentos.join(" "),
+                    };
+                    let texto = egui::RichText::new(texto)
+                        .size(12.0)
+                        .color(paleta.texto_tenue);
+                    ui.add(egui::Label::new(texto).truncate());
+                });
+            });
+        });
+    }
+
+    fn confirmar(&mut self, ctx: &egui::Context, zona: egui::Rect) {
+        let Some(uso) = &self.por_detener else {
+            return;
+        };
+        let titulo = format!("¿Detener {}?", uso.proceso.nombre);
+        let dialogo = Dialogo {
+            titulo: &titulo,
+            aceptar: "Detener",
+            peligro: true,
+            // Un Intro de más no debe cerrar un programa.
+            intro: false,
+            ..Default::default()
+        };
+        let decision = dialogo.mostrar(ctx, zona, |ui| {
+            ui.label(format!("PID {}", uso.proceso.pid));
+            ui.weak("Se pierde lo que no se haya guardado.");
+        });
+        if decision == Some(true) {
+            self.error = monitor::detener(&uso.proceso).err();
+            self.elegido = None;
+        }
+        if decision.is_some() {
+            self.por_detener = None;
+        }
+    }
+}
+
+fn clave(uso: &Uso) -> (u32, u64) {
+    (uso.proceso.pid, uso.proceso.inicio)
+}
+
+fn dato(ui: &mut egui::Ui, paleta: &Paleta, nombre: &str, valor: &str) {
+    ui.colored_label(paleta.texto_tenue, nombre);
+    ui.label(valor);
+    ui.add_space(12.0);
+}
+
+fn en_bytes(bytes: u64) -> String {
+    let mb = bytes as f64 / f64::from(1 << 20);
+    match mb.total_cmp(&1024.0) {
+        Ordering::Less => format!("{mb:.1} MB"),
+        _ => format!("{:.1} GB", mb / 1024.0),
+    }
+}

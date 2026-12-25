@@ -15,11 +15,13 @@ mod dialogo;
 mod disposicion;
 mod enlaces;
 mod entrada;
+mod explorador;
 mod fuentes;
 mod git;
 mod glifos;
 mod lateral;
 mod lista_avisos;
+mod monitor;
 mod panel;
 mod pegado;
 mod proyectos;
@@ -56,14 +58,38 @@ use panel::Panel;
 use ventanas::Mudanza;
 use visor::Visor;
 
+/// Pestañas que no son de una terminal. Hay una de cada una como mucho.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Especial {
+    Ajustes,
+    Monitor,
+}
+
+impl Especial {
+    fn nombre(self) -> &'static str {
+        match self {
+            Self::Ajustes => "Ajustes",
+            Self::Monitor => "Monitor",
+        }
+    }
+
+    /// Su única hoja, que no corresponde a ningún panel.
+    fn hoja(self) -> usize {
+        match self {
+            Self::Ajustes => SIN_PANEL,
+            Self::Monitor => SIN_PANEL - 1,
+        }
+    }
+}
+
 /// Una pestaña: sus paneles repartidos en un árbol y cuál tiene el foco.
 struct Pestana {
     /// Identificador fijo: la posición cambia al mover o cerrar pestañas.
     id: usize,
     nodo: Nodo,
     enfocado: usize,
-    /// Es la pestaña de ajustes: no tiene shell, su única hoja es `SIN_PANEL`.
-    ajustes: bool,
+    /// Es una pestaña de Krust, sin shell.
+    especial: Option<Especial>,
     /// Panel que ocupa toda la pestaña mientras los demás siguen vivos pero ocultos.
     ampliado: Option<usize>,
     /// Nombre puesto por el usuario; sin él, el título sale de la carpeta o del programa.
@@ -102,7 +128,7 @@ const TIEMPO_DE_LECTURA: Duration = Duration::from_millis(12);
 
 /// Lo que ocupan los botones a la derecha de las pestañas, con algo de barra libre para arrastrar
 /// la ventana.
-const ANCHO_DE_BOTONES: f32 = 366.0;
+const ANCHO_DE_BOTONES: f32 = 402.0;
 
 /// Cada cuánto se vuelven a consultar los perfiles que se muestran.
 const VIGENCIA_DE_PERFILES: Duration = Duration::from_secs(5);
@@ -159,6 +185,7 @@ pub struct AplicacionKrust {
     /// Pestañas cerradas en esta ventana que se pueden reabrir; la última, al final.
     cerradas: Vec<PestanaGuardada>,
     lista_avisos: lista_avisos::ListaDeAvisos,
+    monitor: monitor::Monitor,
     /// Proyectos guardados, leídos al abrir la paleta o el menú de perfiles.
     proyectos: Vec<Proyecto>,
     dialogo_proyecto: Option<proyectos::Dialogo>,
@@ -358,6 +385,7 @@ impl AplicacionKrust {
             renombrando: None,
             cerradas: Vec::new(),
             lista_avisos: lista_avisos::ListaDeAvisos::default(),
+            monitor: monitor::Monitor::default(),
             proyectos: Vec::new(),
             dialogo_proyecto: None,
             en_uso: Vec::new(),
@@ -388,7 +416,7 @@ impl AplicacionKrust {
     /// Saca una pestaña con sus paneles, que siguen funcionando.
     fn extraer(&mut self, id: usize) -> Option<Traslado> {
         let indice = self.posicion_de(id)?;
-        if self.pestanas[indice].ajustes {
+        if self.pestanas[indice].especial.is_some() {
             return None;
         }
         let pestana = self.pestanas.remove(indice);
@@ -506,7 +534,7 @@ impl AplicacionKrust {
             id: Self::nuevo_id(),
             enfocado: *hojas.get(guardada.enfocado).unwrap_or(&hojas[0]),
             nodo,
-            ajustes: false,
+            especial: None,
             ampliado: None,
             nombre: guardada.nombre.clone(),
         }
@@ -696,7 +724,7 @@ impl AplicacionKrust {
             id: id_pestana,
             nodo: Nodo::Hoja(id),
             enfocado: id,
-            ajustes: false,
+            especial: None,
             ampliado: None,
             nombre: None,
         });
@@ -705,25 +733,32 @@ impl AplicacionKrust {
 
     /// Abre la pestaña de ajustes, o va a ella si ya existe.
     fn abrir_ajustes(&mut self) {
-        if let Some(indice) = self.pestanas.iter().position(|p| p.ajustes) {
-            self.activa = indice;
-            return;
+        if self.abrir_especial(Especial::Ajustes) {
+            self.ajustes.abrir(&self.configuracion);
         }
-        self.ajustes.abrir(&self.configuracion);
+    }
+
+    /// Va a esa pestaña. `true` si no estaba abierta.
+    fn abrir_especial(&mut self, cual: Especial) -> bool {
+        if let Some(indice) = self.pestanas.iter().position(|p| p.especial == Some(cual)) {
+            self.activa = indice;
+            return false;
+        }
         let id = Self::nuevo_id();
         self.pestanas.push(Pestana {
             id,
-            nodo: Nodo::Hoja(SIN_PANEL),
-            enfocado: SIN_PANEL,
-            ajustes: true,
+            nodo: Nodo::Hoja(cual.hoja()),
+            enfocado: cual.hoja(),
+            especial: Some(cual),
             ampliado: None,
             nombre: None,
         });
         self.activa = self.pestanas.len() - 1;
+        true
     }
 
     fn dividir(&mut self, ctx: &egui::Context, eje: Eje) {
-        if self.pestanas[self.activa].ajustes {
+        if self.pestanas[self.activa].especial.is_some() {
             return;
         }
         self.pestanas[self.activa].ampliado = None;
@@ -764,7 +799,7 @@ impl AplicacionKrust {
     /// Muestra el archivo junto al panel con foco, o en el visor que la pestaña ya tenga.
     fn ver_archivo(&mut self, ctx: &egui::Context, ruta: PathBuf, linea: Option<u32>) {
         let pestana = &mut self.pestanas[self.activa];
-        if pestana.ajustes {
+        if pestana.especial.is_some() {
             return;
         }
         pestana.ampliado = None;
@@ -792,7 +827,7 @@ impl AplicacionKrust {
     /// Archivos soltados sobre la ventana: en una terminal se escribe su ruta; en el visor se abre
     /// el primero que se pueda ver.
     fn recibir_archivos(&mut self, ctx: &egui::Context) {
-        if self.pestanas[self.activa].ajustes {
+        if self.pestanas[self.activa].especial.is_some() {
             return;
         }
         let rutas: Vec<PathBuf> = ctx.input(|i| {
@@ -1113,6 +1148,9 @@ impl AplicacionKrust {
                 }
             }
             Orden::Ajustes => self.abrir_ajustes(),
+            Orden::Monitor => {
+                self.abrir_especial(Especial::Monitor);
+            }
             Orden::Lateral => self.lateral.visible = !self.lateral.visible,
             Orden::Paleta => {
                 self.leer_proyectos();
@@ -1122,7 +1160,7 @@ impl AplicacionKrust {
                 let pestana = &mut self.pestanas[self.activa];
                 pestana.ampliado = match pestana.ampliado {
                     Some(_) => None,
-                    None if pestana.nodo.hojas().len() > 1 && !pestana.ajustes => {
+                    None if pestana.nodo.hojas().len() > 1 && !pestana.especial.is_some() => {
                         Some(pestana.enfocado)
                     }
                     None => None,
@@ -1137,8 +1175,8 @@ impl AplicacionKrust {
             }
             Orden::Separar => {
                 let pestana = &self.pestanas[self.activa];
-                let aviso = if pestana.ajustes {
-                    Some("La pestaña de Ajustes no se puede separar.")
+                let aviso = if pestana.especial.is_some() {
+                    Some("Esta pestaña no se puede separar.")
                 } else if self.pestanas.len() == 1 {
                     Some("Es la única pestaña de esta ventana.")
                 } else {
@@ -1213,7 +1251,7 @@ impl AplicacionKrust {
         let Some(pestana) = self.pestanas.get(indice) else {
             return;
         };
-        if pestana.ajustes {
+        if pestana.especial.is_some() {
             return;
         }
         self.renombrando = Some(Renombrado {
@@ -1255,7 +1293,7 @@ impl AplicacionKrust {
                 comandos::Accion::AbrirProyecto(nombre.clone()),
             );
         }
-        if !self.pestanas[self.activa].ajustes {
+        if !self.pestanas[self.activa].especial.is_some() {
             agregar(
                 "Guardar la pestaña como proyecto".to_owned(),
                 comandos::Accion::GuardarProyecto,
@@ -1392,7 +1430,7 @@ impl AplicacionKrust {
             id: Self::nuevo_id(),
             enfocado: *hojas.get(proyecto.enfocado).unwrap_or(&hojas[0]),
             nodo,
-            ajustes: false,
+            especial: None,
             ampliado: None,
             nombre: Some(proyecto.nombre),
         });
@@ -1632,7 +1670,7 @@ impl AplicacionKrust {
                         "{}  Guardar como proyecto",
                         egui_phosphor::regular::FLOPPY_DISK
                     );
-                    let hay_terminal = !self.pestanas[self.activa].ajustes;
+                    let hay_terminal = !self.pestanas[self.activa].especial.is_some();
                     if ui
                         .add_enabled(hay_terminal, egui::Button::selectable(false, texto))
                         .clicked()
@@ -1708,8 +1746,8 @@ impl AplicacionKrust {
     }
 
     fn titulo_de(&self, pestana: &Pestana) -> String {
-        if pestana.ajustes {
-            return "Ajustes".to_owned();
+        if let Some(especial) = pestana.especial {
+            return especial.nombre().to_owned();
         }
         if let Some(nombre) = &pestana.nombre {
             return nombre.clone();
@@ -1728,7 +1766,7 @@ impl AplicacionKrust {
         let enfocado = self.pestanas[activa].enfocado;
         let mut filas = Vec::new();
         for (indice, pestana) in self.pestanas.iter().enumerate() {
-            if pestana.ajustes {
+            if pestana.especial.is_some() {
                 continue;
             }
             for id in pestana.nodo.hojas() {
@@ -1919,14 +1957,22 @@ impl AplicacionKrust {
         let filas = std::mem::take(&mut self.filas);
         if let Some(panel) = self.paneles.get(&enfocado) {
             let inicial = panel.carpeta().unwrap_or_default();
-            self.lateral
-                .refrescar(&ctx, enfocado, &panel.grilla, &inicial);
+            self.lateral.refrescar(&ctx, &panel.grilla, &inicial);
         }
         let perfiles = self.perfiles();
         let mut salida = None;
+        // Con pestañas de ancho fijo, el panel no se estrecha más que la primera: su borde queda
+        // justo debajo del de ella.
+        let minimo = match self.configuracion.ancho_pestanas {
+            AnchoPestanas::Fijo => {
+                let margen = f32::from(egui::Frame::side_top_panel(ui.style()).inner_margin.left);
+                (margen + self.configuracion.ancho_pestana).clamp(140.0, 520.0)
+            }
+            AnchoPestanas::Dinamico => 180.0,
+        };
         egui::Panel::left("panel_lateral")
             .default_size(260.0)
-            .size_range(180.0..=520.0)
+            .size_range(minimo..=520.0)
             .resizable(true)
             .show(ui, |ui| {
                 // El contenido se ciñe al panel: si lo ensanchara, la terminal empezaría más allá
@@ -1974,6 +2020,11 @@ impl AplicacionKrust {
                 }
             }
             Some(lateral::Salida::NuevaPestana(perfil)) => self.nueva_pestana_con(&ctx, perfil),
+            Some(lateral::Salida::TerminalEn(carpeta)) => {
+                let perfil = self.configuracion.perfil_por_defecto();
+                let carpeta = carpeta.to_string_lossy().into_owned();
+                self.agregar_pestana(&ctx, perfil, Some(carpeta));
+            }
             Some(lateral::Salida::Abrir(destino)) => {
                 self.abrir_destino(&ctx, destino);
             }
@@ -2016,6 +2067,7 @@ impl AplicacionKrust {
             Reabrir,
             /// Ir a esa terminal.
             Ir(usize),
+            Monitor,
         }
         let mut accion = None;
         let titulos: Vec<String> = self.pestanas.iter().map(|p| self.titulo_de(p)).collect();
@@ -2210,7 +2262,7 @@ impl AplicacionKrust {
                             }
 
                             let atajos = &self.configuracion.atajos;
-                            let es_terminal = !self.pestanas[i].ajustes;
+                            let es_terminal = !self.pestanas[i].especial.is_some();
                             let hay_otras = self.pestanas.len() > 1;
                             let hay_cerradas = !self.cerradas.is_empty();
                             // Bajo la pestaña y no en el puntero: si este ya salió de la ventana, el
@@ -2270,7 +2322,7 @@ impl AplicacionKrust {
                 .expand(DISTANCIA_PARA_SEPARAR);
                 let sale = |i: usize| {
                     puntero.is_some_and(|p| !zona.contains(p))
-                        && !self.pestanas[i].ajustes
+                        && !self.pestanas[i].especial.is_some()
                         && (self.pestanas.len() > 1 || self.hay_otras)
                 };
                 if let Some(i) = soltada.filter(|i| sale(*i)) {
@@ -2377,6 +2429,22 @@ impl AplicacionKrust {
                         accion = Some(Accion::Ajustes);
                     }
 
+                    let (rect, resp) =
+                        ui.allocate_exact_size(egui::vec2(32.0, 28.0), egui::Sense::CLICK);
+                    if resp.hovered() {
+                        ui.painter().rect_filled(rect, 4.0, paleta.superficie_2);
+                    }
+                    ui.painter().text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        egui_phosphor::regular::PULSE,
+                        egui::FontId::proportional(16.0),
+                        paleta.texto_tenue,
+                    );
+                    if resp.on_hover_text("Monitor (Ctrl+Mayús+M)").clicked() {
+                        accion = Some(Accion::Monitor);
+                    }
+
                     if let Some(panel) = self.lista_avisos.mostrar(ui, paleta) {
                         accion = Some(Accion::Ir(panel));
                     }
@@ -2449,6 +2517,9 @@ impl AplicacionKrust {
                 } else {
                     Some(rect)
                 };
+            }
+            Some(Accion::Monitor) => {
+                self.abrir_especial(Especial::Monitor);
             }
             Some(Accion::Ajustes) => self.abrir_ajustes(),
             Some(Accion::Lateral) => self.lateral.visible = !self.lateral.visible,
@@ -2573,9 +2644,18 @@ impl AplicacionKrust {
     }
 
     fn dibujar_paneles(&mut self, ui: &mut egui::Ui, paleta: &tema::Paleta) {
-        if self.pestanas[self.activa].ajustes {
-            self.dibujar_ajustes(ui);
-            return;
+        match self.pestanas[self.activa].especial {
+            Some(Especial::Ajustes) => return self.dibujar_ajustes(ui),
+            Some(Especial::Monitor) => {
+                let paneles = self.paneles.values();
+                let mut terminales: Vec<(u32, String)> = paneles
+                    .filter_map(|p| Some((p.pid()?, titulo_panel(p))))
+                    .collect();
+                // Lo demás que cuelga de Krust, como las terminales de otra ventana.
+                terminales.push((std::process::id(), "Krust (programa)".to_owned()));
+                return self.monitor.mostrar(ui, paleta, &terminales);
+            }
+            None => {}
         }
         let ctx = ui.ctx().clone();
         let area = ui.available_rect_before_wrap();
@@ -2830,7 +2910,10 @@ impl AplicacionKrust {
         let ajustes_abiertos = de_la_pestana || de_la_ventana;
         // Mientras se graba un atajo en Ajustes, las teclas son para él.
         let grabando = self.ajustes.grabando_atajo()
-            && self.pestanas.get(self.activa).is_some_and(|p| p.ajustes);
+            && self
+                .pestanas
+                .get(self.activa)
+                .is_some_and(|p| p.especial == Some(Especial::Ajustes));
         let ordenes = if grabando {
             Vec::new()
         } else {
@@ -2934,7 +3017,9 @@ impl AplicacionKrust {
         for _ in 0..pasos_zoom.abs() {
             self.aplicar(&ctx, Orden::Zoom(pasos_zoom.signum() as i8));
         }
-        if ctx.input(|i| !i.raw.hovered_files.is_empty()) && !self.pestanas[self.activa].ajustes {
+        if ctx.input(|i| !i.raw.hovered_files.is_empty())
+            && !self.pestanas[self.activa].especial.is_some()
+        {
             let texto = if self.paneles.contains_key(&enfocado) {
                 "Soltar para escribir la ruta"
             } else {
@@ -2958,7 +3043,12 @@ impl AplicacionKrust {
             self.actualizar_titulo(&ctx);
         }
         // Al cerrar la ventana no habrá otro cuadro: se guarda sin esperar.
-        if self.cerrada || self.pestanas.get(self.activa).is_some_and(|p| !p.ajustes) {
+        if self.cerrada
+            || self
+                .pestanas
+                .get(self.activa)
+                .is_some_and(|p| p.especial != Some(Especial::Ajustes))
+        {
             self.terminar_ajustes(&ctx);
         }
     }

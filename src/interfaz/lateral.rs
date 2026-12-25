@@ -1,5 +1,4 @@
-//! Panel lateral: lista de sesiones (con el estado de los agentes que corren en ellas) y las
-//! rutas de archivo que han aparecido en la salida del panel con foco.
+//! Panel lateral: sesiones, agentes, archivos, git y perfiles.
 
 use std::collections::{HashMap, HashSet};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -13,18 +12,12 @@ use eframe::egui;
 use super::agentes::{Agente, Cuenta};
 use super::arbol_git::{self, recortado};
 use super::consulta::Consulta;
-use super::enlaces::{self, Destino, Objetivo};
+use super::enlaces::{self, Destino};
+use super::explorador::Explorador;
 use super::git;
 use super::tema::Paleta;
 use crate::configuracion::{Configuracion, Perfil, ssh};
 use crate::terminal::grilla::Grilla;
-
-/// Cuántas líneas hacia atrás se examinan en busca de rutas.
-const LINEAS_EXAMINADAS: usize = 1500;
-/// Máximo de archivos que se listan.
-const MAX_ARCHIVOS: usize = 40;
-/// Cada cuánto se vuelve a examinar la salida.
-const REFRESCO: Duration = Duration::from_millis(1500);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Vista {
@@ -131,28 +124,18 @@ pub enum Salida {
     MarcarRevisado(usize),
     Abrir(Destino),
     NuevaPestana(Perfil),
+    /// Una terminal nueva en esa carpeta.
+    TerminalEn(PathBuf),
     /// Texto para el portapapeles (el hash de un commit).
     Copiar(String),
     /// Aprobar que se consulte git en ese repositorio.
     Confiar(PathBuf),
 }
 
-/// Un archivo mencionado en la salida.
-struct Archivo {
-    ruta: PathBuf,
-    linea: Option<u32>,
-    columna: Option<u32>,
-    nombre: String,
-    carpeta: String,
-}
-
 pub struct Lateral {
     pub visible: bool,
     vista: Vista,
-    archivos: Vec<Archivo>,
-    calculado: Option<(usize, Instant)>,
-    /// Resultado de resolver cada texto de ruta, para no consultar el disco una y otra vez.
-    cache: HashMap<String, Option<Destino>>,
+    explorador: Explorador,
     alcance: Arc<Mutex<HashMap<String, Alcance>>>,
     sondeado: HashMap<String, Instant>,
     /// Último estado de git consultado en segundo plano.
@@ -164,6 +147,8 @@ pub struct Lateral {
     /// Commit desplegado en el árbol.
     detalle: Option<(String, Consulta<git::DetalleCommit>)>,
     diferencia: Option<Diferencia>,
+    /// En las diferencias, el texto largo sigue en la línea siguiente.
+    ajustar_lineas: bool,
     revision: Option<Revision>,
     /// Rama de cada carpeta y cuándo se leyó.
     ramas: HashMap<String, (Instant, Option<String>)>,
@@ -198,9 +183,7 @@ impl Lateral {
         Self {
             visible,
             vista: Vista::Sesiones,
-            archivos: Vec::new(),
-            calculado: None,
-            cache: HashMap::new(),
+            explorador: Explorador::default(),
             alcance: Arc::new(Mutex::new(HashMap::new())),
             sondeado: HashMap::new(),
             git: Arc::new(Mutex::new(None)),
@@ -209,14 +192,15 @@ impl Lateral {
             aprobados: leer_aprobados(),
             detalle: None,
             diferencia: None,
+            ajustar_lineas: true,
             revision: None,
             ramas: HashMap::new(),
         }
     }
 
-    /// Vuelve a buscar rutas en la salida del panel `id` si pasó el tiempo o cambió el panel.
+    /// Pone al día la vista abierta con la carpeta de la terminal con foco.
     /// `inicial` es la carpeta en la que se abrió: vale mientras el shell no anuncie otra.
-    pub fn refrescar(&mut self, ctx: &egui::Context, id: usize, grilla: &Grilla, inicial: &str) {
+    pub fn refrescar(&mut self, ctx: &egui::Context, grilla: &Grilla, inicial: &str) {
         if self.vista == Vista::Git {
             let anunciada = grilla.directorio.as_str();
             let carpeta = if anunciada.is_empty() {
@@ -226,92 +210,9 @@ impl Lateral {
             };
             self.consultar_git(ctx, carpeta);
         }
-        if self.vista != Vista::Archivos {
-            return;
+        if self.vista == Vista::Archivos {
+            self.explorador.seguir(inicial);
         }
-        if let Some((anterior, cuando)) = self.calculado
-            && anterior == id
-            && cuando.elapsed() < REFRESCO
-        {
-            return;
-        }
-        self.calculado = Some((id, Instant::now()));
-        if self.cache.len() > 2000 {
-            self.cache.clear();
-        }
-        let directorio = grilla.directorio.clone();
-        let mut encontrados: Vec<Archivo> = Vec::new();
-        let total = grilla.total_lineas();
-        // Las filas partidas por el ancho se juntan en una sola línea lógica.
-        let desde = total.saturating_sub(LINEAS_EXAMINADAS);
-        let mut logicas: Vec<Vec<char>> = Vec::new();
-        let mut continua = false;
-        for absoluta in desde..total {
-            let Some(fila) = grilla.linea_en_caracteres(absoluta) else {
-                continue;
-            };
-            match logicas.last_mut() {
-                Some(anterior) if continua => anterior.extend(fila),
-                _ => logicas.push(fila),
-            }
-            continua = grilla.fila_envuelta(absoluta);
-        }
-        'filas: for celdas in logicas.into_iter().rev() {
-            let mut c = 0;
-            while c < celdas.len() {
-                if enlaces::es_borde(celdas[c]) {
-                    c += 1;
-                    continue;
-                }
-                match enlaces::buscar(&celdas, c) {
-                    Some(enlace) => {
-                        c = enlace.fin.max(c + 1);
-                        let Objetivo::Ruta { texto, .. } = &enlace.objetivo else {
-                            continue;
-                        };
-                        let clave = format!("{texto}|{directorio}");
-                        let destino = self
-                            .cache
-                            .entry(clave)
-                            .or_insert_with(|| enlaces::resolver(&enlace.objetivo, &directorio))
-                            .clone();
-                        if let Some(Destino::Archivo {
-                            ruta,
-                            linea,
-                            columna,
-                        }) = destino
-                            && ruta.is_file()
-                            && !encontrados.iter().any(|a| a.ruta == ruta)
-                        {
-                            let nombre = ruta
-                                .file_name()
-                                .map(|n| n.to_string_lossy().into_owned())
-                                .unwrap_or_default();
-                            let carpeta = ruta
-                                .parent()
-                                .map(|p| p.to_string_lossy().into_owned())
-                                .unwrap_or_default();
-                            encontrados.push(Archivo {
-                                ruta,
-                                linea,
-                                columna,
-                                nombre,
-                                carpeta,
-                            });
-                            if encontrados.len() >= MAX_ARCHIVOS {
-                                break 'filas;
-                            }
-                        }
-                    }
-                    None => {
-                        while c < celdas.len() && !enlaces::es_borde(celdas[c]) {
-                            c += 1;
-                        }
-                    }
-                }
-            }
-        }
-        self.archivos = encontrados;
     }
 
     /// Dibuja el contenido del panel; devuelve lo que el usuario eligió.
@@ -344,7 +245,7 @@ impl Lateral {
                     }
                 }
                 Vista::Archivos => {
-                    if let Some(s) = self.archivos(ui, paleta) {
+                    if let Some(s) = self.explorador.mostrar(ui, paleta) {
                         salida = Some(s);
                     }
                 }
@@ -465,7 +366,6 @@ impl Lateral {
                 };
                 if resp.clicked() {
                     self.vista = vista;
-                    self.calculado = None;
                 }
             }
         });
@@ -501,6 +401,13 @@ impl Lateral {
         let mut abierta = true;
         let area = ctx.content_rect().size();
         let tamano = egui::vec2((area.x * 0.7).max(400.0), (area.y * 0.7).max(180.0));
+        // egui pinta el borde que se arrastra con el color del texto resaltado: aquí, en gris.
+        let estilo = ctx.global_style();
+        ctx.global_style_mut(|e| {
+            let gris = egui::Stroke::new(1.0, paleta.texto_tenue);
+            e.visuals.widgets.hovered.fg_stroke = gris;
+            e.visuals.widgets.active.fg_stroke = gris;
+        });
         super::tema::ventana(ctx, &diferencia.titulo)
             .id(egui::Id::unique("diferencia_de_git"))
             .open(&mut abierta)
@@ -510,6 +417,11 @@ impl Lateral {
             // según el del cuadro anterior y tiembla.
             .default_pos(ctx.content_rect().center() - tamano / 2.0)
             .show(ctx, |ui| {
+                let ajustar = &mut self.ajustar_lineas;
+                *ajustar ^= ui.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::Z));
+                ui.toggle_value(ajustar, "Ajustar líneas")
+                    .on_hover_text("El texto largo sigue en la línea siguiente (Alt+Z)");
+                let ajustar = *ajustar;
                 let lineas = match diferencia.lineas.revisar() {
                     None => {
                         ui.weak("Consultando git…");
@@ -527,21 +439,34 @@ impl Lateral {
                 };
                 ui.spacing_mut().item_spacing.y = 1.0;
                 let alto = ui.text_style_height(&egui::TextStyle::Monospace);
-                egui::ScrollArea::both()
+                let columnas = if ajustar {
+                    let fuente = egui::TextStyle::Monospace.resolve(ui.style());
+                    let letra = ui
+                        .painter()
+                        .layout_no_wrap("0".repeat(20), fuente, paleta.texto);
+                    // Queda sitio para la barra de desplazamiento.
+                    ((ui.available_width() - 14.0) / (letra.size().x / 20.0)) as usize
+                } else {
+                    usize::MAX
+                };
+                let filas = partir_lineas(lineas, columnas.max(20));
+                egui::ScrollArea::new([!ajustar, true])
+                    .id_salt(ajustar)
                     .auto_shrink([false, false])
-                    .show_rows(ui, alto, lineas.len(), |ui, rango| {
-                        for linea in &lineas[rango] {
-                            let color = match linea.as_bytes().first() {
-                                Some(b'+') => paleta.exito,
-                                Some(b'-') => paleta.peligro,
-                                Some(b'@') => paleta.info,
+                    .show_rows(ui, alto, filas.len(), |ui, rango| {
+                        for (tipo, linea) in &filas[rango] {
+                            let color = match tipo {
+                                b'+' => paleta.exito,
+                                b'-' => paleta.peligro,
+                                b'@' => paleta.info,
                                 _ => paleta.texto_tenue,
                             };
-                            let texto = egui::RichText::new(linea).monospace().color(color);
+                            let texto = egui::RichText::new(*linea).monospace().color(color);
                             ui.add(egui::Label::new(texto).extend());
                         }
                     });
             });
+        ctx.set_global_style(estilo);
         if !abierta || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.diferencia = None;
         }
@@ -1033,79 +958,6 @@ impl Lateral {
         }
         salida
     }
-
-    fn archivos(&self, ui: &mut egui::Ui, paleta: &Paleta) -> Option<Salida> {
-        if self.archivos.is_empty() {
-            ui.weak("Aún no hay rutas de archivos en la salida de este panel.");
-            return None;
-        }
-        let mut salida = None;
-        ui.weak("Más recientes primero. Clic para abrir.");
-        ui.spacing_mut().item_spacing.y = 2.0;
-        for archivo in &self.archivos {
-            let respuesta =
-                fila_de_ruta(ui, paleta, archivo).on_hover_text(archivo.ruta.to_string_lossy());
-            if respuesta.clicked() {
-                salida = Some(Salida::Abrir(Destino::Archivo {
-                    ruta: archivo.ruta.clone(),
-                    linea: archivo.linea,
-                    columna: archivo.columna,
-                }));
-            }
-        }
-        salida
-    }
-}
-
-/// Fila clicable de una ruta: el nombre y, debajo, el final de su carpeta.
-fn fila_de_ruta(ui: &mut egui::Ui, paleta: &Paleta, archivo: &Archivo) -> egui::Response {
-    let (rect, resp) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), egui::Sense::CLICK);
-    if !ui.is_rect_visible(rect) {
-        return resp;
-    }
-    let pintor = ui.painter_at(rect);
-    if resp.hovered() {
-        pintor.rect_filled(rect, 4.0, paleta.superficie_2);
-    }
-    pintor.text(
-        rect.min + egui::vec2(6.0, 12.0),
-        egui::Align2::LEFT_CENTER,
-        egui_phosphor::regular::FILE,
-        egui::FontId::proportional(14.0),
-        paleta.texto_tenue,
-    );
-    let x = rect.min.x + 26.0;
-    let ancho = rect.max.x - 6.0 - x;
-    let nombre = recortado(ui, &archivo.nombre, 13.0, paleta.texto, ancho);
-    pintor.galley(egui::pos2(x, rect.min.y + 4.0), nombre, paleta.texto);
-    let color = paleta.texto_tenue;
-    let carpeta = final_de_carpeta(&archivo.carpeta, |texto| {
-        recortado(ui, texto, 11.0, color, f32::INFINITY).size().x <= ancho
-    });
-    let carpeta = recortado(ui, &carpeta, 11.0, color, ancho);
-    pintor.galley(egui::pos2(x, rect.min.y + 22.0), carpeta, color);
-    resp
-}
-
-/// Quita carpetas del inicio hasta que `cabe`: `…\interfaz\visor`. Lo que distingue a una ruta
-/// está al final.
-fn final_de_carpeta(carpeta: &str, cabe: impl Fn(&str) -> bool) -> String {
-    let separador = std::path::MAIN_SEPARATOR;
-    let completa = carpeta.replace('/', std::path::MAIN_SEPARATOR_STR);
-    if cabe(&completa) {
-        return completa;
-    }
-    let mut resto = completa.as_str();
-    let mut corta = completa.clone();
-    while let Some((_, siguiente)) = resto.split_once(separador) {
-        resto = siguiente;
-        corta = format!("…{separador}{resto}");
-        if cabe(&corta) {
-            break;
-        }
-    }
-    corta
 }
 
 /// Archivos cambiados. Devuelve el que se eligió.
@@ -1352,41 +1204,31 @@ fn tarjeta(ui: &mut egui::Ui, paleta: &Paleta, fila: &FilaSesion) -> egui::Respo
     resp
 }
 
+/// Corta cada línea en trozos de `columnas` caracteres, con el primer byte de la línea entera: dice
+/// de qué tipo es.
+fn partir_lineas(lineas: &[String], columnas: usize) -> Vec<(u8, &str)> {
+    let mut filas = Vec::new();
+    for linea in lineas {
+        let tipo = linea.as_bytes().first().copied().unwrap_or(b' ');
+        let mut resto = linea.as_str();
+        while let Some((corte, _)) = resto.char_indices().nth(columnas) {
+            filas.push((tipo, &resto[..corte]));
+            resto = &resto[corte..];
+        }
+        filas.push((tipo, resto));
+    }
+    filas
+}
+
 #[cfg(test)]
 mod pruebas {
     use super::*;
 
     #[test]
-    fn lista_los_archivos_existentes_mencionados_en_la_salida() {
-        let carpeta = std::env::temp_dir();
-        let existente = carpeta.join("krust_lateral_prueba.rs");
-        std::fs::write(&existente, "fn main() {}").unwrap();
-
-        let mut grilla = Grilla::nueva(80, 6);
-        for linea in [
-            "editando krust_lateral_prueba.rs:12:3",
-            "y tambien no_existe_jamas.rs y https://ejemplo.com",
-            "otra vez krust_lateral_prueba.rs",
-        ] {
-            for c in linea.chars() {
-                grilla.poner_caracter(c);
-            }
-            grilla.cursor.0 = 0;
-            grilla.salto_linea();
-        }
-        grilla.directorio = carpeta.to_string_lossy().into_owned();
-
-        let mut lateral = Lateral::nuevo(true);
-        lateral.vista = Vista::Archivos;
-        lateral.refrescar(&egui::Context::default(), 1, &grilla, "");
-        assert_eq!(
-            lateral.archivos.len(),
-            1,
-            "sin repetidos, sin inexistentes ni URLs"
-        );
-        assert_eq!(lateral.archivos[0].nombre, "krust_lateral_prueba.rs");
-        // La mención más reciente es la de abajo, que no trae línea.
-        assert_eq!(lateral.archivos[0].linea, None);
-        std::fs::remove_file(existente).ok();
+    fn una_linea_larga_sigue_en_la_siguiente_con_su_tipo() {
+        let lineas = ["+añadida".to_owned(), String::new(), "-ab".to_owned()];
+        let esperado = [(b'+', "+aña"), (b'+', "dida"), (b' ', ""), (b'-', "-ab")];
+        assert_eq!(partir_lineas(&lineas, 4), esperado);
+        assert_eq!(partir_lineas(&lineas, usize::MAX).len(), 3);
     }
 }

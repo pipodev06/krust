@@ -375,7 +375,7 @@ fn procesos_del_sistema() -> Vec<Proceso> {
 
 /// Ejecutable y argumentos de un proceso; `None` si ya terminó o el sistema no deja verlo.
 #[cfg(windows)]
-fn detalle_de_proceso(pid: u32) -> Option<(String, Vec<String>)> {
+pub fn detalle_de_proceso(pid: u32) -> Option<(String, Vec<String>)> {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn OpenProcess(permiso: u32, heredar: i32, pid: u32) -> isize;
@@ -447,7 +447,7 @@ fn detalle_de_proceso(pid: u32) -> Option<(String, Vec<String>)> {
 }
 
 #[cfg(not(windows))]
-fn detalle_de_proceso(pid: u32) -> Option<(String, Vec<String>)> {
+pub fn detalle_de_proceso(pid: u32) -> Option<(String, Vec<String>)> {
     let ruta = std::fs::read_link(format!("/proc/{pid}/exe"))
         .map(|r| r.to_string_lossy().into_owned())
         .unwrap_or_default();

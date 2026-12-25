@@ -12,6 +12,7 @@ use eframe::egui;
 use egui::{ViewportCommand, ViewportId, ViewportInfo};
 
 use super::avisos;
+use super::raton;
 use super::{AplicacionKrust, Inicio, PAUSA_DE_GUARDADO, Traslado};
 use crate::actualizaciones::{self, Estado, Version};
 use crate::sesion::{Guardian, PestanaGuardada, Sesion, Ventana};
@@ -573,6 +574,30 @@ impl eframe::App for Ventanas {
 
     fn ui(&mut self, ui: &mut egui::Ui, _marco: &mut eframe::Frame) {
         self.cuadro(ui);
+    }
+
+    /// Si el sistema no avisó de que se soltó el botón (al cambiar de programa o al capturar la
+    /// pantalla en pleno arrastre), egui seguiría arrastrando hasta el clic siguiente.
+    fn raw_input_hook(&mut self, ctx: &egui::Context, entrada: &mut egui::RawInput) {
+        let hay_boton = |e: &egui::Event| matches!(e, egui::Event::PointerButton { .. });
+        if entrada.events.iter().any(hay_boton) {
+            return;
+        }
+        // Con el dedo o el lápiz no hay botón físico que mirar.
+        let arrastra = ctx.input_for(entrada.viewport_id, |i| {
+            let pulsado = i.pointer.button_down(egui::PointerButton::Primary) && !i.any_touches();
+            pulsado.then(|| (i.pointer.latest_pos(), i.modifiers))
+        });
+        if let Some((donde, modifiers)) = arrastra
+            && raton::ningun_boton_pulsado()
+        {
+            entrada.events.push(egui::Event::PointerButton {
+                pos: donde.unwrap_or_default(),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers,
+            });
+        }
     }
 }
 

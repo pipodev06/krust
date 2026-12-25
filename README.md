@@ -29,7 +29,7 @@ Descárgalo de la [última versión](https://github.com/pipodev06/krust/releases
 
 | Sesiones | Panel lateral |
 |---|---|
-| **Pestañas y paneles divididos** · mover una pestaña a otra ventana · **proyectos** que abren sus carpetas y comandos · recuperar la sesión al abrir · perfiles de shell (PowerShell, cmd, Git Bash, WSL) | **Qué hace cada sesión** (trabajando, lista, aviso) · aviso cuando un agente de IA termina o pide permiso, o al acabar un comando largo · **historial de avisos** · archivos mencionados en la salida, con visor de texto e imágenes |
+| **Pestañas y paneles divididos** · mover una pestaña a otra ventana · **proyectos** que abren sus carpetas y comandos · recuperar la sesión al abrir · perfiles de shell (PowerShell, cmd, Git Bash, WSL) | **Qué hace cada sesión** (trabajando, lista, aviso) · aviso cuando un agente de IA termina o pide permiso, o al acabar un comando largo · **historial de avisos** · **monitor** de CPU y memoria · explorador de archivos, con visor de texto e imágenes |
 | **Git y SSH** | **Herramientas** |
 | **Vista Git** de solo lectura: rama, cambios, árbol de commits y diferencias · **perfiles SSH** leídos de `~/.ssh/config`, con aviso si el servidor responde · telnet y puerto serie | **Paleta de comandos** · búsqueda en el historial · resultado y duración de cada comando, con su salida plegable · enlaces con Ctrl+clic · **editor del prompt** (Starship) · temas (Dracula, Nord, Gruvbox, Tokyo Night, Solarized) |
 
@@ -88,6 +88,7 @@ En el Explorador: clic derecho en una carpeta, «Mostrar más opciones», «Abri
 |---|---|
 | <kbd>Ctrl</kbd>+<kbd>Mayús</kbd>+<kbd>P</kbd> | Paleta con todos los comandos |
 | <kbd>Ctrl</kbd>+<kbd>Mayús</kbd>+<kbd>B</kbd> | Panel lateral |
+| <kbd>Ctrl</kbd>+<kbd>Mayús</kbd>+<kbd>M</kbd> | Monitor de CPU y memoria |
 | <kbd>Ctrl</kbd>+<kbd>Mayús</kbd>+<kbd>Intro</kbd> / <kbd>W</kbd> | Nueva pestaña / cerrar panel |
 | <kbd>Ctrl</kbd>+<kbd>Mayús</kbd>+<kbd>T</kbd> | Reabrir la última pestaña cerrada |
 | <kbd>Ctrl</kbd>+<kbd>Mayús</kbd>+<kbd>D</kbd> / <kbd>E</kbd> | Dividir a la derecha / abajo |
