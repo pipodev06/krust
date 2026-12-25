@@ -819,7 +819,7 @@ impl Ajustes {
         let lineas: [&[(&str, egui::Color32)]; 3] = [
             &[
                 ("\u{f07b} ~/proyecto ", color(4)),
-                ("\u{e0a0} main ", color(5)),
+                ("\u{f418} main ", color(5)),
                 ("$ ", color(2)),
                 ("cargo test", paleta.texto),
             ],

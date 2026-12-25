@@ -32,9 +32,19 @@ pub enum Dato {
     Hora,
 }
 
+/// Módulo de Starship e icono. Los iconos de Starship son emojis de color y Krust no los tiene.
+type Modulo = (&'static str, &'static str);
+
 /// Lenguajes que se anuncian con su versión en la carpeta de un proyecto suyo.
-const LENGUAJES: [&str; 8] = [
-    "rust", "nodejs", "python", "golang", "java", "php", "dotnet", "ruby",
+const LENGUAJES: [Modulo; 8] = [
+    ("rust", "\u{f1617}"),
+    ("nodejs", "\u{e718}"),
+    ("python", "\u{e235}"),
+    ("golang", "\u{e627}"),
+    ("java", "\u{e738}"),
+    ("php", "\u{e608}"),
+    ("dotnet", "\u{e77f}"),
+    ("ruby", "\u{e791}"),
 ];
 
 impl Dato {
@@ -69,13 +79,21 @@ impl Dato {
             Dato::Usuario => "ana",
             Dato::Equipo => "laptop",
             Dato::Carpeta => "~/proyecto",
-            Dato::Rama => "\u{e0a0} main",
+            Dato::Rama => "\u{f418} main",
             Dato::Cambios => "!2 ?1",
-            Dato::Lenguajes => "\u{e7a8} v1.92",
+            Dato::Lenguajes => "\u{f1617} v1.92",
             Dato::Duracion => "3s",
             Dato::Bateria => "80%",
             Dato::Hora => "14:05",
         }
+    }
+
+    /// Tiene algo que mostrar en cualquier carpeta.
+    pub fn siempre_sale(self) -> bool {
+        matches!(
+            self,
+            Dato::Usuario | Dato::Equipo | Dato::Carpeta | Dato::Hora
+        )
     }
 
     fn color(self) -> &'static str {
@@ -93,17 +111,17 @@ impl Dato {
     }
 
     /// Módulos de Starship que lo muestran y las variables de su texto.
-    fn modulos(self) -> (&'static [&'static str], &'static str) {
+    fn modulos(self) -> (&'static [Modulo], &'static str) {
         match self {
-            Dato::Usuario => (&["username"], "$user"),
-            Dato::Equipo => (&["hostname"], "$hostname"),
-            Dato::Carpeta => (&["directory"], "$path( $read_only)"),
-            Dato::Rama => (&["git_branch"], "$symbol$branch"),
-            Dato::Cambios => (&["git_status"], "$all_status$ahead_behind"),
+            Dato::Usuario => (&[("username", "")], "$user"),
+            Dato::Equipo => (&[("hostname", "")], "$hostname"),
+            Dato::Carpeta => (&[("directory", "")], "$path( $read_only)"),
+            Dato::Rama => (&[("git_branch", "\u{f418}")], "$symbol$branch"),
+            Dato::Cambios => (&[("git_status", "")], "$all_status$ahead_behind"),
             Dato::Lenguajes => (&LENGUAJES, "$symbol($version)"),
-            Dato::Duracion => (&["cmd_duration"], "$duration"),
-            Dato::Bateria => (&["battery"], "$percentage"),
-            Dato::Hora => (&["time"], "$time"),
+            Dato::Duracion => (&[("cmd_duration", "")], "$duration"),
+            Dato::Bateria => (&[("battery", "")], "$percentage"),
+            Dato::Hora => (&[("time", "")], "$time"),
         }
     }
 }
@@ -231,6 +249,13 @@ impl Prompt {
             EstiloPrompt::Capsulas => {
                 format!("[\u{e0b6}]({color})[{texto}](bg:{color} fg:{letra})[\u{e0b4}]({color}) ")
             }
+            // Al principio no hay nada con qué unirse.
+            EstiloPrompt::Flechas
+                if pieza.dato.siempre_sale()
+                    && self.visibles().next().is_some_and(|p| p.dato == pieza.dato) =>
+            {
+                format!("[ {texto} ](bg:{color} fg:{letra})")
+            }
             EstiloPrompt::Flechas => {
                 format!("[\u{e0b0}](fg:prev_bg bg:{color})[ {texto} ](bg:{color} fg:{letra})")
             }
@@ -248,19 +273,24 @@ impl Prompt {
         let mut raiz = Table::new();
         let mut formato = String::new();
         let flechas = self.estilo == EstiloPrompt::Flechas;
-        if flechas && let Some(primera) = self.visibles().next() {
-            // La primera flecha necesita un color del que salir.
+        if flechas
+            && let Some(primera) = self.visibles().next()
+            && !primera.dato.siempre_sale()
+        {
+            // Si falta el primer dato, la flecha del segundo necesita un color del que salir.
             formato.push_str(&format!("[ ](bg:{})", primera.color));
         }
         for pieza in self.visibles() {
             let (modulos, texto) = pieza.dato.modulos();
-            for modulo in modulos {
+            for (modulo, icono) in modulos {
                 formato.push_str(&format!("${modulo}"));
                 let mut opciones = tabla([("format", Value::from(self.formato_de(pieza, texto)))]);
+                if !icono.is_empty() {
+                    opciones.extend(tabla([("symbol", format!("{icono} ").into())]));
+                }
                 match pieza.dato {
                     Dato::Usuario => opciones.extend(tabla([("show_always", true.into())])),
                     Dato::Equipo => opciones.extend(tabla([("ssh_only", false.into())])),
-                    Dato::Rama => opciones.extend(tabla([("symbol", "\u{e0a0} ".into())])),
                     Dato::Carpeta => opciones.extend(tabla([("read_only", "\u{f023}".into())])),
                     Dato::Hora => opciones.extend(tabla([
                         ("disabled", false.into()),
@@ -273,7 +303,7 @@ impl Prompt {
                             Value::Array(vec![Value::Table(siempre)]),
                         )]));
                     }
-                    Dato::Cambios | Dato::Lenguajes | Dato::Duracion => {}
+                    Dato::Rama | Dato::Cambios | Dato::Lenguajes | Dato::Duracion => {}
                 }
                 raiz.insert((*modulo).to_owned(), Value::Table(opciones));
             }

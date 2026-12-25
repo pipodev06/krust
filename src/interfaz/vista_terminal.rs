@@ -4,12 +4,13 @@ use std::collections::HashMap;
 
 use super::bloques;
 use super::enlaces::{self, Destino, Enlace};
+use super::glifos;
 use eframe::egui::{self, Align2, Color32, FontId, PointerButton, Pos2, Rect, Sense, Stroke, Vec2};
 
 use super::raton::{self, Accion, Boton, EventoRaton, Teclas};
 use super::tema::Paleta;
 use crate::terminal::grilla::{
-    CONTINUACION, Color, Estilo, FormaCursor, Grilla, ModoRaton, atributo,
+    CONTINUACION, Celda, Color, Estilo, FormaCursor, Grilla, ModoRaton, atributo,
 };
 
 /// Margen interior alrededor del texto (escala de 4 px).
@@ -208,13 +209,28 @@ pub fn dibujar(
             let estilo = celdas[columna].estilo;
             let inicio = columna;
             let mut tramo = String::new();
-            if es_ancho(columna) {
+            let primero = celdas[columna].caracter;
+            if glifos::es_union(primero) {
+                tramo.push(primero);
+                columna += 1;
+            } else if glifos::es_icono(primero) && !es_ancho(columna) {
+                tramo.push(primero);
+                columna += 1;
+                // Con un espacio detrás, el icono lo aprovecha para verse más grande.
+                let libre = |c: &Celda| c.caracter == ' ' && c.estilo == estilo;
+                if columna < columnas && libre(&celdas[columna]) {
+                    columna += 1;
+                }
+            } else if es_ancho(columna) {
                 tramo.push(celdas[columna].caracter);
                 columna += 2;
             } else {
                 while columna < columnas {
                     let celda = celdas[columna];
-                    let es_sencilla = celda.caracter != CONTINUACION && !es_ancho(columna);
+                    let es_sencilla = celda.caracter != CONTINUACION
+                        && !es_ancho(columna)
+                        && !glifos::es_icono(celda.caracter)
+                        && !glifos::es_union(celda.caracter);
                     if celda.estilo != estilo || !es_sencilla {
                         break;
                     }
@@ -238,7 +254,12 @@ pub fn dibujar(
                 let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(ancho, alto_celda));
                 pintor.rect_filled(rect, 0.0, fondo);
             }
-            if !tramo.trim().is_empty() {
+            let lugar = Rect::from_min_size(Pos2::new(x, y), Vec2::new(ancho, alto_celda));
+            if glifos::es_union(primero) {
+                glifos::dibujar_union(&pintor, lugar, primero, color_texto);
+            } else if glifos::es_icono(primero) {
+                glifos::dibujar_icono(&pintor, lugar, primero, &fuente, color_texto);
+            } else if !tramo.trim().is_empty() {
                 let posicion = Pos2::new(x, y);
                 pintor.text(
                     posicion,

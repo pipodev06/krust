@@ -7,7 +7,7 @@ use super::{
     orden_copiable, rgb_de,
 };
 use crate::configuracion::prompt::{self, EstiloPrompt, Prompt};
-use crate::interfaz::{enlaces, tema};
+use crate::interfaz::{enlaces, glifos, tema};
 
 /// Un trozo de la vista previa: texto, color de letra y fondo.
 type Trozo = (String, egui::Color32, Option<egui::Color32>);
@@ -25,7 +25,7 @@ fn boton_de_color(ui: &mut egui::Ui, campo: &mut String) {
 }
 
 /// Los datos con valores de ejemplo, como los dibujaría Starship.
-fn trozos_de_ejemplo(prompt: &Prompt, texto: egui::Color32) -> Vec<Trozo> {
+fn trozos_de_ejemplo(prompt: &Prompt) -> Vec<Trozo> {
     let mut trozos: Vec<Trozo> = Vec::new();
     let mut anterior = None;
     for pieza in prompt.visibles() {
@@ -40,10 +40,9 @@ fn trozos_de_ejemplo(prompt: &Prompt, texto: egui::Color32) -> Vec<Trozo> {
                 ("\u{e0b4} ".to_owned(), color, None),
             ]),
             EstiloPrompt::Flechas => {
-                trozos.push(match anterior {
-                    Some(previo) => ("\u{e0b0}".to_owned(), previo, Some(color)),
-                    None => (" ".to_owned(), texto, Some(color)),
-                });
+                if let Some(previo) = anterior {
+                    trozos.push(("\u{e0b0}".to_owned(), previo, Some(color)));
+                }
                 trozos.push((format!(" {ejemplo} "), letra, Some(color)));
                 anterior = Some(color);
             }
@@ -53,6 +52,37 @@ fn trozos_de_ejemplo(prompt: &Prompt, texto: egui::Color32) -> Vec<Trozo> {
         trozos.push(("\u{e0b0} ".to_owned(), previo, None));
     }
     trozos
+}
+
+/// Un trozo con sus iconos, como en la terminal: una letra por celda.
+fn dibujar_trozo(
+    pintor: &egui::Painter,
+    lugar: egui::Pos2,
+    celda: egui::Vec2,
+    texto: &str,
+    (color, fondo): (egui::Color32, Option<egui::Color32>),
+    fuente: &egui::FontId,
+) {
+    let zona = |desde: usize, cuantas: usize| {
+        egui::Rect::from_min_size(
+            lugar + egui::vec2(desde as f32 * celda.x, 0.0),
+            egui::vec2(cuantas as f32 * celda.x, celda.y),
+        )
+    };
+    if let Some(fondo) = fondo {
+        pintor.rect_filled(zona(0, texto.chars().count()), 0.0, fondo);
+    }
+    for (n, letra) in texto.chars().enumerate() {
+        if glifos::es_union(letra) {
+            glifos::dibujar_union(pintor, zona(n, 1), letra, color);
+        } else if glifos::es_icono(letra) {
+            // En los ejemplos, a un icono siempre le sigue un espacio.
+            glifos::dibujar_icono(pintor, zona(n, 2), letra, fuente, color);
+        } else if letra != ' ' {
+            let donde = zona(n, 1).min;
+            pintor.text(donde, egui::Align2::LEFT_TOP, letra, fuente.clone(), color);
+        }
+    }
 }
 
 impl Ajustes {
@@ -200,7 +230,7 @@ impl Ajustes {
         let prompt = &b.prompt;
         let fuente = egui::FontId::monospace(b.tamano_fuente);
         let alto = (b.tamano_fuente * b.interlineado).round();
-        let mut datos = trozos_de_ejemplo(prompt, paleta.texto);
+        let mut datos = trozos_de_ejemplo(prompt);
         let comando: [Trozo; 2] = [
             (
                 format!("{} ", prompt.simbolo),
@@ -229,16 +259,12 @@ impl Ajustes {
             egui::Stroke::new(1.0, paleta.borde),
             egui::StrokeKind::Inside,
         );
+        let celda = egui::vec2(ui.fonts_mut(|f| f.glyph_width(&fuente, 'M')), alto);
         for (n, linea) in lineas.into_iter().enumerate() {
             let mut lugar = rect.min + egui::vec2(12.0, 12.0 + n as f32 * alto);
             for (texto, color, fondo) in linea {
-                let galera = pintor.layout_no_wrap(texto, fuente.clone(), color);
-                let zona = egui::Rect::from_min_size(lugar, galera.size());
-                if let Some(fondo) = fondo {
-                    pintor.rect_filled(zona, 0.0, fondo);
-                }
-                pintor.galley(lugar, galera, color);
-                lugar.x = zona.max.x;
+                dibujar_trozo(&pintor, lugar, celda, &texto, (color, fondo), &fuente);
+                lugar.x += celda.x * texto.chars().count() as f32;
             }
         }
     }

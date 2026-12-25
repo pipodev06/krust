@@ -16,6 +16,7 @@ mod enlaces;
 mod entrada;
 mod fuentes;
 mod git;
+mod glifos;
 mod lateral;
 mod panel;
 mod pegado;
@@ -1326,7 +1327,10 @@ impl AplicacionKrust {
             (
                 propia.is_none_or(|v| v.focused.unwrap_or(true) && v.visible() != Some(false)),
                 // Con otra ventana de Krust delante basta con las señales de la bandeja.
-                !ventanas.values().any(|v| v.focused.unwrap_or(false)),
+                // Una ventana minimizada puede conservar el foco.
+                !ventanas
+                    .values()
+                    .any(|v| v.focused.unwrap_or(false) && v.visible() != Some(false)),
             )
         });
         let a_la_vista = if ventana_activa {
