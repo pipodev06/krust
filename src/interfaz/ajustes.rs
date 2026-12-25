@@ -1166,10 +1166,23 @@ impl Ajustes {
                 ui.end_row();
 
                 ui.label("Al cerrar");
-                ui.checkbox(
-                    &mut b.confirmar_cierre,
-                    "Confirmar si hay algo en uso",
-                );
+                ui.vertical(|ui| {
+                    ui.checkbox(
+                        &mut b.confirmar_cierre,
+                        "Confirmar si hay algo en uso",
+                    );
+                    ui.add_enabled_ui(b.confirmar_cierre, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("Sin preguntar por");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut b.cerrar_sin_preguntar)
+                                    .hint_text("msedge, node")
+                                    .desired_width(220.0),
+                            )
+                            .on_hover_text("Programas separados con comas");
+                        });
+                    });
+                });
                 ui.end_row();
 
                 ui.label("Portapapeles");
@@ -1241,6 +1254,7 @@ impl Ajustes {
             b.restaurar_sesion = d.restaurar_sesion;
             b.panel_lateral = d.panel_lateral;
             b.confirmar_cierre = d.confirmar_cierre;
+            b.cerrar_sin_preguntar = d.cerrar_sin_preguntar;
             b.permitir_osc52 = d.permitir_osc52;
             b.avisos = d.avisos;
             b.aviso_de_comando = d.aviso_de_comando;
@@ -1658,7 +1672,7 @@ mod pruebas {
             (false, Some("ctrl+shift+1".to_owned()))
         );
         // El de fábrica no se escribe como personalizado.
-        assert_eq!(pulsar(Key::T, Key::T, ctrl_mayus), (false, None));
+        assert_eq!(pulsar(Key::Enter, Key::Enter, ctrl_mayus), (false, None));
         assert_eq!(pulsar(Key::A, Key::A, Modifiers::NONE), (true, None));
         assert_eq!(
             pulsar(Key::Escape, Key::Escape, Modifiers::NONE),

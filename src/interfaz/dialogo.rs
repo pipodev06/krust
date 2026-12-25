@@ -102,7 +102,7 @@ pub fn marco<R>(
     contenido: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
     let paleta = tema::paleta_actual(ctx);
-    let id = egui::Id::new(("dialogo", titulo));
+    let id = egui::Id::unique(("dialogo", titulo));
     let cuadro = ctx.cumulative_frame_nr();
     let anterior = ctx.data_mut(|d| {
         let anterior = d.get_temp::<u64>(id);

@@ -222,6 +222,8 @@ pub struct Configuracion {
     pub vigilar_procesos: bool,
     /// Pide confirmación al cerrar si hay algo en uso (un programa corriendo, SSH, varios paneles).
     pub confirmar_cierre: bool,
+    /// Programas por los que no hace falta preguntar, separados con comas: `msedge, node`.
+    pub cerrar_sin_preguntar: String,
     /// Deja que los programas copien al portapapeles con OSC 52 (útil por SSH y en tmux).
     pub permitir_osc52: bool,
     /// Avisa con una notificación del sistema cuando un agente termina o pide permiso y Krust no
@@ -273,6 +275,7 @@ impl Default for Configuracion {
             revisar_pegado: true,
             vigilar_procesos: true,
             confirmar_cierre: true,
+            cerrar_sin_preguntar: String::new(),
             permitir_osc52: true,
             avisos: true,
             aviso_de_comando: 30,
@@ -322,6 +325,9 @@ fuente = \"\"
 
 # Pedir confirmación al cerrar la ventana, una pestaña o un panel con algo en uso
 confirmar_cierre = true
+
+# Programas que se pueden cerrar sin preguntar, separados con comas. Ejemplo: \"msedge, node\"
+cerrar_sin_preguntar = \"\"
 
 # Dejar que los programas copien al portapapeles (OSC 52), por ejemplo desde tmux o por SSH
 permitir_osc52 = true

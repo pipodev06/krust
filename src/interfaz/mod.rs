@@ -154,8 +154,9 @@ pub struct AplicacionKrust {
     instalar_actualizacion: bool,
     /// Paleta de comandos abierta.
     paleta_comandos: Option<comandos::Paleta>,
-    /// Identificador de la pestaña que se está renombrando y el texto escrito hasta ahora.
-    renombrando: Option<(usize, String)>,
+    renombrando: Option<Renombrado>,
+    /// Pestañas cerradas en esta ventana que se pueden reabrir; la última, al final.
+    cerradas: Vec<PestanaGuardada>,
     /// Proyectos guardados, leídos al abrir la paleta o el menú de perfiles.
     proyectos: Vec<Proyecto>,
     dialogo_proyecto: Option<proyectos::Dialogo>,
@@ -193,6 +194,15 @@ pub struct AplicacionKrust {
     oculta: bool,
 }
 
+/// Una pestaña a la que se le está cambiando el nombre.
+struct Renombrado {
+    /// Identificador de la pestaña.
+    pestana: usize,
+    texto: String,
+    /// Recién abierto: falta darle el teclado.
+    nuevo: bool,
+}
+
 /// Lo que hay en uso en una pestaña.
 struct EnUso {
     pestana: String,
@@ -225,6 +235,8 @@ enum Confirmacion {
     Ventana,
     /// Identificador de la pestaña, no su posición.
     Pestana(usize),
+    /// Todas menos esa.
+    Demas(usize),
     Panel(usize),
 }
 
@@ -342,6 +354,7 @@ impl AplicacionKrust {
             instalar_actualizacion: false,
             paleta_comandos: None,
             renombrando: None,
+            cerradas: Vec::new(),
             proyectos: Vec::new(),
             dialogo_proyecto: None,
             en_uso: Vec::new(),
@@ -471,19 +484,56 @@ impl AplicacionKrust {
     fn recuperar(&mut self, ctx: &egui::Context, sesion: &Sesion) {
         let perfiles = self.configuracion.perfiles_disponibles();
         for guardada in &sesion.pestanas {
-            let nodo = self.recuperar_nodo(ctx, &guardada.contenido, &perfiles);
-            let hojas = nodo.hojas();
-            let id = Self::nuevo_id();
-            self.pestanas.push(Pestana {
-                id,
-                enfocado: *hojas.get(guardada.enfocado).unwrap_or(&hojas[0]),
-                nodo,
-                ajustes: false,
-                ampliado: None,
-                nombre: guardada.nombre.clone(),
-            });
+            let pestana = self.recuperar_pestana(ctx, guardada, &perfiles);
+            self.pestanas.push(pestana);
         }
         self.activa = sesion.activa.min(self.pestanas.len().saturating_sub(1));
+    }
+
+    /// Vuelve a abrir sus terminales, en las mismas carpetas.
+    fn recuperar_pestana(
+        &mut self,
+        ctx: &egui::Context,
+        guardada: &PestanaGuardada,
+        perfiles: &[Perfil],
+    ) -> Pestana {
+        let nodo = self.recuperar_nodo(ctx, &guardada.contenido, perfiles);
+        let hojas = nodo.hojas();
+        Pestana {
+            id: Self::nuevo_id(),
+            enfocado: *hojas.get(guardada.enfocado).unwrap_or(&hojas[0]),
+            nodo,
+            ajustes: false,
+            ampliado: None,
+            nombre: guardada.nombre.clone(),
+        }
+    }
+
+    /// Reabre la última pestaña que se cerró. Los programas que tenía no vuelven.
+    fn reabrir_pestana(&mut self, ctx: &egui::Context) {
+        let Some(guardada) = self.cerradas.pop() else {
+            self.mostrar_nota(ctx, "No hay pestañas cerradas que reabrir.");
+            return;
+        };
+        let perfiles = self.configuracion.perfiles_disponibles();
+        let pestana = self.recuperar_pestana(ctx, &guardada, &perfiles);
+        self.pestanas.push(pestana);
+        self.activa = self.pestanas.len() - 1;
+    }
+
+    /// Abre al lado otra pestaña con las mismas carpetas y divisiones.
+    fn duplicar_pestana(&mut self, ctx: &egui::Context, indice: usize) {
+        let Some(guardada) = self
+            .pestanas
+            .get(indice)
+            .and_then(|p| self.guardar_pestana(p))
+        else {
+            return;
+        };
+        let perfiles = self.configuracion.perfiles_disponibles();
+        let pestana = self.recuperar_pestana(ctx, &guardada, &perfiles);
+        self.pestanas.insert(indice + 1, pestana);
+        self.activa = indice + 1;
     }
 
     fn recuperar_nodo(
@@ -544,23 +594,23 @@ impl AplicacionKrust {
             if indice == self.activa {
                 activa = pestanas.len();
             }
-            // Una pestaña en la que solo quedan archivos abiertos no se recupera.
-            let Some(contenido) = self.guardar_nodo(&pestana.nodo) else {
-                continue;
-            };
-            let mut hojas = pestana.nodo.hojas();
-            hojas.retain(|id| self.paneles.contains_key(id));
-            pestanas.push(PestanaGuardada {
-                nombre: pestana.nombre.clone(),
-                enfocado: hojas
-                    .iter()
-                    .position(|id| *id == pestana.enfocado)
-                    .unwrap_or(0),
-                contenido,
-            });
+            pestanas.extend(self.guardar_pestana(pestana));
         }
         activa = activa.min(pestanas.len().saturating_sub(1));
         (pestanas, activa)
+    }
+
+    /// `None` si en la pestaña solo quedan archivos abiertos o los ajustes.
+    fn guardar_pestana(&self, pestana: &Pestana) -> Option<PestanaGuardada> {
+        let contenido = self.guardar_nodo(&pestana.nodo)?;
+        let mut hojas = pestana.nodo.hojas();
+        hojas.retain(|id| self.paneles.contains_key(id));
+        let enfocado = hojas.iter().position(|id| *id == pestana.enfocado);
+        Some(PestanaGuardada {
+            nombre: pestana.nombre.clone(),
+            enfocado: enfocado.unwrap_or(0),
+            contenido,
+        })
     }
 
     /// Solo las terminales: los archivos abiertos y los ajustes no se guardan.
@@ -764,6 +814,24 @@ impl AplicacionKrust {
     /// Cierra un panel; si era el último de su pestaña cierra la pestaña. Sin pestañas, la
     /// ventana se cierra (`termino`).
     fn cerrar_panel(&mut self, ctx: &egui::Context, id: usize) {
+        if let Some(indice) = self.pestanas.iter().position(|p| p.nodo.hojas() == [id]) {
+            self.recordar_cerrada(indice);
+        }
+        self.quitar_panel(ctx, id);
+    }
+
+    /// Anota la pestaña que se va a cerrar, para poder reabrirla.
+    fn recordar_cerrada(&mut self, indice: usize) {
+        const MAX_CERRADAS: usize = 10;
+        if let Some(guardada) = self.guardar_pestana(&self.pestanas[indice]) {
+            if self.cerradas.len() == MAX_CERRADAS {
+                self.cerradas.remove(0);
+            }
+            self.cerradas.push(guardada);
+        }
+    }
+
+    fn quitar_panel(&mut self, ctx: &egui::Context, id: usize) {
         let Some(indice) = self
             .pestanas
             .iter()
@@ -811,9 +879,17 @@ impl AplicacionKrust {
                 let Some(panel) = self.paneles.get(&id).filter(|_| ids.contains(&id)) else {
                     continue;
                 };
-                ocupada |= panel.ocupado();
                 let suyos = panel.pid().and_then(|pid| hijos.get(&pid));
-                programas.extend(suyos.into_iter().flatten().cloned());
+                let suyos = suyos.map(Vec::as_slice).unwrap_or_default();
+                let sin_aviso = &self.configuracion.cerrar_sin_preguntar;
+                let mut importan = suyos
+                    .iter()
+                    .filter(|p| !esta_en_lista(sin_aviso, p))
+                    .peekable();
+                // Si solo corre lo que el usuario apuntó, lo que esté escribiendo tampoco importa.
+                let solo_apuntados = !suyos.is_empty() && importan.peek().is_none();
+                ocupada |= panel.ocupado() && (!solo_apuntados || panel.perfil.es_remoto());
+                programas.extend(importan.cloned());
             }
             programas.sort();
             programas.dedup();
@@ -875,7 +951,7 @@ impl AplicacionKrust {
         };
         match self.confirmacion {
             None => false,
-            Some(Confirmacion::Ventana) => true,
+            Some(Confirmacion::Ventana | Confirmacion::Demas(_)) => true,
             Some(Confirmacion::Pestana(id)) => activa.id == id,
             Some(Confirmacion::Panel(id)) => activa.nodo.hojas().contains(&id),
         }
@@ -895,6 +971,7 @@ impl AplicacionKrust {
                 .posicion_de(id)
                 .map(|n| self.pestanas[n].nodo.hojas())
                 .unwrap_or_default(),
+            Confirmacion::Demas(queda) => self.paneles_de_las_demas(queda),
             Confirmacion::Panel(id) if self.paneles.contains_key(&id) => vec![id],
             Confirmacion::Panel(_) => Vec::new(),
         };
@@ -913,6 +990,7 @@ impl AplicacionKrust {
         let titulo = match que {
             Confirmacion::Ventana if self.hay_otras => "¿Cerrar esta ventana?".to_owned(),
             Confirmacion::Ventana => "¿Cerrar Krust?".to_owned(),
+            Confirmacion::Demas(_) => "¿Cerrar las demás pestañas?".to_owned(),
             Confirmacion::Pestana(_) => {
                 format!("¿Cerrar «{}»?", self.titulo_de(&self.pestanas[self.activa]))
             }
@@ -922,7 +1000,8 @@ impl AplicacionKrust {
             }
         };
         let mut lineas = Vec::new();
-        if let Confirmacion::Ventana = que {
+        let de_varias = matches!(que, Confirmacion::Ventana | Confirmacion::Demas(_));
+        if de_varias {
             if ids.len() > 1 {
                 lineas.push(format!("Se cerrarán {} terminales.", ids.len()));
             }
@@ -945,9 +1024,10 @@ impl AplicacionKrust {
             peligro: true,
             ..Dialogo::default()
         };
-        let zona = match que {
-            Confirmacion::Ventana => zonas.ventana,
-            _ => zonas.pestana,
+        let zona = if de_varias {
+            zonas.ventana
+        } else {
+            zonas.pestana
         };
         let decision = dialogo.mostrar(ctx, zona, |ui| {
             for linea in lineas {
@@ -963,6 +1043,7 @@ impl AplicacionKrust {
         }
         match que {
             Confirmacion::Ventana => self.cerrada = true,
+            Confirmacion::Demas(queda) => self.cerrar_las_demas(ctx, queda),
             Confirmacion::Pestana(id) => {
                 if let Some(indice) = self.posicion_de(id) {
                     self.cerrar_pestana(ctx, indice);
@@ -973,8 +1054,37 @@ impl AplicacionKrust {
     }
 
     fn cerrar_pestana(&mut self, ctx: &egui::Context, indice: usize) {
+        self.recordar_cerrada(indice);
         for id in self.pestanas[indice].nodo.hojas() {
-            self.cerrar_panel(ctx, id);
+            self.quitar_panel(ctx, id);
+        }
+    }
+
+    /// Cierra todas las pestañas menos `queda`, que se identifica con su `id`.
+    fn cerrar_las_demas(&mut self, ctx: &egui::Context, queda: usize) {
+        let otras: Vec<usize> = self.pestanas.iter().map(|p| p.id).collect();
+        for id in otras.into_iter().filter(|id| *id != queda) {
+            if let Some(indice) = self.posicion_de(id) {
+                self.cerrar_pestana(ctx, indice);
+            }
+        }
+        self.activa = self.posicion_de(queda).unwrap_or(0);
+    }
+
+    /// Terminales de todas las pestañas menos la que tiene ese `id`.
+    fn paneles_de_las_demas(&self, queda: usize) -> Vec<usize> {
+        let otras = self.pestanas.iter().filter(|p| p.id != queda);
+        let mut ids: Vec<usize> = otras.flat_map(|p| p.nodo.hojas()).collect();
+        ids.retain(|id| self.paneles.contains_key(id));
+        ids
+    }
+
+    fn solicitar_cerrar_las_demas(&mut self, ctx: &egui::Context, queda: usize) {
+        let ids = self.paneles_de_las_demas(queda);
+        if self.configuracion.confirmar_cierre && self.hay_algo_en_uso(&ids) {
+            self.confirmacion = Some(Confirmacion::Demas(queda));
+        } else {
+            self.cerrar_las_demas(ctx, queda);
         }
     }
 
@@ -1014,6 +1124,7 @@ impl AplicacionKrust {
                     None => None,
                 };
             }
+            Orden::Reabrir => self.reabrir_pestana(ctx),
             Orden::Renombrar => self.pedir_renombrar(self.activa),
             Orden::SiguienteAgente => {
                 if !self.ir_al_siguiente_agente() {
@@ -1093,7 +1204,7 @@ impl AplicacionKrust {
         }
     }
 
-    /// Abre el diálogo para renombrar la pestaña `indice`.
+    /// Pone un campo de texto en lugar del título de la pestaña `indice`.
     fn pedir_renombrar(&mut self, indice: usize) {
         let Some(pestana) = self.pestanas.get(indice) else {
             return;
@@ -1101,32 +1212,12 @@ impl AplicacionKrust {
         if pestana.ajustes {
             return;
         }
-        self.renombrando = Some((pestana.id, self.titulo_de(pestana)));
-    }
-
-    fn mostrar_renombrar(&mut self, ctx: &egui::Context, zona: egui::Rect) {
-        let Some((id, texto)) = &mut self.renombrando else {
-            return;
-        };
-        let id = *id;
-        let dialogo = Dialogo {
-            titulo: "Renombrar pestaña",
-            aceptar: "Guardar",
-            ..Dialogo::default()
-        };
-        let decision = dialogo.mostrar(ctx, zona, |ui| {
-            let campo = ui.add(egui::TextEdit::singleline(texto).desired_width(f32::INFINITY));
-            campo.request_focus();
-            ui.weak("Déjalo vacío para volver al título automático.");
+        self.renombrando = Some(Renombrado {
+            pestana: pestana.id,
+            texto: self.titulo_de(pestana),
+            nuevo: true,
         });
-        let Some(guardar) = decision else {
-            return;
-        };
-        let escrito = texto.trim().chars().take(60).collect::<String>();
-        self.renombrando = None;
-        if guardar && let Some(pestana) = self.pestanas.iter_mut().find(|p| p.id == id) {
-            pestana.nombre = (!escrito.is_empty()).then_some(escrito);
-        }
+        self.activa = indice;
     }
 
     /// Entradas de la paleta de comandos: las órdenes con su atajo, un perfil por entrada y el
@@ -1898,6 +1989,11 @@ impl AplicacionKrust {
             Renombrar(usize),
             /// Llevarla a otra ventana.
             Sacar(usize),
+            /// Lo mismo, desde el menú: sin un lugar donde se soltó.
+            Separar(usize),
+            Duplicar(usize),
+            CerrarDemas(usize),
+            Reabrir,
         }
         let mut accion = None;
         let titulos: Vec<String> = self.pestanas.iter().map(|p| self.titulo_de(p)).collect();
@@ -1906,6 +2002,9 @@ impl AplicacionKrust {
         let id_activa = self.pestanas.get(self.activa).map(|p| p.id);
         let mostrar_activa = self.pestana_mostrada != id_activa;
         self.pestana_mostrada = id_activa;
+        // Si su pestaña se cerró o pasó a otra ventana, no hay nada que renombrar.
+        let mut renombrando = self.renombrando.take();
+        renombrando = renombrando.filter(|r| self.posicion_de(r.pestana).is_some());
 
         let ventana = ui.max_rect();
         egui::Panel::top("pestanas").show(ui, |ui| {
@@ -1939,6 +2038,11 @@ impl AplicacionKrust {
                                 AnchoPestanas::Dinamico => galeria.size().x + 16.0 + 24.0 + 12.0,
                                 AnchoPestanas::Fijo => self.configuracion.ancho_pestana,
                             };
+                            let id_pestana = self.pestanas[i].id;
+                            let en_edicion = renombrando
+                                .as_ref()
+                                .is_some_and(|r| r.pestana == id_pestana);
+                            let ancho = if en_edicion { ancho.max(180.0) } else { ancho };
                             let tam = egui::vec2(ancho, 28.0);
                             let (_, rect) = ui.allocate_space(tam);
                             // Identidad propia y no por posición: si no, al reordenar, el arrastre
@@ -2024,14 +2128,35 @@ impl AplicacionKrust {
                                 rect.min,
                                 egui::pos2(rect.max.x - 44.0, rect.max.y),
                             );
-                            ui.painter().with_clip_rect(zona_titulo).galley(
-                                egui::pos2(
-                                    rect.min.x + 8.0,
-                                    rect.center().y - galeria.size().y / 2.0,
-                                ),
-                                galeria,
-                                color,
-                            );
+                            if en_edicion {
+                                let zona = egui::Rect::from_min_max(
+                                    rect.min + egui::vec2(4.0, 3.0),
+                                    egui::pos2(rect.max.x - 26.0, rect.max.y - 3.0),
+                                );
+                                let fin = renombrando
+                                    .as_mut()
+                                    .and_then(|r| campo_de_nombre(ui, zona, r));
+                                if let Some(guardar) = fin
+                                    && let Some(hecho) = renombrando.take()
+                                    && guardar
+                                {
+                                    let texto = hecho.texto.trim();
+                                    // Sin cambios, el título sigue siendo automático.
+                                    if texto != titulo.as_str() {
+                                        self.pestanas[i].nombre =
+                                            (!texto.is_empty()).then(|| texto.to_owned());
+                                    }
+                                }
+                            } else {
+                                ui.painter().with_clip_rect(zona_titulo).galley(
+                                    egui::pos2(
+                                        rect.min.x + 8.0,
+                                        rect.center().y - galeria.size().y / 2.0,
+                                    ),
+                                    galeria,
+                                    color,
+                                );
+                            }
                             if activa || resp.hovered() {
                                 let color_x = if resp_cerrar.hovered() {
                                     paleta.peligro
@@ -2046,6 +2171,48 @@ impl AplicacionKrust {
                                     color_x,
                                 );
                             }
+
+                            let atajos = &self.configuracion.atajos;
+                            let es_terminal = !self.pestanas[i].ajustes;
+                            let hay_otras = self.pestanas.len() > 1;
+                            let hay_cerradas = !self.cerradas.is_empty();
+                            // Bajo la pestaña y no en el puntero: si este ya salió de la ventana, el
+                            // menú quedaría abierto sin verse.
+                            let menu = egui::Popup::context_menu(&resp);
+                            menu.at_position(rect.left_bottom()).show(|ui| {
+                                ui.set_min_width(230.0);
+                                let mut opcion = |texto: &str, orden: Option<Orden>, puede, que| {
+                                    let atajo = orden
+                                        .map(|o| atajos::atajo_de(atajos, o))
+                                        .unwrap_or_default();
+                                    let boton = egui::Button::new(texto).shortcut_text(atajo);
+                                    if ui.add_enabled(puede, boton).clicked() {
+                                        accion = Some(que);
+                                        ui.close();
+                                    }
+                                };
+                                opcion(
+                                    "Renombrar",
+                                    Some(Orden::Renombrar),
+                                    es_terminal,
+                                    Accion::Renombrar(i),
+                                );
+                                opcion("Duplicar", None, es_terminal, Accion::Duplicar(i));
+                                opcion(
+                                    "Mover a una ventana nueva",
+                                    Some(Orden::Separar),
+                                    es_terminal && hay_otras,
+                                    Accion::Separar(i),
+                                );
+                                opcion("Cerrar", None, true, Accion::Cerrar(i));
+                                opcion("Cerrar las demás", None, hay_otras, Accion::CerrarDemas(i));
+                                opcion(
+                                    "Reabrir la última cerrada",
+                                    Some(Orden::Reabrir),
+                                    hay_cerradas,
+                                    Accion::Reabrir,
+                                );
+                            });
 
                             if resp_cerrar.clicked() || resp.middle_clicked() {
                                 accion = Some(Accion::Cerrar(i));
@@ -2101,7 +2268,15 @@ impl AplicacionKrust {
                     egui::FontId::proportional(16.0),
                     paleta.texto,
                 );
-                let resp = resp.on_hover_text("Nueva pestaña (Ctrl+Mayús+T)");
+                let atajos = &self.configuracion.atajos;
+                let resp = resp.on_hover_ui(|ui| {
+                    let atajo = atajos::atajo_de(atajos, Orden::NuevaPestana);
+                    ui.label(if atajo.is_empty() {
+                        "Nueva pestaña".to_owned()
+                    } else {
+                        format!("Nueva pestaña ({atajo})")
+                    });
+                });
                 if resp.clicked() {
                     accion = Some(Accion::Nueva);
                 }
@@ -2194,8 +2369,20 @@ impl AplicacionKrust {
             });
         });
 
+        self.renombrando = renombrando;
         let ctx = ui.ctx().clone();
         match accion {
+            Some(Accion::Duplicar(i)) => self.duplicar_pestana(&ctx, i),
+            Some(Accion::CerrarDemas(i)) => {
+                self.solicitar_cerrar_las_demas(&ctx, self.pestanas[i].id);
+            }
+            Some(Accion::Reabrir) => self.reabrir_pestana(&ctx),
+            Some(Accion::Separar(i)) => {
+                self.mudanza = Some(Mudanza {
+                    pestana: self.pestanas[i].id,
+                    lugar: None,
+                });
+            }
             Some(Accion::Mover(i, paso)) => self.mover_pestana(i, paso),
             Some(Accion::Elegir(i)) => self.activa = i,
             Some(Accion::Sacar(i)) => {
@@ -2365,6 +2552,7 @@ impl AplicacionKrust {
         let mut pedido = None;
         let mut bordes = Vec::new();
         let sin_dialogos = self.menu_perfiles.is_none()
+            && !egui::Popup::is_any_open(&ctx)
             && self.paleta_comandos.is_none()
             && self.renombrando.is_none()
             && self.dialogo_proyecto.is_none()
@@ -2585,9 +2773,13 @@ impl AplicacionKrust {
         // Las preguntas de una pestaña no impiden pasar a otra.
         let de_la_pestana = self.pegado_en_duda().is_some()
             || (self.hay_confirmacion_a_la_vista()
-                && !matches!(self.confirmacion, Some(Confirmacion::Ventana)));
+                && matches!(
+                    self.confirmacion,
+                    Some(Confirmacion::Pestana(_) | Confirmacion::Panel(_))
+                ));
         let de_la_ventana = self.menu_perfiles.is_some()
-            || matches!(self.confirmacion, Some(Confirmacion::Ventana))
+            || (self.hay_confirmacion_a_la_vista() && !de_la_pestana)
+            || egui::Popup::is_any_open(&ctx)
             || self.ver_actualizacion
             || self.paleta_comandos.is_some()
             || self.renombrando.is_some()
@@ -2712,7 +2904,6 @@ impl AplicacionKrust {
                 actualizar::mostrar(&ctx, zonas.ventana, &mut self.ver_actualizacion);
         }
         self.mostrar_paleta(&ctx);
-        self.mostrar_renombrar(&ctx, zonas.ventana);
         self.mostrar_dialogo_proyecto(&ctx, zonas.ventana);
         self.mostrar_pegado_en_duda(&ctx, zonas.pestana);
         self.lateral.mostrar_diferencia(&ctx, paleta);
@@ -2725,6 +2916,53 @@ impl AplicacionKrust {
             self.terminar_ajustes(&ctx);
         }
     }
+}
+
+/// Campo para el nombre de una pestaña. `Some(true)` al aceptar con Intro o al pulsar fuera;
+/// `Some(false)` con Escape.
+fn campo_de_nombre(ui: &mut egui::Ui, zona: egui::Rect, r: &mut Renombrado) -> Option<bool> {
+    let id = egui::Id::unique(("renombrar", r.pestana));
+    // En una zona aparte: con `ui.put`, la pestaña siguiente empezaría donde acaba el campo.
+    let mut hijo = ui.new_child(egui::UiBuilder::new().max_rect(zona));
+    let campo = hijo.add_sized(
+        zona.size(),
+        egui::TextEdit::singleline(&mut r.texto)
+            .id(id)
+            .font(egui::FontId::proportional(13.0))
+            .margin(egui::Margin::symmetric(4, 2))
+            .align(egui::Align2::LEFT_CENTER)
+            .char_limit(60)
+            .hint_text("Título automático"),
+    );
+    if std::mem::take(&mut r.nuevo) {
+        campo.request_focus();
+        // Con todo seleccionado, lo que se escriba reemplaza al título.
+        let fin = egui::text::CCursor::new(r.texto.chars().count());
+        let todo = egui::text::CCursorRange::two(egui::text::CCursor::new(0), fin);
+        let mut estado = egui::text_edit::TextEditState::default();
+        estado.cursor.set_char_range(Some(todo));
+        estado.store(ui.ctx(), id);
+        return None;
+    }
+    campo
+        .lost_focus()
+        .then(|| !ui.input(|i| i.key_pressed(egui::Key::Escape)))
+}
+
+/// El programa está en una lista como `msedge, node`, con o sin su extensión.
+fn esta_en_lista(lista: &str, programa: &str) -> bool {
+    let limpiar = |nombre: &str| {
+        let nombre = nombre.trim().to_lowercase();
+        nombre
+            .strip_suffix(".exe")
+            .map(str::to_owned)
+            .unwrap_or(nombre)
+    };
+    let programa = limpiar(programa);
+    lista
+        .split(',')
+        .map(limpiar)
+        .any(|p| !p.is_empty() && p == programa)
 }
 
 /// Lo que se puede pulsar en la barra de estado.
@@ -3031,6 +3269,16 @@ fn bordes_de_ventana(ui: &mut egui::Ui, paleta: &tema::Paleta) {
 #[cfg(test)]
 mod pruebas {
     use super::*;
+
+    #[test]
+    fn solo_se_cierran_sin_preguntar_los_programas_apuntados() {
+        let lista = " MSEdge , node.exe,";
+        assert!(esta_en_lista(lista, "msedge.exe"));
+        assert!(esta_en_lista(lista, "node"));
+        assert!(!esta_en_lista(lista, "nodemon"));
+        assert!(!esta_en_lista(lista, ""));
+        assert!(!esta_en_lista("", "node"));
+    }
 
     #[test]
     fn arrastrar_una_pestana_la_deja_en_su_nuevo_lugar() {

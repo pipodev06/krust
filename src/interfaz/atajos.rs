@@ -11,6 +11,8 @@ use super::disposicion::{Direccion, Eje};
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Orden {
     NuevaPestana,
+    /// Vuelve a abrir la última pestaña cerrada.
+    Reabrir,
     Dividir(Eje),
     CerrarPanel,
     PestanaSiguiente,
@@ -60,7 +62,8 @@ const fn d(nombre: &'static str, atajo: &'static str, orden: Orden) -> Definicio
 }
 
 const DEFINICIONES: &[Definicion] = &[
-    d("nueva_pestana", "ctrl+shift+t", Orden::NuevaPestana),
+    d("nueva_pestana", "ctrl+shift+intro", Orden::NuevaPestana),
+    d("reabrir_pestana", "ctrl+shift+t", Orden::Reabrir),
     d(
         "dividir_derecha",
         "ctrl+shift+d",
@@ -183,6 +186,7 @@ pub fn escribir(m: Modifiers, tecla: Key) -> String {
 fn etiqueta(orden: Orden) -> Option<&'static str> {
     Some(match orden {
         Orden::NuevaPestana => "Nueva pestaña",
+        Orden::Reabrir => "Reabrir la última pestaña cerrada",
         Orden::Dividir(Eje::Horizontal) => "Dividir el panel a la derecha",
         Orden::Dividir(Eje::Vertical) => "Dividir el panel hacia abajo",
         Orden::CerrarPanel => "Cerrar el panel",
@@ -262,6 +266,18 @@ pub fn comandos(personalizados: &BTreeMap<String, String>) -> Vec<(Orden, &'stat
         lista.push((definicion.orden, nombre, mostrar_atajo(atajo)));
     }
     lista
+}
+
+/// Atajo vigente de una orden, para mostrarlo; vacío si no tiene.
+pub fn atajo_de(personalizados: &BTreeMap<String, String>, orden: Orden) -> String {
+    DEFINICIONES
+        .iter()
+        .find(|d| d.orden == orden)
+        .map(|d| {
+            let atajo = personalizados.get(d.nombre).map_or(d.atajo, String::as_str);
+            mostrar_atajo(atajo.trim())
+        })
+        .unwrap_or_default()
 }
 
 /// Interpreta un atajo escrito como `ctrl+shift+t`. Las teclas pueden llevar su nombre

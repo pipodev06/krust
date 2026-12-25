@@ -88,7 +88,8 @@ En el Explorador: clic derecho en una carpeta, «Mostrar más opciones», «Abri
 |---|---|
 | <kbd>Ctrl</kbd>+<kbd>Mayús</kbd>+<kbd>P</kbd> | Paleta con todos los comandos |
 | <kbd>Ctrl</kbd>+<kbd>Mayús</kbd>+<kbd>B</kbd> | Panel lateral |
-| <kbd>Ctrl</kbd>+<kbd>Mayús</kbd>+<kbd>T</kbd> / <kbd>W</kbd> | Nueva pestaña / cerrar panel |
+| <kbd>Ctrl</kbd>+<kbd>Mayús</kbd>+<kbd>Intro</kbd> / <kbd>W</kbd> | Nueva pestaña / cerrar panel |
+| <kbd>Ctrl</kbd>+<kbd>Mayús</kbd>+<kbd>T</kbd> | Reabrir la última pestaña cerrada |
 | <kbd>Ctrl</kbd>+<kbd>Mayús</kbd>+<kbd>D</kbd> / <kbd>E</kbd> | Dividir a la derecha / abajo |
 | <kbd>Ctrl</kbd>+<kbd>Mayús</kbd>+<kbd>N</kbd> | Mover la pestaña a una ventana nueva |
 | <kbd>Ctrl</kbd>+<kbd>Mayús</kbd>+<kbd>A</kbd> | Ir al agente de IA que terminó o pide permiso |
