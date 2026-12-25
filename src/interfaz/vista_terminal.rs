@@ -76,13 +76,38 @@ fn resolver(color: Color, predeterminado: Color32, paleta: &Paleta) -> Color32 {
     }
 }
 
+/// Cuánto se distinguen dos colores, según WCAG: de 1 (iguales) a 21 (blanco y negro).
+fn contraste(uno: Color32, otro: Color32) -> f32 {
+    let luz = |color: Color32| {
+        let c = egui::Rgba::from(color);
+        0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b() + 0.05
+    };
+    let (a, b) = (luz(uno), luz(otro));
+    a.max(b) / a.min(b)
+}
+
 /// Colores finales de un estilo: (texto, fondo). El fondo es `None` si es el del tema.
+///
+/// Si el programa solo eligió el fondo, como las carpetas de `dir`, el texto del tema puede no
+/// leerse encima: se usa blanco o negro.
 fn colores_de(estilo: Estilo, paleta: &Paleta) -> (Color32, Option<Color32>) {
-    let texto = resolver(estilo.primer_plano, paleta.texto, paleta);
+    let mut texto = resolver(estilo.primer_plano, paleta.texto, paleta);
     let fondo = match estilo.fondo {
         Color::Predeterminado => None,
         otro => Some(resolver(otro, paleta.fondo, paleta)),
     };
+    if let Some(fondo) = fondo
+        && estilo.primer_plano == Color::Predeterminado
+        && !estilo.tiene(atributo::INVERSO)
+        && contraste(texto, fondo) < 4.5
+    {
+        let negro_gana = contraste(Color32::BLACK, fondo) >= contraste(Color32::WHITE, fondo);
+        texto = if negro_gana {
+            Color32::BLACK
+        } else {
+            Color32::WHITE
+        };
+    }
     let (mut texto, fondo) = if estilo.tiene(atributo::INVERSO) {
         (fondo.unwrap_or(paleta.fondo), Some(texto))
     } else {
@@ -97,12 +122,7 @@ fn colores_de(estilo: Estilo, paleta: &Paleta) -> (Color32, Option<Color32>) {
 /// El texto se distingue del fondo. Un programa puede esconder lo que escribe dándole su color.
 pub(super) fn se_lee(estilo: Estilo, paleta: &Paleta) -> bool {
     let (texto, fondo) = colores_de(estilo, paleta);
-    let luz = |color: Color32| {
-        let c = egui::Rgba::from(color);
-        0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b() + 0.05
-    };
-    let (a, b) = (luz(texto), luz(fondo.unwrap_or(paleta.fondo)));
-    a.max(b) / a.min(b) >= 1.5
+    contraste(texto, fondo.unwrap_or(paleta.fondo)) >= 1.5
 }
 
 /// Dibuja la grilla ocupando todo el espacio disponible y devuelve cuántas
@@ -308,12 +328,12 @@ pub fn dibujar(
                 ),
                 Vec2::new(ancho, alto_celda),
             );
-            let color = if r.actual {
-                paleta.advertencia.gamma_multiply(0.7)
-            } else {
-                paleta.advertencia.gamma_multiply(0.3)
-            };
-            pintor.rect_filled(rect, 2.0, color);
+            // Va encima del texto: un relleno más fuerte lo taparía. La actual lleva borde.
+            pintor.rect_filled(rect, 2.0, paleta.advertencia.gamma_multiply(0.3));
+            if r.actual {
+                let borde = Stroke::new(2.0, paleta.advertencia);
+                pintor.rect_stroke(rect, 2.0, borde, egui::StrokeKind::Outside);
+            }
         }
     }
 

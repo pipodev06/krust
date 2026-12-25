@@ -1,0 +1,277 @@
+//! Diálogos para agregar, editar y quitar servidores SSH.
+
+use std::path::{Path, PathBuf};
+
+use eframe::egui;
+
+use super::ajustes::selector_de_color;
+use super::dialogo;
+use super::tema;
+use crate::configuracion::servidores::{self, PUERTO_SSH, Servidor};
+
+const ANCHO: f32 = 260.0;
+
+/// Lo que se pide sobre un servidor desde el panel lateral.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Orden {
+    Nuevo,
+    Editar,
+    Duplicar,
+    Probar,
+    /// Poner su llave en el servidor.
+    Instalar,
+    /// Poner o cambiar la clave de su llave.
+    Clave,
+    Quitar,
+}
+
+pub enum Dialogo {
+    Editar(Box<Edicion>),
+    Quitar(String),
+}
+
+pub struct Edicion {
+    /// Nombre con el que está guardado; ninguno si es nuevo.
+    original: Option<String>,
+    servidor: Servidor,
+    destino: String,
+    con_llave: bool,
+    instalar: bool,
+    llaves: Vec<PathBuf>,
+    /// Nombres de los demás perfiles.
+    ocupados: Vec<String>,
+    error: Option<String>,
+}
+
+pub enum Resultado {
+    Abierto,
+    Cerrar,
+    Guardar {
+        original: Option<String>,
+        servidor: Servidor,
+        instalar: bool,
+    },
+    Quitar(String),
+}
+
+impl Dialogo {
+    pub fn editar(original: Option<String>, servidor: Servidor, ocupados: Vec<String>) -> Self {
+        Self::Editar(Box::new(Edicion {
+            destino: servidor.destino.clone(),
+            con_llave: original.is_none() || !servidor.llave.is_empty(),
+            instalar: original.is_none(),
+            llaves: servidores::llaves_del_equipo(),
+            original,
+            servidor,
+            ocupados,
+            error: None,
+        }))
+    }
+
+    pub fn mostrar(&mut self, ctx: &egui::Context, zona: egui::Rect) -> Resultado {
+        match self {
+            Self::Editar(edicion) => edicion.mostrar(ctx, zona),
+            Self::Quitar(nombre) => {
+                let titulo = format!("¿Quitar «{nombre}»?");
+                let dialogo = dialogo::Dialogo {
+                    titulo: &titulo,
+                    aceptar: "Quitar",
+                    peligro: true,
+                    ..Default::default()
+                };
+                match dialogo.mostrar(ctx, zona, |ui| {
+                    ui.label("Sale de la lista. El servidor y la llave no se tocan.");
+                }) {
+                    None => Resultado::Abierto,
+                    Some(false) => Resultado::Cerrar,
+                    Some(true) => Resultado::Quitar(std::mem::take(nombre)),
+                }
+            }
+        }
+    }
+}
+
+impl Edicion {
+    fn mostrar(&mut self, ctx: &egui::Context, zona: egui::Rect) -> Resultado {
+        let mut leido = self.servidor.clone();
+        leido.poner_destino(&self.destino);
+        leido.nombre = leido.nombre.trim().to_owned();
+        if leido.nombre.is_empty() {
+            leido.nombre.clone_from(&leido.destino);
+        }
+        let error_de_destino = leido.error_de_destino();
+        let repetido = self
+            .ocupados
+            .iter()
+            .any(|n| n.to_lowercase() == leido.nombre.to_lowercase());
+        let nuevo = self.original.is_none();
+        let instalar = self.con_llave && self.instalar;
+        let dialogo = dialogo::Dialogo {
+            titulo: if nuevo {
+                "Nuevo servidor SSH"
+            } else {
+                "Editar servidor SSH"
+            },
+            clave: "servidor",
+            aceptar: if instalar {
+                "Guardar y conectar"
+            } else {
+                "Guardar"
+            },
+            listo: error_de_destino.is_none() && !repetido,
+            ancho: 420.0,
+            ..Default::default()
+        };
+        let decision = dialogo.mostrar(ctx, zona, |ui| {
+            ui.add_space(4.0);
+            egui::Grid::new("servidor_ssh")
+                .num_columns(2)
+                .spacing([16.0, 10.0])
+                .show(ui, |ui| self.campos(ui, error_de_destino, repetido));
+            if let Some(error) = &self.error {
+                ui.add_space(4.0);
+                ui.colored_label(ui.visuals().error_fg_color, error.as_str());
+            }
+        });
+        match decision {
+            None => return Resultado::Abierto,
+            Some(false) => return Resultado::Cerrar,
+            Some(true) => {}
+        }
+        if !self.con_llave {
+            leido.llave = String::new();
+        } else if self.usa_la_de_krust() {
+            match servidores::crear_llave() {
+                Ok(ruta) => leido.llave = ruta.to_string_lossy().into_owned(),
+                Err(error) => {
+                    self.error = Some(error);
+                    return Resultado::Abierto;
+                }
+            }
+        }
+        Resultado::Guardar {
+            original: self.original.clone(),
+            servidor: leido,
+            instalar,
+        }
+    }
+
+    fn campos(&mut self, ui: &mut egui::Ui, error_de_destino: Option<&str>, repetido: bool) {
+        ui.label("Servidor");
+        ui.vertical(|ui| {
+            let campo = ui.add(
+                egui::TextEdit::singleline(&mut self.destino)
+                    .hint_text("usuario@192.168.1.10")
+                    .desired_width(ANCHO),
+            );
+            if ui.memory(|m| m.focused().is_none()) {
+                campo.request_focus();
+            }
+            if campo.changed() {
+                // El puerto escrito aquí se ve en su campo.
+                let mut leido = self.servidor.clone();
+                leido.poner_destino(&self.destino);
+                self.servidor.puerto = leido.puerto;
+            }
+            if let Some(error) = error_de_destino.filter(|_| !self.destino.trim().is_empty()) {
+                ui.colored_label(ui.visuals().warn_fg_color, error);
+            } else if !self.destino.trim().is_empty() && !self.destino.contains('@') {
+                ui.weak("Sin usuario se usa el de este equipo.");
+            }
+        });
+        ui.end_row();
+
+        ui.label("Nombre");
+        ui.vertical(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.servidor.nombre)
+                    .hint_text("El del servidor, si lo dejas vacío")
+                    .desired_width(ANCHO),
+            );
+            if repetido {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    "Ya hay un perfil con ese nombre.",
+                );
+            }
+        });
+        ui.end_row();
+
+        ui.label("Puerto");
+        let mut puerto = match self.servidor.puerto {
+            0 => PUERTO_SSH,
+            otro => otro,
+        };
+        if ui
+            .add(egui::DragValue::new(&mut puerto).range(1..=u16::MAX))
+            .changed()
+        {
+            self.servidor.puerto = puerto;
+        }
+        ui.end_row();
+
+        ui.label("Entrar con");
+        ui.vertical(|ui| {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.con_llave, true, "Llave");
+                ui.selectable_value(&mut self.con_llave, false, "Contraseña");
+            });
+            if !self.con_llave {
+                ui.weak("La pide al conectar. Krust no la guarda.");
+                return;
+            }
+            self.elegir_llave(ui);
+            ui.checkbox(&mut self.instalar, "Instalarla ahora en el servidor");
+            if self.instalar {
+                ui.weak("Pide la contraseña una última vez. Para Linux y macOS.");
+            }
+        });
+        ui.end_row();
+
+        ui.label("Color de pestaña");
+        let base = tema::paleta_actual(ui.ctx()).peligro;
+        selector_de_color(ui, &mut self.servidor.color, base);
+        ui.end_row();
+    }
+
+    fn usa_la_de_krust(&self) -> bool {
+        self.servidor.llave.is_empty()
+            || servidores::llave_de_krust().is_some_and(|r| r == Path::new(&self.servidor.llave))
+    }
+
+    fn elegir_llave(&mut self, ui: &mut egui::Ui) {
+        let nombre_de = |ruta: &Path| {
+            ruta.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        };
+        const DE_KRUST: &str = "La de Krust (recomendada)";
+        let actual = if self.usa_la_de_krust() {
+            DE_KRUST.to_owned()
+        } else {
+            nombre_de(Path::new(&self.servidor.llave))
+        };
+        let de_krust = servidores::llave_de_krust();
+        egui::ComboBox::from_id_salt("llave_ssh")
+            .selected_text(actual)
+            .width(ANCHO)
+            .show_ui(ui, |ui| {
+                if ui
+                    .selectable_label(self.usa_la_de_krust(), DE_KRUST)
+                    .on_hover_text("Se crea sola la primera vez")
+                    .clicked()
+                {
+                    self.servidor.llave = String::new();
+                }
+                for ruta in self.llaves.iter().filter(|r| de_krust.as_ref() != Some(r)) {
+                    let texto = ruta.to_string_lossy();
+                    if ui
+                        .selectable_label(self.servidor.llave == texto, nombre_de(ruta))
+                        .clicked()
+                    {
+                        self.servidor.llave = texto.into_owned();
+                    }
+                }
+            });
+    }
+}

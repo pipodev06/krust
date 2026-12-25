@@ -1,6 +1,7 @@
 //! Configuración del usuario: un archivo TOML en la carpeta de configuración del sistema.
 
 pub mod prompt;
+pub mod servidores;
 pub mod ssh;
 
 use std::collections::BTreeMap;
@@ -9,6 +10,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::terminal::grilla::FormaCursor;
+use servidores::Servidor;
 
 /// Con qué habla una terminal.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -209,6 +211,8 @@ pub struct Configuracion {
     pub shell: String,
     /// Perfiles de terminal. Vacío: se detectan los instalados en el equipo.
     pub perfiles: Vec<Perfil>,
+    /// Servidores SSH agregados desde el panel lateral. Van después de los perfiles.
+    pub servidores: Vec<Servidor>,
     /// Nombre del perfil que abre «nueva pestaña»; vacío o desconocido: el primero.
     pub perfil_predeterminado: String,
     /// Programa para abrir rutas con Ctrl+clic, con `{archivo}`, `{linea}` y `{columna}`.
@@ -287,6 +291,7 @@ impl Default for Configuracion {
             panel_lateral: false,
             reflujo_lineas: true,
             ssh_desde_config: true,
+            servidores: Vec::new(),
             atajos: BTreeMap::new(),
             integracion_shell: true,
             usar_starship: true,
@@ -385,7 +390,7 @@ editor = \"\"
 #   argumentos = [\"-NoLogo\"]
 #   directorio = \"D:/projects\"
 #   color = \"#ef4444\"      # franja de color en la pestaña
-# Un servidor por SSH: programa = \"ssh\", argumentos = [\"usuario@servidor\"].
+# Los servidores SSH se agregan en el panel lateral, vista «Perfiles»; quedan en [[servidores]].
 # Un servidor telnet (no cifra): conexion = \"telnet\", destino = \"192.168.1.1\", puerto = 23.
 # Un puerto serie: conexion = \"serie\", destino = \"COM3\", velocidad = 9600.
 # Los hosts de ~/.ssh/config se agregan solos; desactívalo con ssh_desde_config = false.
@@ -432,6 +437,11 @@ impl Configuracion {
             lista.extend(perfiles_detectados());
             lista
         };
+        for servidor in &self.servidores {
+            if !lista.iter().any(|p| p.nombre == servidor.nombre) {
+                lista.push(servidor.perfil());
+            }
+        }
         if self.ssh_desde_config {
             lista.extend(perfiles_ssh(&lista));
         }
@@ -488,6 +498,20 @@ impl Configuracion {
                 return Err(format!(
                     "Configuración inválida: el color «{}» del perfil «{}» no es #rrggbb.",
                     perfil.color, perfil.nombre
+                ));
+            }
+        }
+        for servidor in &configuracion.servidores {
+            if let Some(error) = servidor.error_de_destino() {
+                return Err(format!(
+                    "Configuración inválida: servidor «{}». {error}",
+                    servidor.nombre
+                ));
+            }
+            if !servidor.color.is_empty() && !crate::interfaz::es_color_valido(&servidor.color) {
+                return Err(format!(
+                    "Configuración inválida: el color «{}» del servidor «{}» no es #rrggbb.",
+                    servidor.color, servidor.nombre
                 ));
             }
         }

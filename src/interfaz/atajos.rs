@@ -176,6 +176,16 @@ pub fn vigente<'a>(personalizados: &'a BTreeMap<String, String>, accion: &Accion
         .trim()
 }
 
+/// `texto` con el atajo de esa acción entre paréntesis, si tiene.
+pub fn con_atajo(personalizados: &BTreeMap<String, String>, nombre: &str, texto: &str) -> String {
+    let acciones = acciones();
+    let accion = acciones.iter().find(|a| a.nombre == nombre);
+    match accion.map_or("", |a| vigente(personalizados, a)) {
+        "" => texto.to_owned(),
+        teclas => format!("{texto} ({})", mostrar_atajo(teclas)),
+    }
+}
+
 /// Escribe una combinación de teclas como la entiende `parsear`.
 pub fn escribir(m: Modifiers, tecla: Key) -> String {
     let mut texto = String::new();

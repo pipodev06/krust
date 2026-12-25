@@ -86,7 +86,8 @@ pub enum ModoRaton {
     Movimiento,
 }
 
-/// Una coincidencia de búsqueda: línea absoluta, columna de inicio y ancho en celdas.
+/// Una coincidencia de búsqueda: línea absoluta, columna de inicio y ancho en celdas. Si el ancho
+/// no cabe en la línea, sigue en la siguiente.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Coincidencia {
     pub linea: usize,
@@ -343,40 +344,41 @@ impl Grilla {
         } else {
             0
         };
-        // De abajo hacia arriba: si hay demasiadas, se conservan las más recientes.
-        for absoluta in (desde..self.historial.len() + self.filas).rev() {
+        // De abajo hacia arriba: si hay demasiadas, se conservan las más recientes. Las filas que el
+        // ancho partió se leen juntas, para encontrar lo que quedó entre dos.
+        let mut hasta = self.historial.len() + self.filas;
+        while hasta > desde && encontradas.len() < MAX_COINCIDENCIAS {
+            let mut primera = hasta - 1;
+            while primera > desde && self.fila_envuelta(primera - 1) {
+                primera -= 1;
+            }
+            // Letras con su sitio: la segunda celda de un carácter ancho no cuenta.
+            let mut letras: Vec<(char, usize)> = Vec::new();
+            for absoluta in primera..hasta {
+                let base = (absoluta - primera) * self.columnas;
+                let celdas = self.linea(absoluta).unwrap_or_default();
+                letras.extend(
+                    celdas
+                        .iter()
+                        .take(self.columnas)
+                        .enumerate()
+                        .filter(|(_, c)| c.caracter != CONTINUACION)
+                        .map(|(i, c)| (plegar(c.caracter, distinguir), base + i)),
+                );
+            }
             let en_esta_linea = encontradas.len();
-            let Some(celdas) = self.linea(absoluta) else {
-                continue;
-            };
-            // Letras con su columna: la segunda celda de un carácter ancho no cuenta.
-            let letras: Vec<(char, usize)> = celdas
-                .iter()
-                .enumerate()
-                .filter(|(_, c)| c.caracter != CONTINUACION)
-                .map(|(i, c)| (plegar(c.caracter, distinguir), i))
-                .collect();
             let mut i = 0;
             while i + n <= letras.len() {
-                if letras[i..i + n]
-                    .iter()
-                    .map(|l| l.0)
-                    .eq(buscado.iter().copied())
-                {
-                    let columna = letras[i].1;
+                let hallada = letras[i..i + n].iter().map(|l| l.0);
+                if hallada.eq(buscado.iter().copied()) {
+                    let inicio = letras[i].1;
+                    // Llega hasta la letra siguiente, así un carácter ancho entra completo.
                     let ultima = letras[i + n - 1].1;
-                    let ancho = if celdas
-                        .get(ultima + 1)
-                        .is_some_and(|c| c.caracter == CONTINUACION)
-                    {
-                        2
-                    } else {
-                        1
-                    };
+                    let fin = letras.get(i + n).map_or(ultima + 1, |l| l.1);
                     encontradas.push(Coincidencia {
-                        linea: absoluta,
-                        columna,
-                        largo: ultima + ancho - columna,
+                        linea: primera + inicio / self.columnas,
+                        columna: inicio % self.columnas,
+                        largo: fin.min(ultima + 2) - inicio,
                     });
                     i += n;
                 } else {
@@ -384,11 +386,9 @@ impl Grilla {
                 }
             }
             encontradas[en_esta_linea..].reverse();
-            if encontradas.len() >= MAX_COINCIDENCIAS {
-                encontradas.truncate(MAX_COINCIDENCIAS);
-                break;
-            }
+            hasta = primera;
         }
+        encontradas.truncate(MAX_COINCIDENCIAS);
         encontradas.reverse();
         encontradas
     }
@@ -1345,6 +1345,17 @@ mod pruebas {
         g.mostrar_linea(0);
         assert!(g.desplazamiento() > 0);
         assert!(g.fila_visible_de(0).is_some());
+    }
+
+    #[test]
+    fn busca_lo_que_el_ancho_partio_en_dos_filas() {
+        let mut g = Grilla::con_limite(5, 4, 100);
+        escribir(&mut g, "abcdefgh\nde");
+        let halladas = g.buscar("def", false);
+        assert_eq!(halladas.len(), 1);
+        let c = halladas[0];
+        assert_eq!((c.linea, c.columna, c.largo), (0, 3, 3));
+        assert!(g.buscar("ghde", false).is_empty(), "son líneas distintas");
     }
 
     #[test]

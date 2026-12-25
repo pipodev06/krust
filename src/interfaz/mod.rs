@@ -26,6 +26,7 @@ mod panel;
 mod pegado;
 mod proyectos;
 mod raton;
+mod servidores;
 pub mod tema;
 mod ventanas;
 mod visor;
@@ -43,6 +44,7 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 
 use crate::argumentos::Argumentos;
+use crate::configuracion::servidores::Servidor;
 use crate::configuracion::{AnchoPestanas, Conexion, Configuracion, Perfil, falta_powershell_7};
 use crate::proyectos::Proyecto;
 use crate::riesgos;
@@ -195,6 +197,9 @@ pub struct AplicacionKrust {
     /// Proyectos guardados, leídos al abrir la paleta o el menú de perfiles.
     proyectos: Vec<Proyecto>,
     dialogo_proyecto: Option<proyectos::Dialogo>,
+    dialogo_servidor: Option<servidores::Dialogo>,
+    /// Prueba de acceso a un servidor; su dato es el resultado.
+    prueba_ssh: Option<Consulta<String>>,
     /// Programas que cuelgan de los shells al pedir cerrar, para mostrarlos en el aviso.
     en_uso: Vec<EnUso>,
     /// La confirmación pendiente es de una pestaña que no se ve.
@@ -400,6 +405,8 @@ impl AplicacionKrust {
             monitor: monitor::Monitor::default(),
             proyectos: Vec::new(),
             dialogo_proyecto: None,
+            dialogo_servidor: None,
+            prueba_ssh: None,
             en_uso: Vec::new(),
             confirmacion_oculta: false,
             cerrada: false,
@@ -1570,6 +1577,116 @@ impl AplicacionKrust {
         self.dialogo_proyecto = None;
     }
 
+    fn atender_servidor(&mut self, ctx: &egui::Context, orden: servidores::Orden, nombre: &str) {
+        use servidores::{Dialogo, Orden};
+        let guardado = self.configuracion.servidores.iter();
+        let servidor = guardado.clone().find(|s| s.nombre == nombre).cloned();
+        let mut ocupados: Vec<String> = self.perfiles().iter().map(|p| p.nombre.clone()).collect();
+        if orden == Orden::Nuevo {
+            self.dialogo_servidor = Some(Dialogo::editar(None, Servidor::default(), ocupados));
+            return;
+        }
+        let Some(mut servidor) = servidor else {
+            return;
+        };
+        match orden {
+            Orden::Nuevo => {}
+            Orden::Editar => {
+                ocupados.retain(|n| n != nombre);
+                let original = Some(nombre.to_owned());
+                self.dialogo_servidor = Some(Dialogo::editar(original, servidor, ocupados));
+            }
+            Orden::Duplicar => {
+                servidor.nombre = format!("{nombre} (copia)");
+                self.dialogo_servidor = Some(Dialogo::editar(None, servidor, ocupados));
+            }
+            Orden::Quitar => self.dialogo_servidor = Some(Dialogo::Quitar(nombre.to_owned())),
+            Orden::Probar => {
+                self.mostrar_nota(ctx, &format!("Probando {nombre}…"));
+                self.prueba_ssh = Some(Consulta::nueva(ctx, move || Some(servidor.probar())));
+            }
+            Orden::Instalar => self.instalar_llave(ctx, &servidor),
+            Orden::Clave => {
+                let perfil = Perfil {
+                    nombre: "Clave de la llave".to_owned(),
+                    programa: "ssh-keygen".to_owned(),
+                    argumentos: vec!["-p".to_owned(), "-f".to_owned(), servidor.llave],
+                    ..Perfil::default()
+                };
+                self.agregar_pestana(ctx, perfil, None);
+                self.mostrar_nota(ctx, "Al terminar, la pestaña se cierra sola.");
+            }
+        }
+    }
+
+    fn instalar_llave(&mut self, ctx: &egui::Context, servidor: &Servidor) {
+        match servidor.perfil_de_instalacion() {
+            Ok(perfil) => self.agregar_pestana(ctx, perfil, None),
+            Err(error) => self.aviso = Some(error),
+        }
+    }
+
+    fn mostrar_dialogo_servidor(&mut self, ctx: &egui::Context, zona: egui::Rect) {
+        if let Some(texto) = self.prueba_ssh.as_mut().and_then(Consulta::tomar) {
+            self.prueba_ssh = None;
+            self.mostrar_nota(ctx, &texto.unwrap_or_default());
+        }
+        let Some(dialogo) = &mut self.dialogo_servidor else {
+            return;
+        };
+        match dialogo.mostrar(ctx, zona) {
+            servidores::Resultado::Abierto => return,
+            servidores::Resultado::Cerrar => {}
+            servidores::Resultado::Guardar {
+                original,
+                servidor,
+                instalar,
+            } => {
+                let nuevo = servidor.clone();
+                let guardado = self.cambiar_servidores(ctx, |c| {
+                    let anterior = original.as_deref().unwrap_or_default();
+                    if original.is_some() && c.perfil_predeterminado == anterior {
+                        c.perfil_predeterminado.clone_from(&nuevo.nombre);
+                    }
+                    let lugar = c.servidores.iter().position(|s| s.nombre == anterior);
+                    match lugar.filter(|_| original.is_some()) {
+                        Some(lugar) => c.servidores[lugar] = nuevo,
+                        None => c.servidores.push(nuevo),
+                    }
+                });
+                if guardado && instalar {
+                    self.instalar_llave(ctx, &servidor);
+                }
+            }
+            servidores::Resultado::Quitar(nombre) => {
+                self.cambiar_servidores(ctx, |c| c.servidores.retain(|s| s.nombre != nombre));
+            }
+        }
+        self.dialogo_servidor = None;
+    }
+
+    /// Cambia los servidores y guarda. `false` si no se pudo.
+    fn cambiar_servidores(
+        &mut self,
+        ctx: &egui::Context,
+        cambio: impl FnOnce(&mut Configuracion),
+    ) -> bool {
+        // Lo que Ajustes tenga a medias va antes: si no, al guardarse borraría este cambio.
+        self.terminar_ajustes(ctx);
+        let mut nueva = self.configuracion.clone();
+        cambio(&mut nueva);
+        match nueva.guardar() {
+            Ok(()) => {
+                self.aplicar_configuracion(ctx, nueva);
+                true
+            }
+            Err(error) => {
+                self.aviso = Some(error);
+                false
+            }
+        }
+    }
+
     /// Cambia de lugar la pestaña `indice` (-1 a la izquierda, 1 a la derecha); la activa la sigue.
     fn mover_pestana(&mut self, indice: usize, paso: i8) {
         let destino = indice as isize + isize::from(paso);
@@ -1705,7 +1822,11 @@ impl AplicacionKrust {
                     ui.set_min_width(200.0);
                     for (i, perfil) in perfiles.iter().enumerate() {
                         let atajo = if i < 9 {
-                            format!("   Ctrl+Mayús+{}", i + 1)
+                            atajos::con_atajo(
+                                &self.configuracion.atajos,
+                                &format!("perfil_{}", i + 1),
+                                "  ",
+                            )
                         } else {
                             String::new()
                         };
@@ -2048,9 +2169,10 @@ impl AplicacionKrust {
                     p.agente.as_mut().map(|a| (a, carpeta))
                 });
                 let otras = &self.agentes_de_otras;
-                salida = self
-                    .lateral
-                    .mostrar(ui, paleta, &filas, otras, agente, &perfiles);
+                let propios = &self.configuracion.servidores;
+                salida =
+                    self.lateral
+                        .mostrar(ui, paleta, &filas, otras, agente, (&perfiles, propios));
             });
         // Los estados cambian con el tiempo (silencio, permisos): se vuelve a mirar cada segundo.
         ctx.request_repaint_after(std::time::Duration::from_secs(1));
@@ -2100,6 +2222,9 @@ impl AplicacionKrust {
             }
             Some(lateral::Salida::Abrir(destino)) => {
                 self.abrir_destino(ctx, destino);
+            }
+            Some(lateral::Salida::Servidor(orden, nombre)) => {
+                self.atender_servidor(ctx, orden, &nombre);
             }
             Some(lateral::Salida::AbrirFuera(destino)) => self.abrir_fuera(&destino),
             Some(lateral::Salida::AbrirEn(editor, ruta, linea)) => {
@@ -2509,7 +2634,11 @@ impl AplicacionKrust {
                         egui::FontId::proportional(16.0),
                         paleta.texto_tenue,
                     );
-                    let resp = resp.on_hover_text("Ajustes (Ctrl+,)");
+                    let resp = resp.on_hover_text(atajos::con_atajo(
+                        &self.configuracion.atajos,
+                        "ajustes",
+                        "Ajustes",
+                    ));
                     if resp.clicked() {
                         accion = Some(Accion::Ajustes);
                     }
@@ -2526,7 +2655,14 @@ impl AplicacionKrust {
                         egui::FontId::proportional(16.0),
                         paleta.texto_tenue,
                     );
-                    if resp.on_hover_text("Monitor (Ctrl+Mayús+M)").clicked() {
+                    if resp
+                        .on_hover_text(atajos::con_atajo(
+                            &self.configuracion.atajos,
+                            "monitor",
+                            "Monitor",
+                        ))
+                        .clicked()
+                    {
                         accion = Some(Accion::Monitor);
                     }
 
@@ -2548,7 +2684,14 @@ impl AplicacionKrust {
                         egui::FontId::proportional(16.0),
                         paleta.texto_tenue,
                     );
-                    if resp.on_hover_text("Panel lateral (Ctrl+Mayús+B)").clicked() {
+                    if resp
+                        .on_hover_text(atajos::con_atajo(
+                            &self.configuracion.atajos,
+                            "panel_lateral",
+                            "Panel lateral",
+                        ))
+                        .clicked()
+                    {
                         accion = Some(Accion::Lateral);
                     }
 
@@ -2774,6 +2917,7 @@ impl AplicacionKrust {
             && self.paleta_comandos.is_none()
             && self.renombrando.is_none()
             && self.dialogo_proyecto.is_none()
+            && self.dialogo_servidor.is_none()
             && self.pegado_en_duda().is_none()
             && !self.hay_confirmacion_a_la_vista()
             && !self.ver_actualizacion
@@ -2868,7 +3012,11 @@ impl AplicacionKrust {
 
         if ampliado.is_some() {
             let galeria = ui.painter().layout_no_wrap(
-                "Panel ampliado · Ctrl+Mayús+Z para restaurar".to_owned(),
+                atajos::con_atajo(
+                    &self.configuracion.atajos,
+                    "ampliar_panel",
+                    "Panel ampliado",
+                ),
                 egui::FontId::proportional(12.0),
                 paleta.texto,
             );
@@ -3002,6 +3150,7 @@ impl AplicacionKrust {
             || self.paleta_comandos.is_some()
             || self.renombrando.is_some()
             || self.dialogo_proyecto.is_some()
+            || self.dialogo_servidor.is_some()
             || self.lateral.hay_diferencia();
         let ajustes_abiertos = de_la_pestana || de_la_ventana;
         // Mientras se graba un atajo en Ajustes, las teclas son para él.
@@ -3132,6 +3281,7 @@ impl AplicacionKrust {
         }
         self.mostrar_paleta(&ctx);
         self.mostrar_dialogo_proyecto(&ctx, zonas.ventana);
+        self.mostrar_dialogo_servidor(&ctx, zonas.ventana);
         self.mostrar_pegado_en_duda(&ctx, zonas.pestana);
         let editor_propio = !self.configuracion.editor.trim().is_empty();
         let salida = self.lateral.mostrar_diferencia(&ctx, paleta, editor_propio);
@@ -3370,12 +3520,17 @@ fn cargar_fuente(ctx: &egui::Context, ruta: &str) -> Option<String> {
 fn titulo_panel(panel: &Panel) -> String {
     if !panel.grilla.directorio.is_empty() {
         carpeta_corta(&panel.grilla.directorio)
-    } else if !panel.grilla.titulo.is_empty() {
-        nombre_corto(&panel.grilla.titulo)
-    } else if panel.perfil.es_remoto() {
-        panel.perfil.nombre.clone()
     } else {
-        "Terminal".to_owned()
+        let titulo = nombre_corto(&panel.grilla.titulo);
+        // Windows pone de título la ruta de `ssh.exe`: el nombre del servidor dice más.
+        let sin_titulo = titulo.is_empty() || titulo.eq_ignore_ascii_case("ssh");
+        if sin_titulo && panel.perfil.es_remoto() {
+            panel.perfil.nombre.clone()
+        } else if titulo.is_empty() {
+            "Terminal".to_owned()
+        } else {
+            titulo
+        }
     }
 }
 

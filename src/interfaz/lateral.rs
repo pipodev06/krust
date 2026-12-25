@@ -16,7 +16,9 @@ use super::consulta::Consulta;
 use super::enlaces::{self, Destino, Editor};
 use super::explorador::Explorador;
 use super::git;
+use super::servidores;
 use super::tema::Paleta;
+use crate::configuracion::servidores::Servidor;
 use crate::configuracion::{Configuracion, Perfil, ssh};
 use crate::terminal::grilla::Grilla;
 
@@ -129,6 +131,7 @@ pub enum Salida {
     Abrir(Destino),
     /// Con el editor de Ajustes o el programa del sistema, no en el visor.
     AbrirFuera(Destino),
+    Servidor(servidores::Orden, String),
     AbrirEn(Editor, PathBuf, Option<u32>),
     MostrarEnCarpeta(PathBuf),
     NuevaPestana(Perfil),
@@ -223,7 +226,8 @@ impl Lateral {
         }
     }
 
-    /// Dibuja el contenido del panel; devuelve lo que el usuario eligió.
+    /// Dibuja el contenido del panel; devuelve lo que el usuario eligió. De los perfiles, `propios`
+    /// son los servidores que se agregaron en Krust.
     pub fn mostrar(
         &mut self,
         ui: &mut egui::Ui,
@@ -231,7 +235,7 @@ impl Lateral {
         filas: &[FilaSesion],
         otras: &[FilaSesion],
         enfocado: Option<(&mut Agente, String)>,
-        perfiles: &[Perfil],
+        (perfiles, propios): (&[Perfil], &[Servidor]),
     ) -> Option<Salida> {
         let mut salida = None;
         ui.add_space(6.0);
@@ -263,7 +267,7 @@ impl Lateral {
                     }
                 }
                 Vista::Perfiles => {
-                    if let Some(s) = self.perfiles(ui, paleta, perfiles) {
+                    if let Some(s) = self.perfiles(ui, paleta, perfiles, propios) {
                         salida = Some(s);
                     }
                 }
@@ -953,6 +957,7 @@ impl Lateral {
         ui: &mut egui::Ui,
         paleta: &Paleta,
         perfiles: &[Perfil],
+        propios: &[Servidor],
     ) -> Option<Salida> {
         let mut salida = None;
         let ctx = ui.ctx().clone();
@@ -963,11 +968,29 @@ impl Lateral {
                 .iter()
                 .filter(|p| nombre == nombre_de_grupo(p))
                 .collect();
-            if grupo.is_empty() {
+            if grupo.is_empty() && !ssh_grupo {
                 continue;
             }
             ui.add_space(8.0);
-            ui.weak(nombre);
+            ui.horizontal(|ui| {
+                ui.weak(nombre);
+                if ssh_grupo {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let nuevo = format!("{}  Nuevo", egui_phosphor::regular::PLUS);
+                        if ui
+                            .button(nuevo)
+                            .on_hover_text("Agregar un servidor SSH")
+                            .clicked()
+                        {
+                            salida =
+                                Some(Salida::Servidor(servidores::Orden::Nuevo, String::new()));
+                        }
+                    });
+                }
+            });
+            if grupo.is_empty() {
+                ui.weak("Sin servidores.");
+            }
             for perfil in grupo {
                 if ssh_grupo {
                     self.sondear(&ctx, perfil);
@@ -990,8 +1013,26 @@ impl Lateral {
                         resp.on_hover_text(ayuda);
                     }
                     let texto = format!("{}  {}", super::icono_de(perfil), perfil.nombre);
-                    if ui.selectable_label(false, texto).clicked() {
+                    let fila = ui.selectable_label(false, texto);
+                    if fila.clicked() {
                         salida = Some(Salida::NuevaPestana(perfil.clone()));
+                    }
+                    // Los de `~/.ssh/config` se editan en su archivo.
+                    let propio = propios
+                        .iter()
+                        .find(|s| ssh_grupo && s.nombre == perfil.nombre);
+                    let Some(servidor) = propio else {
+                        return;
+                    };
+                    let mut elegida = None;
+                    fila.context_menu(|ui| elegida = menu_de_servidor(ui, servidor));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.menu_button(egui_phosphor::regular::DOTS_THREE, |ui| {
+                            elegida = elegida.or(menu_de_servidor(ui, servidor));
+                        });
+                    });
+                    if let Some(orden) = elegida {
+                        salida = Some(Salida::Servidor(orden, servidor.nombre.clone()));
                     }
                 });
             }
@@ -1001,6 +1042,29 @@ impl Lateral {
         }
         salida
     }
+}
+
+fn menu_de_servidor(ui: &mut egui::Ui, servidor: &Servidor) -> Option<servidores::Orden> {
+    use servidores::Orden;
+    let con_llave = !servidor.llave.is_empty();
+    let opciones = [
+        ("Editar", Orden::Editar, true),
+        ("Duplicar", Orden::Duplicar, true),
+        ("Probar acceso", Orden::Probar, true),
+        ("Instalar la llave", Orden::Instalar, con_llave),
+        ("Cambiar clave de la llave", Orden::Clave, con_llave),
+    ];
+    let mut elegida = None;
+    for (texto, orden, _) in opciones.into_iter().filter(|(.., puede)| *puede) {
+        if ui.button(texto).clicked() {
+            elegida = Some(orden);
+        }
+    }
+    ui.separator();
+    if ui.button("Quitar").clicked() {
+        elegida = Some(Orden::Quitar);
+    }
+    elegida
 }
 
 /// Archivos cambiados. Devuelve el que se eligió.

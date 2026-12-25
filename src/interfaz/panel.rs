@@ -459,7 +459,8 @@ impl Panel {
         self.sesion.is_some()
             && (self.grilla.en_alterna()
                 || self.perfil.es_remoto()
-                || self.ultima_salida.elapsed() < Duration::from_secs(3))
+                || (self.ultima_salida.elapsed() < Duration::from_secs(3)
+                    && !self.grilla.prompt_vacio()))
     }
 
     /// Identificador del proceso del shell, si sigue vivo.

@@ -126,7 +126,7 @@ fn colores_vacios(c: &crate::configuracion::Colores) -> bool {
 }
 
 /// Casilla «cambiar» más botón de color para un campo `#rrggbb` opcional.
-fn selector_de_color(ui: &mut egui::Ui, campo: &mut String, base: egui::Color32) {
+pub fn selector_de_color(ui: &mut egui::Ui, campo: &mut String, base: egui::Color32) {
     ui.horizontal(|ui| {
         let mut activo = !campo.is_empty();
         if ui.checkbox(&mut activo, "Cambiar").changed() {
@@ -1289,6 +1289,7 @@ impl Ajustes {
                 // Los de SSH siguen saliendo de su archivo: copiados, dejarían de actualizarse.
                 let sin_ssh = Configuracion {
                     ssh_desde_config: false,
+                    servidores: Vec::new(),
                     ..self.borrador.clone()
                 };
                 self.borrador.perfiles = sin_ssh.perfiles_disponibles();

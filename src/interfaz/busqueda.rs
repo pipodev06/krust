@@ -84,12 +84,17 @@ impl Busqueda {
         self.coincidencias
             .iter()
             .enumerate()
-            .filter_map(|(i, c)| {
-                grilla.fila_visible_de(c.linea).map(|fila| Resaltado {
-                    fila,
-                    columna: c.columna,
-                    largo: c.largo,
-                    actual: self.actual == Some(i),
+            .flat_map(|(i, c)| {
+                let columnas = grilla.columnas.max(1);
+                let fin = c.columna + c.largo;
+                (0..fin.div_ceil(columnas)).filter_map(move |n| {
+                    let desde = if n == 0 { c.columna } else { 0 };
+                    Some(Resaltado {
+                        fila: grilla.fila_visible_de(c.linea + n)?,
+                        columna: desde,
+                        largo: (fin - n * columnas).min(columnas) - desde,
+                        actual: self.actual == Some(i),
+                    })
                 })
             })
             .collect()
