@@ -21,7 +21,7 @@ use super::vista_terminal::indexado;
 use crate::actualizaciones::{self, Estado, Version};
 use crate::configuracion::{
     AbrirPerfiles, AnchoPestanas, Botones, Colores, Conexion, Configuracion, INSTALAR_POWERSHELL,
-    PERSONALIZADO, Perfil, TamanoInterfaz, Tema, falta_powershell_7,
+    Indicadores, PERSONALIZADO, Perfil, TamanoInterfaz, Tema, falta_powershell_7,
 };
 use crate::terminal::grilla::FormaCursor;
 
@@ -942,6 +942,18 @@ impl Ajustes {
                 });
                 ui.end_row();
 
+                ui.label("Indicadores del Monitor");
+                ui.horizontal(|ui| {
+                    for (valor, nombre) in [
+                        (Indicadores::Tacometro, "Tacómetro"),
+                        (Indicadores::Luces, "Luces"),
+                        (Indicadores::Numero, "Número"),
+                    ] {
+                        ui.selectable_value(&mut self.borrador.indicadores, valor, nombre);
+                    }
+                });
+                ui.end_row();
+
                 ui.label("Fuente");
                 self.elegir_fuente(ui);
                 ui.end_row();
@@ -1010,6 +1022,7 @@ impl Ajustes {
             b.colores = d.colores;
             b.botones = d.botones;
             b.tamano_interfaz = d.tamano_interfaz;
+            b.indicadores = d.indicadores;
             b.fuente = d.fuente;
             b.tamano_fuente = d.tamano_fuente;
             b.interlineado = d.interlineado;

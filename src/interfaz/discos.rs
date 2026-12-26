@@ -3,6 +3,8 @@
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+// En los demás sistemas no se listan discos.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub enum Tipo {
     Fijo,
     Extraible,

@@ -11,6 +11,7 @@ use super::botones::Boton;
 use super::consulta::Consulta;
 use super::dialogo::Dialogo;
 use super::tema::{self, Paleta};
+use crate::configuracion::Indicadores;
 use crate::monitor::{self, Fallo, Medido, Muestra, Uso};
 
 const CADA: Duration = Duration::from_secs(2);
@@ -18,8 +19,8 @@ const CADA: Duration = Duration::from_secs(2);
 const PRIMERA: Duration = Duration::from_millis(500);
 /// Pasado este tiempo sin mirar, se empieza de nuevo.
 const VIEJA: Duration = Duration::from_secs(10);
-/// Con menos alto, la tabla necesita el lugar de los tacómetros.
-const ALTO_CON_TACOMETROS: f32 = 360.0;
+/// Con menos alto, la tabla necesita el lugar de los indicadores.
+const ALTO_CON_INDICADORES: f32 = 360.0;
 
 /// La última medida, en porcentaje del equipo: de todo y de lo que abrió Krust.
 #[derive(Clone, Copy)]
@@ -88,14 +89,20 @@ enum Fila<'a> {
 
 impl Monitor {
     /// `terminales`: proceso principal y nombre de cada una.
-    pub fn mostrar(&mut self, ui: &mut egui::Ui, paleta: &Paleta, terminales: &[(u32, String)]) {
+    pub fn mostrar(
+        &mut self,
+        ui: &mut egui::Ui,
+        paleta: &Paleta,
+        terminales: &[(u32, String)],
+        diseno: Indicadores,
+    ) {
         self.medir(ui.ctx(), terminales);
         let zona = ui.max_rect();
         ui.painter().rect_filled(zona, 0.0, ui.visuals().panel_fill);
         let marco = egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 12));
         marco.show(ui, |ui| {
-            let con_tacometros = zona.height() >= ALTO_CON_TACOMETROS && self.ahora.is_some();
-            self.cabecera(ui, paleta, con_tacometros);
+            let caben = zona.height() >= ALTO_CON_INDICADORES && self.ahora.is_some();
+            self.cabecera(ui, paleta, caben.then_some(diseno));
             ui.add_space(8.0);
             if self.usos.is_empty() {
                 ui.weak("Midiendo…");
@@ -143,7 +150,7 @@ impl Monitor {
         ctx.request_repaint_after(espera.saturating_sub(pasado).max(PRIMERA / 5));
     }
 
-    /// Guarda la última medida para los tacómetros.
+    /// Guarda la última medida para los indicadores.
     fn recordar(&mut self, memoria: Option<(u64, u64)>, terminales: &[(u32, String)]) {
         let duenos = monitor::duenos(&self.usos, terminales);
         let de_krust = || {
@@ -165,7 +172,7 @@ impl Monitor {
     }
 
     /// Procesador y memoria del equipo, uno al lado del otro.
-    fn tacometros(&self, ui: &mut egui::Ui, paleta: &Paleta) {
+    fn indicadores(&self, ui: &mut egui::Ui, paleta: &Paleta, diseno: Indicadores) {
         let Some(ahora) = &self.ahora else {
             return;
         };
@@ -173,8 +180,13 @@ impl Monitor {
         ui.columns(2, |columnas| {
             let [equipo, krust] = ahora.cpu;
             let detalle = [format!("Krust {krust:.0} %")];
-            let cpu = &mut columnas[0];
-            tacometro(cpu, paleta, "Procesador", equipo, [60.0, 85.0], &detalle);
+            let cpu = Medida {
+                titulo: "Procesador",
+                valor: equipo,
+                limites: [60.0, 85.0],
+                detalle: &detalle,
+            };
+            indicador(&mut columnas[0], paleta, diseno, &cpu);
             if let Some((usada, total)) = memoria {
                 let [equipo, krust] = ahora.memoria;
                 let krust = (f64::from(krust) / 100.0 * total as f64) as u64;
@@ -182,18 +194,23 @@ impl Monitor {
                     format!("{} de {}", en_bytes(usada), en_bytes(total)),
                     format!("Krust {}", en_bytes(krust)),
                 ];
-                let memoria = &mut columnas[1];
-                tacometro(memoria, paleta, "Memoria", equipo, [75.0, 90.0], &detalle);
+                let memoria = Medida {
+                    titulo: "Memoria",
+                    valor: equipo,
+                    limites: [75.0, 90.0],
+                    detalle: &detalle,
+                };
+                indicador(&mut columnas[1], paleta, diseno, &memoria);
             }
         });
     }
 
-    fn cabecera(&mut self, ui: &mut egui::Ui, paleta: &Paleta, con_tacometros: bool) {
+    fn cabecera(&mut self, ui: &mut egui::Ui, paleta: &Paleta, diseno: Option<Indicadores>) {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("Monitor").size(18.0));
             ui.add_space(16.0);
-            // Con los tacómetros, ellos llevan estos datos.
-            if !con_tacometros {
+            // Con los indicadores, ellos llevan estos datos.
+            if diseno.is_none() {
                 let cpu: f32 = self.usos.iter().map(|u| u.cpu).sum();
                 let cpu = format!("{:.0} %", cpu.min(100.0));
                 dato(ui, paleta, "Procesador", &cpu);
@@ -208,8 +225,8 @@ impl Monitor {
             }
         });
         ui.add_space(6.0);
-        if con_tacometros {
-            self.tacometros(ui, paleta);
+        if let Some(diseno) = diseno {
+            self.indicadores(ui, paleta, diseno);
             ui.add_space(8.0);
         }
         ui.horizontal(|ui| {
@@ -538,32 +555,44 @@ fn clave(uso: &Uso) -> (u32, u64) {
     (uso.proceso.pid, uso.proceso.inicio)
 }
 
-/// Medio círculo con sus zonas verde, ámbar y roja, como el de un auto. `limites` es dónde empiezan
-/// las dos últimas. El estado también va escrito: el color solo no basta.
-fn tacometro(
-    ui: &mut egui::Ui,
-    paleta: &Paleta,
-    titulo: &str,
+/// Una medida de 0 a 100 con lo que la acompaña.
+struct Medida<'a> {
+    titulo: &'a str,
     valor: f32,
+    /// Dónde empiezan «Alto» y «Saturado».
     limites: [f32; 2],
-    detalle: &[String],
-) {
-    use egui_phosphor::regular as iconos;
-    const RADIO: f32 = 46.0;
-    const GRUESO: f32 = 10.0;
-    let valor = valor.clamp(0.0, 100.0);
-    let zonas = [
-        (0.0, limites[0], paleta.exito),
-        (limites[0], limites[1], paleta.advertencia),
-        (limites[1], 100.0, paleta.peligro),
-    ];
-    let (color, estado) = if valor >= limites[1] {
-        (paleta.peligro, format!("{} Saturado", iconos::WARNING))
-    } else if valor >= limites[0] {
-        (paleta.advertencia, format!("{} Alto", iconos::TREND_UP))
-    } else {
-        (paleta.exito, format!("{} Normal", iconos::CHECK_CIRCLE))
-    };
+    detalle: &'a [String],
+}
+
+impl Medida<'_> {
+    /// Zonas verde, ámbar y roja: desde, hasta y color.
+    fn zonas(&self, paleta: &Paleta) -> [(f32, f32, egui::Color32); 3] {
+        let [alto, saturado] = self.limites;
+        [
+            (0.0, alto, paleta.exito),
+            (alto, saturado, paleta.advertencia),
+            (saturado, 100.0, paleta.peligro),
+        ]
+    }
+
+    /// Color y texto del estado: el color solo no basta.
+    fn estado(&self, paleta: &Paleta) -> (egui::Color32, String) {
+        use egui_phosphor::regular as iconos;
+        if self.valor >= self.limites[1] {
+            (paleta.peligro, format!("{} Saturado", iconos::WARNING))
+        } else if self.valor >= self.limites[0] {
+            (paleta.advertencia, format!("{} Alto", iconos::TREND_UP))
+        } else {
+            (paleta.exito, format!("{} Normal", iconos::CHECK_CIRCLE))
+        }
+    }
+}
+
+/// Lo que se ve de una zona sin encender.
+const APAGADA: f32 = 0.28;
+
+/// Tarjeta de una medida, con el diseño que se eligió en Ajustes.
+fn indicador(ui: &mut egui::Ui, paleta: &Paleta, diseno: Indicadores, medida: &Medida) {
     let marco = egui::Frame::new()
         .stroke(egui::Stroke::new(1.0, paleta.borde))
         .corner_radius(6)
@@ -573,52 +602,119 @@ fn tacometro(
         4.0 * ui.text_style_height(&egui::TextStyle::Body) + 3.0 * ui.spacing().item_spacing.y;
     marco.show(ui, |ui| {
         ui.set_min_height(alto);
-        ui.horizontal(|ui| {
-            let tam = egui::vec2(2.0 * RADIO + GRUESO, RADIO + GRUESO + 20.0);
-            let (zona, _) = ui.allocate_exact_size(tam, egui::Sense::hover());
-            let centro = egui::pos2(zona.center().x, zona.min.y + GRUESO / 2.0 + RADIO);
-            // De izquierda a derecha, por arriba.
-            let en = |v: f32, radio: f32| {
-                let angulo = std::f32::consts::PI * (1.0 + v / 100.0);
-                centro + radio * egui::Vec2::angled(angulo)
-            };
-            let arco = |desde: f32, hasta: f32, color: egui::Color32| {
-                let pasos = ((hasta - desde) / 2.5).ceil().max(1.0);
-                let puntos = (0..=pasos as usize)
-                    .map(|n| en(desde + (hasta - desde) * n as f32 / pasos, RADIO))
-                    .collect();
-                ui.painter().line(puntos, egui::Stroke::new(GRUESO, color));
-            };
-            for (desde, hasta, color) in zonas {
-                // Una separación entre zonas, para distinguirlas sin el color.
-                let hasta = if hasta < 100.0 { hasta - 1.5 } else { hasta };
-                arco(desde, hasta, color.gamma_multiply(0.28));
-                if valor > desde {
-                    arco(desde, hasta.min(valor), color);
-                }
+        ui.set_min_width(ui.available_width());
+        match diseno {
+            Indicadores::Tacometro => tacometro(ui, paleta, medida),
+            Indicadores::Luces => luces(ui, paleta, medida),
+            Indicadores::Numero => numero(ui, paleta, medida),
+        }
+    });
+}
+
+fn detalle(ui: &mut egui::Ui, medida: &Medida) {
+    ui.spacing_mut().item_spacing.y = 1.0;
+    for linea in medida.detalle {
+        ui.add(egui::Label::new(egui::RichText::new(linea).weak()).truncate());
+    }
+}
+
+/// Medio círculo con sus zonas y una aguja, como el de un auto.
+fn tacometro(ui: &mut egui::Ui, paleta: &Paleta, medida: &Medida) {
+    const RADIO: f32 = 46.0;
+    const GRUESO: f32 = 10.0;
+    let valor = medida.valor;
+    ui.horizontal(|ui| {
+        let tam = egui::vec2(2.0 * RADIO + GRUESO, RADIO + GRUESO + 20.0);
+        let (zona, _) = ui.allocate_exact_size(tam, egui::Sense::hover());
+        let centro = egui::pos2(zona.center().x, zona.min.y + GRUESO / 2.0 + RADIO);
+        // De izquierda a derecha, por arriba.
+        let en = |v: f32, radio: f32| {
+            let angulo = std::f32::consts::PI * (1.0 + v / 100.0);
+            centro + radio * egui::Vec2::angled(angulo)
+        };
+        let arco = |desde: f32, hasta: f32, color: egui::Color32| {
+            let pasos = ((hasta - desde) / 2.5).ceil().max(1.0);
+            let puntos = (0..=pasos as usize)
+                .map(|n| en(desde + (hasta - desde) * n as f32 / pasos, RADIO))
+                .collect();
+            ui.painter().line(puntos, egui::Stroke::new(GRUESO, color));
+        };
+        for (desde, hasta, color) in medida.zonas(paleta) {
+            // Una separación entre zonas, para distinguirlas sin el color.
+            let hasta = if hasta < 100.0 { hasta - 1.5 } else { hasta };
+            arco(desde, hasta, color.gamma_multiply(APAGADA));
+            if valor > desde {
+                arco(desde, hasta.min(valor), color);
             }
-            let aguja = egui::Stroke::new(2.5, paleta.texto);
-            ui.painter()
-                .line_segment([centro, en(valor, RADIO - GRUESO)], aguja);
-            ui.painter().circle_filled(centro, 4.0, paleta.texto);
-            ui.painter().text(
-                egui::pos2(centro.x, zona.max.y),
-                egui::Align2::CENTER_BOTTOM,
-                format!("{valor:.0} %"),
-                tema::letra(ui, 16.0),
-                paleta.texto,
-            );
-            ui.add_space(8.0);
-            ui.vertical(|ui| {
-                ui.label(titulo);
-                ui.colored_label(color, estado);
-                ui.spacing_mut().item_spacing.y = 1.0;
-                for linea in detalle {
-                    ui.add(egui::Label::new(egui::RichText::new(linea).weak()).truncate());
-                }
-            });
-            // La tarjeta ocupa todo su lado.
-            ui.allocate_space(egui::vec2(ui.available_width(), 0.0));
+        }
+        let aguja = egui::Stroke::new(2.5, paleta.texto);
+        ui.painter()
+            .line_segment([centro, en(valor, RADIO - GRUESO)], aguja);
+        ui.painter().circle_filled(centro, 4.0, paleta.texto);
+        ui.painter().text(
+            egui::pos2(centro.x, zona.max.y),
+            egui::Align2::CENTER_BOTTOM,
+            format!("{valor:.0} %"),
+            tema::letra(ui, 16.0),
+            paleta.texto,
+        );
+        ui.add_space(8.0);
+        ui.vertical(|ui| {
+            ui.label(medida.titulo);
+            let (color, estado) = medida.estado(paleta);
+            ui.colored_label(color, estado);
+            detalle(ui, medida);
+        });
+    });
+}
+
+/// Fila de luces que se encienden de izquierda a derecha.
+fn luces(ui: &mut egui::Ui, paleta: &Paleta, medida: &Medida) {
+    const LUCES: usize = 20;
+    const SEPARACION: f32 = 3.0;
+    let (color, estado) = medida.estado(paleta);
+    ui.horizontal(|ui| {
+        ui.label(medida.titulo);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.colored_label(color, format!("{:.0} %  {estado}", medida.valor));
+        });
+    });
+    let tam = egui::vec2(ui.available_width(), 18.0);
+    let (zona, _) = ui.allocate_exact_size(tam, egui::Sense::hover());
+    let paso = zona.width() / LUCES as f32;
+    let zonas = medida.zonas(paleta);
+    for n in 0..LUCES {
+        let desde = n as f32 * 100.0 / LUCES as f32;
+        let suya = zonas.iter().rev().find(|(inicio, ..)| desde >= *inicio);
+        let color = suya.map_or(paleta.exito, |(.., color)| *color);
+        let luz = egui::Rect::from_min_size(
+            zona.min + egui::vec2(n as f32 * paso, 0.0),
+            egui::vec2(paso - SEPARACION, zona.height()),
+        );
+        let encendida = medida.valor > desde;
+        let color = color.gamma_multiply(if encendida { 1.0 } else { APAGADA });
+        ui.painter().rect_filled(luz, 2.0, color);
+    }
+    let juntas = egui::RichText::new(medida.detalle.join(" · ")).weak();
+    ui.add(egui::Label::new(juntas).truncate());
+}
+
+/// La cifra en grande y una franja, del color de su estado.
+fn numero(ui: &mut egui::Ui, paleta: &Paleta, medida: &Medida) {
+    let (color, estado) = medida.estado(paleta);
+    let franja = ui.max_rect().with_max_x(ui.max_rect().min.x + 5.0);
+    let alto = ui.min_size().y;
+    ui.painter()
+        .rect_filled(franja.with_max_y(franja.min.y + alto), 2.0, color);
+    ui.horizontal(|ui| {
+        ui.add_space(14.0);
+        let cifra = egui::RichText::new(format!("{:.0} %", medida.valor));
+        ui.label(cifra.font(tema::letra(ui, 32.0)).color(color));
+        ui.add_space(8.0);
+        ui.vertical(|ui| {
+            ui.label(medida.titulo);
+            ui.colored_label(color, estado);
+            detalle(ui, medida);
         });
     });
 }

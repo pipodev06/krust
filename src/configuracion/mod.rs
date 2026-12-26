@@ -214,6 +214,19 @@ pub enum Botones {
     Texto,
 }
 
+/// Diseño de los indicadores del Monitor.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Indicadores {
+    /// Medio círculo con aguja, como el de un auto.
+    #[default]
+    Tacometro,
+    /// Fila de luces que se van encendiendo.
+    Luces,
+    /// La cifra en grande, del color de su estado.
+    Numero,
+}
+
 /// Cómo se abre un perfil de la lista del panel lateral.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -252,6 +265,7 @@ pub struct Configuracion {
     pub colores: Colores,
     pub botones: Botones,
     pub tamano_interfaz: TamanoInterfaz,
+    pub indicadores: Indicadores,
     /// Tamaño de la fuente en puntos.
     pub tamano_fuente: f32,
     /// Forma del cursor cuando el programa no pide otra: bloque, barra o subrayado.
@@ -330,6 +344,7 @@ impl Default for Configuracion {
             colores: Colores::default(),
             botones: Botones::default(),
             tamano_interfaz: TamanoInterfaz::default(),
+            indicadores: Indicadores::default(),
             tamano_fuente: 14.0,
             cursor_forma: FormaCursor::Bloque,
             cursor_parpadeo: false,
@@ -384,6 +399,9 @@ botones = \"icono-y-texto\"
 
 # Tamaño de la interfaz, sin contar la terminal: \"compacto\", \"normal\" o \"comodo\"
 tamano_interfaz = \"normal\"
+
+# Indicadores del Monitor: \"tacometro\", \"luces\" o \"numero\"
+indicadores = \"tacometro\"
 
 # Tamaño de la fuente (entre 8 y 48)
 tamano_fuente = 14

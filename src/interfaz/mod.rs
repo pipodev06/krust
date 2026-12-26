@@ -3105,7 +3105,12 @@ impl AplicacionKrust {
                     .collect();
                 // Lo demás que cuelga de Krust, como las terminales de otra ventana.
                 terminales.push((std::process::id(), "Krust (programa)".to_owned()));
-                return self.monitor.mostrar(ui, paleta, &terminales);
+                return self.monitor.mostrar(
+                    ui,
+                    paleta,
+                    &terminales,
+                    self.configuracion.indicadores,
+                );
             }
             None => {}
         }
