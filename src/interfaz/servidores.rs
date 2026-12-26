@@ -35,6 +35,8 @@ pub enum Orden {
     Ocultar,
     /// Abrir `~/.ssh/config`.
     ConfigSsh,
+    /// Verlo en la pestaña de SSH.
+    Gestor,
 }
 
 pub enum Dialogo {

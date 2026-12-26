@@ -1014,6 +1014,7 @@ impl Ajustes {
                     ("Pestaña Ajustes", &mut colores.ajustes),
                     ("Pestaña Monitor", &mut colores.monitor),
                     ("Pestaña Avisos", &mut colores.avisos),
+                    ("Pestaña SSH", &mut colores.ssh),
                 ] {
                     ui.label(etiqueta);
                     elegir_color(ui, campo, sin_color, "Sin color");

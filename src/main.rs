@@ -7,6 +7,7 @@ mod bloqueo;
 mod configuracion;
 mod interfaz;
 mod monitor;
+mod papelera;
 mod proyectos;
 mod pty;
 mod registro;

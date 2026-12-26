@@ -19,6 +19,7 @@ mod enlaces;
 mod entrada;
 mod explorador;
 mod fuentes;
+mod gestor_ssh;
 mod git;
 mod glifos;
 mod lateral;
@@ -46,7 +47,8 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 
 use crate::argumentos::Argumentos;
-use crate::configuracion::servidores::Servidor;
+use crate::configuracion::llaves;
+use crate::configuracion::servidores::{Respuesta, Servidor};
 use crate::configuracion::{
     AnchoPestanas, ColoresPestanas, Conexion, Configuracion, Perfil, falta_powershell_7,
 };
@@ -70,6 +72,7 @@ enum Especial {
     Ajustes,
     Monitor,
     Avisos,
+    Ssh,
 }
 
 impl Especial {
@@ -78,6 +81,7 @@ impl Especial {
             Self::Ajustes => "Ajustes",
             Self::Monitor => "Monitor",
             Self::Avisos => "Avisos",
+            Self::Ssh => "SSH",
         }
     }
 
@@ -87,6 +91,7 @@ impl Especial {
             Self::Ajustes => &c.ajustes,
             Self::Monitor => &c.monitor,
             Self::Avisos => &c.avisos,
+            Self::Ssh => &c.ssh,
         })
     }
 
@@ -96,6 +101,7 @@ impl Especial {
             Self::Ajustes => SIN_PANEL,
             Self::Monitor => SIN_PANEL - 1,
             Self::Avisos => SIN_PANEL - 2,
+            Self::Ssh => SIN_PANEL - 3,
         }
     }
 }
@@ -216,7 +222,9 @@ pub struct AplicacionKrust {
     dialogo_proyecto: Option<proyectos::Dialogo>,
     dialogo_servidor: Option<servidores::Dialogo>,
     /// Prueba de acceso a un servidor; su dato es el resultado.
-    prueba_ssh: Option<Consulta<String>>,
+    /// Servidor que se prueba y lo que respondió.
+    prueba_ssh: Option<(Servidor, Consulta<Respuesta>)>,
+    gestor_ssh: gestor_ssh::Gestor,
     /// Programas que cuelgan de los shells al pedir cerrar, para mostrarlos en el aviso.
     en_uso: Vec<EnUso>,
     /// La confirmación pendiente es de una pestaña que no se ve.
@@ -427,6 +435,7 @@ impl AplicacionKrust {
             dialogo_proyecto: None,
             dialogo_servidor: None,
             prueba_ssh: None,
+            gestor_ssh: gestor_ssh::Gestor::default(),
             en_uso: Vec::new(),
             confirmacion_oculta: false,
             cerrada: false,
@@ -1250,6 +1259,9 @@ impl AplicacionKrust {
             Orden::Avisos => {
                 self.abrir_especial(Especial::Avisos);
             }
+            Orden::Ssh => {
+                self.abrir_especial(Especial::Ssh);
+            }
             Orden::Monitor => {
                 self.abrir_especial(Especial::Monitor);
             }
@@ -1679,6 +1691,10 @@ impl AplicacionKrust {
                 }
                 return;
             }
+            Orden::Gestor => {
+                self.abrir_especial(Especial::Ssh);
+                return;
+            }
             Orden::ConfigSsh => {
                 if let Some(casa) = std::env::home_dir() {
                     let ruta = casa.join(".ssh").join("config");
@@ -1727,7 +1743,9 @@ impl AplicacionKrust {
             }
             Orden::Probar => {
                 self.mostrar_nota(ctx, &format!("Probando {nombre}…"));
-                self.prueba_ssh = Some(Consulta::nueva(ctx, move || Some(servidor.probar())));
+                let probado = servidor.clone();
+                let prueba = Consulta::nueva(ctx, move || Some(probado.probar()));
+                self.prueba_ssh = Some((servidor, prueba));
             }
             Orden::Instalar => self.instalar_llave(ctx, &servidor),
             Orden::Clave => {
@@ -1748,6 +1766,7 @@ impl AplicacionKrust {
             | Orden::Convertir
             | Orden::EnAjustes
             | Orden::Ocultar
+            | Orden::Gestor
             | Orden::ConfigSsh => {}
         }
     }
@@ -1767,9 +1786,16 @@ impl AplicacionKrust {
     }
 
     fn mostrar_dialogo_servidor(&mut self, ctx: &egui::Context, zona: egui::Rect) {
-        if let Some(texto) = self.prueba_ssh.as_mut().and_then(Consulta::tomar) {
-            self.prueba_ssh = None;
-            self.mostrar_nota(ctx, &texto.unwrap_or_default());
+        if let Some((_, prueba)) = &mut self.prueba_ssh
+            && let Some(respuesta) = prueba.tomar()
+            && let Some((servidor, _)) = self.prueba_ssh.take()
+        {
+            let (entra, texto) = respuesta.unwrap_or_default();
+            if let Some(entra) = entra {
+                llaves::Pruebas::anotar(&servidor, entra, &self.configuracion.servidores);
+                self.gestor_ssh.actualizar(ctx);
+            }
+            self.mostrar_nota(ctx, &texto);
         }
         let Some(dialogo) = &mut self.dialogo_servidor else {
             return;
@@ -3162,6 +3188,25 @@ impl AplicacionKrust {
             Some(Especial::Avisos) => {
                 if let Some(panel) = self.lista_avisos.pestana(ui, paleta) {
                     self.saltar_a(panel);
+                }
+                return;
+            }
+            Some(Especial::Ssh) => {
+                use gestor_ssh::Pedido;
+                let ctx = ui.ctx().clone();
+                match self.gestor_ssh.mostrar(ui, paleta, &self.configuracion) {
+                    Some(Pedido::Terminal(perfil)) => {
+                        self.agregar_pestana(&ctx, perfil, None);
+                        self.mostrar_nota(&ctx, "Al terminar, la pestaña se cierra sola.");
+                    }
+                    Some(Pedido::Conectar(perfil)) => self.nueva_pestana_con(&ctx, perfil),
+                    Some(Pedido::Servidor(orden, perfil)) => {
+                        self.atender_servidor(&ctx, orden, perfil);
+                    }
+                    Some(Pedido::MostrarEnCarpeta(ruta)) => {
+                        self.aviso = enlaces::mostrar_en_carpeta(&ruta).err();
+                    }
+                    None => {}
                 }
                 return;
             }

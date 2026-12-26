@@ -10,6 +10,9 @@ use super::{Perfil, es_cero};
 
 pub const PUERTO_SSH: u16 = 22;
 
+/// Si se entra sin escribir nada (`None` si no se llegó a saber) y cómo decirlo.
+pub type Respuesta = (Option<bool>, String);
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
 #[serde(default)]
 pub struct Servidor {
@@ -142,7 +145,7 @@ impl Servidor {
         self.destino = destino.to_owned();
     }
 
-    fn opciones(&self) -> Vec<String> {
+    pub(super) fn opciones(&self) -> Vec<String> {
         let mut opciones = Vec::new();
         if self.puerto != 0 {
             opciones.extend(["-p".to_owned(), self.puerto.to_string()]);
@@ -185,8 +188,9 @@ impl Servidor {
         Ok(perfil)
     }
 
-    /// Si se entra sin escribir nada. No cambia nada en el servidor.
-    pub fn probar(&self) -> String {
+    /// Entra y sale, sin poder escribir nada. No cambia nada
+    /// en el servidor.
+    pub fn probar(&self) -> Respuesta {
         let mut orden = Command::new("ssh");
         crate::pty::sin_ventana(&mut orden);
         orden
@@ -198,18 +202,20 @@ impl Servidor {
             .stdin(Stdio::null());
         match orden.output() {
             Ok(salida) if salida.status.success() => {
-                format!("{}: entra sin contraseña.", self.nombre)
+                let texto = format!("{}: entra sin contraseña.", self.nombre);
+                (Some(true), texto)
             }
             Ok(salida) => {
                 let error = String::from_utf8_lossy(&salida.stderr);
-                format!("{}: {}", self.nombre, explicar(&error))
+                let rechazo = error.contains("Permission denied").then_some(false);
+                (rechazo, format!("{}: {}", self.nombre, explicar(&error)))
             }
-            Err(e) => format!("No se pudo ejecutar ssh: {e}"),
+            Err(e) => (None, format!("No se pudo ejecutar ssh: {e}")),
         }
     }
 }
 
-fn explicar(error: &str) -> &str {
+pub(super) fn explicar(error: &str) -> &str {
     if error.contains("Permission denied") {
         "responde, pero no entra sola: pide contraseña o la clave de la llave."
     } else if error.contains("Host key verification failed") {
@@ -229,7 +235,7 @@ fn explicar(error: &str) -> &str {
 }
 
 /// Tipo y datos de una llave pública, si solo llevan los caracteres esperados: van en una orden.
-fn llave_publica(texto: &str) -> Option<(&str, &str)> {
+pub(super) fn llave_publica(texto: &str) -> Option<(&str, &str)> {
     let mut partes = texto.split_whitespace();
     let (tipo, datos) = (partes.next()?, partes.next()?);
     let tipo_valido = tipo
@@ -287,7 +293,7 @@ fn orden_de_instalacion(tipo: &str, datos: &str, llave: &str, equipo: &str) -> S
     )
 }
 
-fn carpeta_ssh() -> Option<PathBuf> {
+pub(super) fn carpeta_ssh() -> Option<PathBuf> {
     Some(std::env::home_dir()?.join(".ssh"))
 }
 
@@ -318,6 +324,12 @@ pub fn crear_llave() -> Result<PathBuf, String> {
     if ruta.is_file() {
         return Ok(ruta);
     }
+    generar_llave(&ruta, "krust")?;
+    Ok(ruta)
+}
+
+/// Crea una llave ED25519 sin clave en esa ruta, que debe estar libre.
+pub(super) fn generar_llave(ruta: &Path, comentario: &str) -> Result<(), String> {
     if let Some(carpeta) = ruta.parent() {
         crear_carpeta(carpeta)
             .map_err(|e| format!("No se pudo crear {}: {e}", carpeta.display()))?;
@@ -325,14 +337,13 @@ pub fn crear_llave() -> Result<PathBuf, String> {
     let mut orden = Command::new("ssh-keygen");
     crate::pty::sin_ventana(&mut orden);
     let salida = orden
-        .args(["-q", "-t", "ed25519", "-N", "", "-C", "krust", "-f"])
-        .arg(&ruta)
+        .args(["-q", "-t", "ed25519", "-N", "", "-C", comentario, "-f"])
+        .arg(ruta)
         .stdin(Stdio::null())
         .output()
         .map_err(|e| format!("No se pudo ejecutar ssh-keygen: {e}"))?;
     if salida.status.success() && ruta.is_file() {
-        dejar_solo_al_usuario(&ruta)?;
-        return Ok(ruta);
+        return dejar_solo_al_usuario(ruta);
     }
     let error = String::from_utf8_lossy(&salida.stderr);
     Err(format!("No se pudo crear la llave. {}", error.trim()))
@@ -340,7 +351,7 @@ pub fn crear_llave() -> Result<PathBuf, String> {
 
 /// `ssh` ignora una llave que otros usuarios pueden leer, y en Windows el archivo hereda los permisos
 /// de su carpeta. En los demás sistemas `ssh-keygen` ya la deja bien.
-fn dejar_solo_al_usuario(ruta: &Path) -> Result<(), String> {
+pub(super) fn dejar_solo_al_usuario(ruta: &Path) -> Result<(), String> {
     if !cfg!(windows) {
         return Ok(());
     }
@@ -365,7 +376,7 @@ fn dejar_solo_al_usuario(ruta: &Path) -> Result<(), String> {
     }
 }
 
-fn crear_carpeta(carpeta: &Path) -> std::io::Result<()> {
+pub(super) fn crear_carpeta(carpeta: &Path) -> std::io::Result<()> {
     let mut constructor = std::fs::DirBuilder::new();
     constructor.recursive(true);
     #[cfg(unix)]

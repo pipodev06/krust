@@ -40,6 +40,8 @@ pub enum Orden {
     /// Va al siguiente agente que terminó o pide permiso.
     SiguienteAgente,
     Avisos,
+    /// Llaves y servidores SSH.
+    Ssh,
     /// Salta al prompt anterior (-1) o al siguiente (1) según las marcas del shell.
     Marca(i8),
     /// Selecciona y copia la salida del último comando.
@@ -115,6 +117,7 @@ const DEFINICIONES: &[Definicion] = &[
     d("ajustes", "ctrl+coma", Orden::Ajustes),
     d("monitor", "ctrl+shift+m", Orden::Monitor),
     d("avisos", "", Orden::Avisos),
+    d("gestor_ssh", "", Orden::Ssh),
     d("buscar", "ctrl+shift+f", Orden::Buscar),
     d("panel_lateral", "ctrl+shift+b", Orden::Lateral),
     d(
@@ -222,6 +225,7 @@ fn etiqueta(orden: Orden) -> Option<&'static str> {
         Orden::Foco(Direccion::Abajo) => "Foco al panel de abajo",
         Orden::Monitor => "Monitor de procesador y memoria",
         Orden::Avisos => "Ver los avisos",
+        Orden::Ssh => "Gestor de SSH: llaves y servidores",
         Orden::Ajustes => "Abrir los ajustes",
         Orden::Buscar => "Buscar en el historial",
         Orden::Lateral => "Mostrar u ocultar el panel lateral",

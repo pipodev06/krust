@@ -1,5 +1,6 @@
 //! Configuración del usuario: un archivo TOML en la carpeta de configuración del sistema.
 
+pub mod llaves;
 pub mod prompt;
 pub mod servidores;
 pub mod ssh;
@@ -202,6 +203,7 @@ pub struct ColoresPestanas {
     pub ajustes: String,
     pub monitor: String,
     pub avisos: String,
+    pub ssh: String,
 }
 
 impl Default for ColoresPestanas {
@@ -210,6 +212,7 @@ impl Default for ColoresPestanas {
             ajustes: "#9b6bff".to_owned(),
             monitor: "#14b8a6".to_owned(),
             avisos: "#e85a9b".to_owned(),
+            ssh: "#f0a030".to_owned(),
         }
     }
 }
@@ -537,6 +540,7 @@ lineas_historial = 10000
 # ajustes = \"#9b6bff\"
 # monitor = \"#14b8a6\"
 # avisos = \"#e85a9b\"
+# ssh = \"#f0a030\"
 
 # Colores que se aplican encima del esquema. «ansi» lleva los 16 de la terminal, o ninguno
 # [colores]
@@ -721,7 +725,7 @@ impl Configuracion {
             }
         }
         let p = &configuracion.colores_pestanas;
-        for texto in [&p.ajustes, &p.monitor, &p.avisos] {
+        for texto in [&p.ajustes, &p.monitor, &p.avisos, &p.ssh] {
             if !texto.is_empty() && !crate::interfaz::es_color_valido(texto) {
                 return Err(format!(
                     "Configuración inválida: el color de pestaña «{texto}» debe ser como #1a2b3c."

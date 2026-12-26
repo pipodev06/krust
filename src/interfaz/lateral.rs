@@ -1003,6 +1003,10 @@ impl Lateral {
             if let Some(orden) = menu_agregar_conexion(ui) {
                 salida = Some(Salida::Servidor(orden, None));
             }
+            let gestor = Boton::nuevo(egui_phosphor::regular::KEY, "Gestor de SSH");
+            if gestor.mostrar(ui).clicked() {
+                salida = Some(Salida::Servidor(servidores::Orden::Gestor, None));
+            }
         });
         ui.add_space(4.0);
         tema::nota_centrada(
@@ -1213,6 +1217,7 @@ fn menu_de_servidor(ui: &mut egui::Ui, servidor: Option<&Servidor>) -> Option<se
             opciones.push((&instalar, Orden::Instalar));
             opciones.push(("Cambiar clave de la llave", Orden::Clave));
         }
+        opciones.push(("Gestor de SSH", Orden::Gestor));
     }
     let elegida = opciones_de_menu(ui, &opciones);
     drop(instalar);
