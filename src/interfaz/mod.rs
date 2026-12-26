@@ -292,14 +292,18 @@ struct EnUso {
     pestana: String,
     /// Vacío si solo hay salida escribiéndose o una conexión.
     programas: Vec<String>,
+    /// Archivos del visor con cambios.
+    sin_guardar: Vec<String>,
 }
 
 impl EnUso {
     fn que(&self) -> String {
-        if self.programas.is_empty() {
+        let mut partes = self.programas.clone();
+        partes.extend(self.sin_guardar.iter().map(|a| format!("{a} sin guardar")));
+        if partes.is_empty() {
             "en uso".to_owned()
         } else {
-            self.programas.join(", ")
+            partes.join(", ")
         }
     }
 }
@@ -314,7 +318,7 @@ struct Zonas {
 }
 
 /// Qué se quiere cerrar cuando se pide confirmación.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Confirmacion {
     Ventana,
     /// Identificador de la pestaña, no su posición.
@@ -905,6 +909,20 @@ impl AplicacionKrust {
 
     /// Muestra el archivo junto al panel con foco, o en el visor que la pestaña ya tenga.
     fn ver_archivo(&mut self, ctx: &egui::Context, ruta: PathBuf, linea: Option<u32>) {
+        // Si se está editando, se vuelve a él: abrirlo otra vez perdería los cambios.
+        for (indice, pestana) in self.pestanas.iter_mut().enumerate() {
+            let mut hojas = pestana.nodo.hojas().into_iter();
+            let editado = hojas.find(|id| {
+                let visor = self.visores.get(id);
+                visor.is_some_and(|v| v.sin_guardar() && v.ruta() == ruta)
+            });
+            if let Some(id) = editado {
+                pestana.enfocado = id;
+                pestana.ampliado = pestana.ampliado.map(|_| id);
+                self.activa = indice;
+                return;
+            }
+        }
         if self.configuracion.abrir_archivos == AbrirArchivos::Pestana {
             return self.ver_en_pestana(ctx, ruta, linea);
         }
@@ -919,7 +937,8 @@ impl AplicacionKrust {
         let pestana = &mut self.pestanas[self.activa];
         pestana.ampliado = None;
         let hojas = pestana.nodo.hojas();
-        if let Some(id) = hojas.into_iter().find(|id| self.visores.contains_key(id)) {
+        let libre = |id: &usize| self.visores.get(id).is_some_and(|v| !v.sin_guardar());
+        if let Some(id) = hojas.into_iter().find(libre) {
             let origen = if pestana.enfocado == id {
                 self.visores[&id].origen
             } else {
@@ -1061,14 +1080,24 @@ impl AplicacionKrust {
     /// Deja en `en_uso` esos programas, por pestaña.
     fn hay_algo_en_uso(&mut self, ids: &[usize]) -> bool {
         let paneles = ids.iter().filter_map(|id| self.paneles.get(id));
+        // Los cambios sin guardar se preguntan siempre: no hay cómo recuperarlos.
+        let preguntar = self.configuracion.confirmar_cierre;
+        let paneles = paneles.filter(|_| preguntar);
         let pids: Vec<u32> = paneles.filter_map(|p| p.pid()).collect();
         let hijos = crate::pty::programas_hijos(&pids);
         let mut en_uso = Vec::new();
         for pestana in &self.pestanas {
             let mut ocupada = false;
             let mut programas = Vec::new();
+            let mut sin_guardar = Vec::new();
             for id in pestana.nodo.hojas() {
-                let Some(panel) = self.paneles.get(&id).filter(|_| ids.contains(&id)) else {
+                if !ids.contains(&id) {
+                    continue;
+                }
+                if let Some(visor) = self.visores.get(&id).filter(|v| v.sin_guardar()) {
+                    sin_guardar.push(visor.nombre());
+                }
+                let Some(panel) = self.paneles.get(&id).filter(|_| preguntar) else {
                     continue;
                 };
                 let suyos = panel.pid().and_then(|pid| hijos.get(&pid));
@@ -1092,10 +1121,11 @@ impl AplicacionKrust {
             }
             programas.sort();
             programas.dedup();
-            if ocupada || !programas.is_empty() {
+            if ocupada || !programas.is_empty() || !sin_guardar.is_empty() {
                 en_uso.push(EnUso {
                     pestana: self.titulo_de(pestana),
                     programas,
+                    sin_guardar,
                 });
             }
         }
@@ -1103,11 +1133,21 @@ impl AplicacionKrust {
         !self.en_uso.is_empty()
     }
 
+    /// Las terminales de la ventana y los archivos con cambios.
+    fn todos_los_paneles(&self) -> Vec<usize> {
+        let visores = self.visores.iter().filter(|(_, v)| v.sin_guardar());
+        let terminales = self.paneles.keys();
+        terminales
+            .chain(visores.map(|(id, _)| id))
+            .copied()
+            .collect()
+    }
+
     /// Lo que se detendría al cerrar esta ventana, una línea por pestaña. Vacío si no hay nada o si
     /// el usuario eligió que no se le pregunte.
     fn en_marcha(&mut self) -> Vec<String> {
-        let todos: Vec<usize> = self.paneles.keys().copied().collect();
-        if !self.configuracion.confirmar_cierre || !self.hay_algo_en_uso(&todos) {
+        let todos = self.todos_los_paneles();
+        if !self.hay_algo_en_uso(&todos) {
             return Vec::new();
         }
         // Si hay otra pregunta abierta, `en_uso` debe volver a ser lo suyo.
@@ -1118,7 +1158,7 @@ impl AplicacionKrust {
 
     /// Cierra el panel, o pide confirmación si tiene algo en uso.
     fn solicitar_cerrar_panel(&mut self, ctx: &egui::Context, id: usize) {
-        if self.configuracion.confirmar_cierre && self.hay_algo_en_uso(&[id]) {
+        if self.hay_algo_en_uso(&[id]) {
             self.confirmacion = Some(Confirmacion::Panel(id));
         } else {
             self.cerrar_panel(ctx, id);
@@ -1127,7 +1167,7 @@ impl AplicacionKrust {
 
     fn solicitar_cerrar_pestana(&mut self, ctx: &egui::Context, indice: usize) {
         let ids = self.pestanas[indice].nodo.hojas();
-        if self.configuracion.confirmar_cierre && self.hay_algo_en_uso(&ids) {
+        if self.hay_algo_en_uso(&ids) {
             self.confirmacion = Some(Confirmacion::Pestana(self.pestanas[indice].id));
             // La pregunta sale en su pestaña.
             self.activa = indice;
@@ -1143,14 +1183,10 @@ impl AplicacionKrust {
         if !ctx.input(|i| i.viewport().close_requested()) || self.cerrada {
             return;
         }
-        if !self.configuracion.confirmar_cierre {
-            self.cerrada = true;
-            return;
-        }
-        let todos: Vec<usize> = self.paneles.keys().copied().collect();
+        let todos = self.todos_los_paneles();
         // Se consulta siempre: también llena la lista de programas que muestra el aviso.
         let ocupado = self.hay_algo_en_uso(&todos);
-        if ocupado || self.paneles.len() > 1 {
+        if ocupado || (self.configuracion.confirmar_cierre && self.paneles.len() > 1) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.confirmacion = Some(Confirmacion::Ventana);
         } else {
@@ -1180,7 +1216,7 @@ impl AplicacionKrust {
         };
         // Lo que se iba a cerrar pudo terminar solo mientras el aviso estaba abierto.
         let ids: Vec<usize> = match que {
-            Confirmacion::Ventana => self.paneles.keys().copied().collect(),
+            Confirmacion::Ventana => self.todos_los_paneles(),
             Confirmacion::Pestana(id) => self
                 .posicion_de(id)
                 .map(|n| self.pestanas[n].nodo.hojas())
@@ -1188,7 +1224,7 @@ impl AplicacionKrust {
             // Sin la que iba a quedar, se cerrarían todas.
             Confirmacion::Demas(queda) if self.posicion_de(queda).is_none() => Vec::new(),
             Confirmacion::Demas(queda) => self.paneles_de_las_demas(queda),
-            Confirmacion::Panel(id) if self.paneles.contains_key(&id) => vec![id],
+            Confirmacion::Panel(id) if self.todos_los_paneles().contains(&id) => vec![id],
             Confirmacion::Panel(_) => Vec::new(),
         };
         if ids.is_empty() {
@@ -1211,15 +1247,19 @@ impl AplicacionKrust {
                 format!("¿Cerrar «{}»?", self.titulo_de(&self.pestanas[self.activa]))
             }
             Confirmacion::Panel(id) => {
-                let nombre = self.paneles.get(&id).map(titulo_panel).unwrap_or_default();
+                let terminal = self.paneles.get(&id).map(titulo_panel);
+                let archivo = || self.visores.get(&id).map(Visor::nombre);
+                let nombre = terminal.or_else(archivo).unwrap_or_default();
                 format!("¿Cerrar el panel «{nombre}»?")
             }
         };
         let mut lineas = Vec::new();
         let de_varias = matches!(que, Confirmacion::Ventana | Confirmacion::Demas(_));
         if de_varias {
-            if ids.len() > 1 {
-                lineas.push(format!("Se cerrarán {} terminales.", ids.len()));
+            let terminales = ids.iter().filter(|id| self.paneles.contains_key(id));
+            let terminales = terminales.count();
+            if terminales > 1 {
+                lineas.push(format!("Se cerrarán {terminales} terminales."));
             }
             for uso in self.en_uso.iter().take(MAX_PESTANAS) {
                 lineas.push(format!("{}: {}", uso.pestana, uso.que()));
@@ -1228,11 +1268,17 @@ impl AplicacionKrust {
                 lineas.push(format!("Y {} más.", self.en_uso.len() - MAX_PESTANAS));
             }
         } else if let Some(uso) = self.en_uso.first() {
-            lineas.push(if uso.programas.is_empty() {
-                "Tiene algo en uso.".to_owned()
-            } else {
-                format!("En marcha: {}", uso.que())
-            });
+            if !uso.sin_guardar.is_empty() {
+                let archivos = uso.sin_guardar.join(", ");
+                lineas.push(format!(
+                    "Se perderán los cambios sin guardar de {archivos}."
+                ));
+            }
+            if !uso.programas.is_empty() {
+                lineas.push(format!("En marcha: {}", uso.programas.join(", ")));
+            } else if uso.sin_guardar.is_empty() {
+                lineas.push("Tiene algo en uso.".to_owned());
+            }
         }
         let dialogo = Dialogo {
             titulo: &titulo,
@@ -1292,13 +1338,14 @@ impl AplicacionKrust {
     fn paneles_de_las_demas(&self, queda: usize) -> Vec<usize> {
         let otras = self.pestanas.iter().filter(|p| p.id != queda);
         let mut ids: Vec<usize> = otras.flat_map(|p| p.nodo.hojas()).collect();
-        ids.retain(|id| self.paneles.contains_key(id));
+        let importan = self.todos_los_paneles();
+        ids.retain(|id| importan.contains(id));
         ids
     }
 
     fn solicitar_cerrar_las_demas(&mut self, ctx: &egui::Context, queda: usize) {
         let ids = self.paneles_de_las_demas(queda);
-        if self.configuracion.confirmar_cierre && self.hay_algo_en_uso(&ids) {
+        if self.hay_algo_en_uso(&ids) {
             self.confirmacion = Some(Confirmacion::Demas(queda));
         } else {
             self.confirmacion_oculta |= self.confirmacion.is_some();
@@ -4383,6 +4430,44 @@ mod pruebas {
         app.cerrar_panel(&ctx, terminal);
         assert_eq!(app.pestanas.len(), 1);
         assert!(app.pestanas_guardadas().0.is_empty());
+    }
+
+    #[test]
+    fn un_archivo_con_cambios_no_se_cierra_ni_se_reemplaza_sin_preguntar() {
+        let ctx = egui::Context::default();
+        let mut app = AplicacionKrust::vacia(Configuracion {
+            ssh_desde_config: false,
+            // Ni siquiera si el usuario pidió que no se le pregunte por los programas.
+            confirmar_cierre: false,
+            ..Default::default()
+        });
+        let perfil = Perfil {
+            programa: "krust-programa-inexistente".to_owned(),
+            ..Default::default()
+        };
+        app.agregar_pestana(&ctx, perfil, None);
+        let raiz = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        app.ver_archivo(&ctx, raiz.join("Cargo.toml"), None);
+        let visor = app.pestanas[0].enfocado;
+        app.visores
+            .get_mut(&visor)
+            .unwrap()
+            .escribir_en_pruebas("x");
+
+        app.solicitar_cerrar_panel(&ctx, visor);
+        assert!(app.confirmacion == Some(Confirmacion::Panel(visor)));
+        assert_eq!(app.en_uso[0].sin_guardar, ["Cargo.toml"]);
+        app.confirmacion = None;
+        app.solicitar_cerrar_pestana(&ctx, 0);
+        assert!(app.confirmacion.is_some() && app.pestanas.len() == 1);
+        assert_eq!(app.en_marcha().len(), 1);
+
+        // Otro archivo va a otro panel, y volver a abrir el mismo no lo lee de nuevo.
+        app.ver_archivo(&ctx, raiz.join("README.md"), None);
+        assert_eq!(app.pestanas[0].nodo.hojas().len(), 3);
+        app.ver_archivo(&ctx, raiz.join("Cargo.toml"), None);
+        assert_eq!(app.pestanas[0].enfocado, visor);
+        assert!(app.visores[&visor].sin_guardar());
     }
 
     #[test]

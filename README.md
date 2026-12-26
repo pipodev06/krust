@@ -29,7 +29,7 @@ Descárgalo de la [última versión](https://github.com/pipodev06/krust/releases
 
 | Sesiones | Panel lateral |
 |---|---|
-| **Pestañas y paneles divididos** · mover una pestaña a otra ventana · **proyectos** que abren sus carpetas y comandos · recuperar la sesión al abrir · perfiles de shell (PowerShell, cmd, Git Bash, WSL) | **Qué hace cada sesión** (trabajando, lista, aviso) · aviso cuando un agente de IA termina o pide permiso, o al acabar un comando largo · **historial de avisos** · **monitor** de CPU y memoria · explorador de archivos, con visor de Markdown, código e imágenes |
+| **Pestañas y paneles divididos** · mover una pestaña a otra ventana · **proyectos** que abren sus carpetas y comandos · recuperar la sesión al abrir · perfiles de shell (PowerShell, cmd, Git Bash, WSL) | **Qué hace cada sesión** (trabajando, lista, aviso) · aviso cuando un agente de IA termina o pide permiso, o al acabar un comando largo · **historial de avisos** · **monitor** de CPU y memoria · explorador de archivos · **visor** de Markdown, código e imágenes, que también edita |
 | **Git y SSH** | **Herramientas** |
 | **Vista Git** de solo lectura: rama, cambios, árbol de commits y diferencias · **servidores SSH** propios o de `~/.ssh/config`, con aviso si responden · **gestor de llaves SSH**: crear, instalar, exportar y quitar · telnet y puerto serie | **Buscador general** · búsqueda en el historial · resultado y duración de cada comando, con su salida plegable · enlaces con Ctrl+clic · **editor del prompt** (Starship) · temas (Dracula, Nord, Gruvbox, Tokyo Night, Solarized) |
 
@@ -126,6 +126,7 @@ Cada opción, con su valor por defecto, está en la [guía de configuración](CO
 - **Enlaces:** Ctrl+clic abre direcciones web y solo tipos de archivo conocidos; los demás se muestran en el Explorador.
 - **Pegado revisado:** Krust pregunta antes de pegar comandos con trucos conocidos (descargar y ejecutar, codificados, borrado masivo). No reemplaza a un antivirus.
 - **Procesos vigilados:** si en una terminal se lanza un programa que parece peligroso, avisa con una notificación. No lo detiene.
+- **Administrador:** Krust abre una ventana aparte, marcada, después del aviso de Windows. Nunca mezcla en una misma ventana terminales con y sin permisos.
 - **Portapapeles (OSC 52):** un programa puede escribir en él solo desde el panel con foco, con aviso; nunca leerlo.
 
 ## Compilar desde el código

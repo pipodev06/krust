@@ -14,9 +14,11 @@ use super::lateral::{self, Salida};
 use super::tema::{self, Paleta};
 use super::vista_terminal::indexado;
 use colores::{Clase, Estado, Idioma, Trozos};
+use edicion::{Duda, Edicion};
 use markdown::Pagina;
 
 mod colores;
+mod edicion;
 mod markdown;
 
 const MAX_TEXTO: u64 = 5 * 1024 * 1024;
@@ -424,6 +426,9 @@ pub struct Visor {
     con_formato: bool,
     buscador: Buscador,
     reparto: Option<Reparto>,
+    edicion: Option<Edicion>,
+    /// Por qué no se puede editar, si se intentó.
+    sin_editar: Option<String>,
 }
 
 impl Visor {
@@ -442,6 +447,8 @@ impl Visor {
             con_formato: linea.is_none(),
             buscador: Buscador::default(),
             reparto: None,
+            edicion: None,
+            sin_editar: None,
             editores: Consulta::nueva(ctx, || Some(enlaces::editores_instalados())),
             ruta,
             linea,
@@ -469,11 +476,44 @@ impl Visor {
 
     /// Abre la barra de búsqueda, o vuelve a ella.
     pub fn buscar(&mut self) {
-        if matches!(self.contenido, Contenido::Texto { .. }) {
+        if self.edicion.is_none() && matches!(self.contenido, Contenido::Texto { .. }) {
             self.buscador.abierto = true;
             self.buscador.enfocar = true;
             self.con_formato = false;
         }
+    }
+
+    /// Hay cambios que se perderían al cerrarlo.
+    pub fn sin_guardar(&self) -> bool {
+        self.edicion.as_ref().is_some_and(Edicion::hay_cambios)
+    }
+
+    #[cfg(test)]
+    pub fn escribir_en_pruebas(&mut self, texto: &str) {
+        let mut edicion = Edicion::nueva(&self.ruta, None).unwrap();
+        edicion.escribir_en_pruebas(texto);
+        self.edicion = Some(edicion);
+    }
+
+    fn editar(&mut self) {
+        let Contenido::Texto { texto, .. } = &self.contenido else {
+            return;
+        };
+        self.sin_editar = None;
+        match Edicion::nueva(&self.ruta, texto.idioma) {
+            Ok(edicion) => {
+                self.edicion = Some(edicion);
+                self.buscador.abierto = false;
+            }
+            Err(motivo) => self.sin_editar = Some(motivo),
+        }
+    }
+
+    /// Vuelve a solo ver, con lo que haya en el disco.
+    fn dejar_de_editar(&mut self, ctx: &egui::Context) {
+        self.edicion = None;
+        self.tenia_foco = false;
+        self.contenido = Self::pedir(ctx, &self.ruta);
     }
 
     /// Carpeta del archivo.
@@ -518,8 +558,30 @@ impl Visor {
         ui.painter().rect_filled(rect, 0.0, paleta.fondo);
         let alto_de_barra = ui.spacing().interact_size.y + 8.0;
         let (cabecera, mut cuerpo) = rect.split_top_bottom_at_y(rect.min.y + alto_de_barra);
+        if self.edicion.is_some() {
+            return self.mostrar_edicion(ui, cabecera, cuerpo, entorno);
+        }
         let mut pedido = self.cabecera(ui, cabecera, entorno);
+        if self.sin_editar.is_some() {
+            let (barra, resto) = cuerpo.split_top_bottom_at_y(cuerpo.min.y + alto_de_barra);
+            cuerpo = resto;
+            let motivo = self.sin_editar.clone().unwrap_or_default();
+            let mut barra = franja(ui, barra, paleta);
+            if Boton::nuevo(iconos::X, "Cerrar el aviso")
+                .angosto(true)
+                .mostrar(&mut barra)
+                .clicked()
+            {
+                self.sin_editar = None;
+            }
+            mensaje(&mut barra, &motivo, paleta.advertencia);
+        }
         if teclado {
+            let editar =
+                |i: &mut egui::InputState| i.consume_key(egui::Modifiers::COMMAND, egui::Key::E);
+            if ctx.input_mut(editar) {
+                self.editar();
+            }
             let (buscar, ajustar) = ctx.input_mut(|i| {
                 (
                     i.consume_key(egui::Modifiers::COMMAND, egui::Key::F),
@@ -613,6 +675,126 @@ impl Visor {
             } => mostrar_imagen(ui, cuerpo, &respuesta, textura, *medidas, vista),
         }
         pedido
+    }
+
+    /// El visor mientras se edita: guardar, salir y lo que haya que preguntar.
+    fn mostrar_edicion(
+        &mut self,
+        ui: &mut egui::Ui,
+        cabecera: Rect,
+        mut cuerpo: Rect,
+        entorno: Entorno,
+    ) -> Option<Pedido> {
+        let Entorno {
+            paleta, teclado, ..
+        } = entorno;
+        let ctx = ui.ctx().clone();
+        let nombre = self.nombre();
+        let edicion = self.edicion.as_mut()?;
+        let cambios = edicion.hay_cambios();
+        let (mut guardar, mut salir, mut cerrar) = (false, false, false);
+        if teclado {
+            ctx.input_mut(|i| {
+                guardar = i.consume_key(egui::Modifiers::COMMAND, egui::Key::S);
+                salir = i.consume_key(egui::Modifiers::NONE, egui::Key::Escape);
+                self.ajustar_lineas ^= i.consume_key(egui::Modifiers::ALT, egui::Key::Z);
+            });
+        }
+        let mut barra = franja(ui, cabecera, paleta);
+        let boton_cerrar = Boton::nuevo(iconos::X, "Cerrar");
+        let listo = Boton::nuevo(iconos::EYE, "Dejar de editar").ayuda("Esc");
+        let boton_guardar = Boton::nuevo(iconos::FLOPPY_DISK, "Guardar").ayuda("Ctrl+S");
+        let con_texto =
+            botones::cuantos_con_texto(&barra, &[&boton_guardar, &listo, &boton_cerrar], 110.0);
+        cerrar |= boton_cerrar
+            .angosto(con_texto < 3)
+            .mostrar(&mut barra)
+            .clicked();
+        salir |= listo.angosto(con_texto < 2).mostrar(&mut barra).clicked();
+        guardar |= boton_guardar
+            .angosto(con_texto < 1)
+            .puede(cambios)
+            .mostrar(&mut barra)
+            .clicked();
+        let titulo = if cambios {
+            format!("{nombre} · sin guardar")
+        } else {
+            nombre
+        };
+        mensaje(&mut barra, &titulo, paleta.texto);
+
+        // Con Escape, primero se quita la pregunta que hubiera.
+        if salir && edicion.duda.take().is_some() {
+            salir = false;
+            edicion.enfocar = true;
+        }
+        let mut terminado = None;
+        if guardar && cambios {
+            edicion.guardar(&self.ruta, false);
+        }
+        if salir || cerrar {
+            if cambios {
+                edicion.duda = Some(Duda::SinGuardar { cerrar });
+            } else {
+                terminado = Some(cerrar);
+            }
+        }
+        if let Some(duda) = edicion.duda.clone() {
+            let alto = cabecera.height();
+            let (zona, resto) = cuerpo.split_top_bottom_at_y(cuerpo.min.y + alto);
+            cuerpo = resto;
+            let mut barra = franja(ui, zona, paleta);
+            let ui = &mut barra;
+            let pulsado =
+                |ui: &mut egui::Ui, icono, texto| Boton::nuevo(icono, texto).mostrar(ui).clicked();
+            let texto = match duda {
+                Duda::SinGuardar { cerrar } => {
+                    if pulsado(ui, iconos::TRASH, "Descartar") {
+                        terminado = Some(cerrar);
+                    }
+                    if pulsado(ui, iconos::FLOPPY_DISK, "Guardar")
+                        && edicion.guardar(&self.ruta, false)
+                    {
+                        terminado = Some(cerrar);
+                    }
+                    "Hay cambios sin guardar.".to_owned()
+                }
+                Duda::Cambio => {
+                    if pulsado(ui, iconos::ARROW_CLOCKWISE, "Descartar lo mío") {
+                        terminado = Some(false);
+                    }
+                    if pulsado(ui, iconos::FLOPPY_DISK, "Guardar igual") {
+                        edicion.guardar(&self.ruta, true);
+                    }
+                    "Otro programa cambió o borró el archivo.".to_owned()
+                }
+                Duda::Error(error) => {
+                    if pulsado(ui, iconos::CHECK, "Entendido") {
+                        edicion.duda = None;
+                    }
+                    error
+                }
+            };
+            mensaje(ui, &texto, paleta.advertencia);
+        }
+        if let Some(cerrar) = terminado {
+            if cerrar {
+                self.edicion = None;
+                return Some(Pedido::Cerrar);
+            }
+            self.dejar_de_editar(&ctx);
+            return None;
+        }
+        // Al volver al panel, el teclado es para el texto.
+        edicion.enfocar |= teclado && !self.tenia_foco;
+        self.tenia_foco = teclado;
+        let mut dentro = ui.new_child(egui::UiBuilder::new().max_rect(cuerpo.shrink(8.0)));
+        dentro.set_clip_rect(cuerpo.intersect(ui.clip_rect()));
+        let ajustar = self.ajustar_lineas;
+        dentro.push_id((&self.ruta, "edicion"), |ui| {
+            edicion.mostrar(ui, paleta, entorno.tamano_fuente, ajustar, teclado);
+        });
+        None
     }
 
     /// Devuelve si el campo tiene el teclado.
@@ -714,6 +896,7 @@ impl Visor {
         let mas = Boton::nuevo(iconos::DOTS_THREE, "Más");
         let copiar = Boton::nuevo(iconos::COPY, "Copiar").ayuda("Copiar todo");
         let buscar = Boton::nuevo(iconos::MAGNIFYING_GLASS, "Buscar").ayuda("Ctrl+F");
+        let editar = Boton::nuevo(iconos::PENCIL_SIMPLE, "Editar").ayuda("Ctrl+E");
         let formato = if self.con_formato {
             Boton::nuevo(iconos::CODE, "Ver original")
         } else {
@@ -725,9 +908,9 @@ impl Visor {
         let mut orden = match &self.contenido {
             Contenido::Imagen { .. } => vec![&real, &ajustar],
             Contenido::Texto { texto, .. } if texto.pagina.is_some() => {
-                vec![&formato, &buscar, &copiar]
+                vec![&formato, &editar, &buscar, &copiar]
             }
-            _ => vec![&buscar, &copiar],
+            _ => vec![&editar, &buscar, &copiar],
         };
         orden.extend([&abrir, &recargar, &mas, &cerrar]);
         let con_texto = botones::cuantos_con_texto(ui, &orden, PARA_EL_NOMBRE);
@@ -765,7 +948,7 @@ impl Visor {
             }
         });
         let mut detalle = None;
-        let mut abrir_busqueda = false;
+        let (mut abrir_busqueda, mut empezar_a_editar) = (false, false);
         match &mut self.contenido {
             Contenido::Imagen { medidas, vista, .. } => {
                 if ajustar.angosto(sin_texto(5)).mostrar(ui).clicked() {
@@ -784,7 +967,8 @@ impl Visor {
                     ui.ctx().copy_text(texto.texto.clone());
                 }
                 abrir_busqueda = buscar.angosto(sin_texto(6)).mostrar(ui).clicked();
-                if texto.pagina.is_some() && formato.angosto(sin_texto(7)).mostrar(ui).clicked() {
+                empezar_a_editar = editar.angosto(sin_texto(7)).mostrar(ui).clicked();
+                if texto.pagina.is_some() && formato.angosto(sin_texto(8)).mostrar(ui).clicked() {
                     self.con_formato = !self.con_formato;
                     self.buscador.abierto = false;
                 }
@@ -797,6 +981,9 @@ impl Visor {
         }
         if abrir_busqueda {
             self.buscar();
+        }
+        if empezar_a_editar {
+            self.editar();
         }
         if let Some(detalle) = detalle.filter(|_| ui.available_width() > PARA_EL_NOMBRE + 60.0) {
             ui.weak(detalle);
@@ -830,14 +1017,44 @@ impl Visor {
     }
 }
 
+/// Barra de lado a lado, que se llena desde la derecha.
+fn franja(ui: &mut egui::Ui, rect: Rect, paleta: &Paleta) -> egui::Ui {
+    ui.painter().rect_filled(rect, 0.0, paleta.superficie);
+    let mut barra = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(("franja", rect.min.y as i32))
+            .max_rect(rect.shrink2(vec2(8.0, 0.0)))
+            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+    );
+    barra.set_clip_rect(rect.intersect(ui.clip_rect()));
+    barra.spacing_mut().item_spacing.x = 4.0;
+    barra
+}
+
+/// Lo que se lee a la izquierda de una barra. Si no cabe, se completa al pasar el mouse.
+fn mensaje(barra: &mut egui::Ui, texto: &str, color: egui::Color32) {
+    barra.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        let texto = egui::RichText::new(texto).color(color);
+        ui.add(egui::Label::new(texto).truncate());
+    });
+}
+
+/// Alto de una línea de texto y ancho de una cifra.
+fn medidas_de_fila(ui: &egui::Ui, fuente: &egui::FontId) -> (f32, f32) {
+    const INTERLINEADO: f32 = 1.3;
+    ui.fonts_mut(|f| {
+        let alto = (f.row_height(fuente) * INTERLINEADO).round();
+        (alto, f.glyph_width(fuente, '0'))
+    })
+}
+
 /// Cuánto desplazan las teclas pulsadas.
 fn paso_del_teclado(ui: &egui::Ui, tamano: f32, teclado: bool) -> Vec2 {
     if !teclado {
         return Vec2::ZERO;
     }
     let fuente = egui::FontId::monospace(tamano);
-    let (alto, cifra) =
-        ui.fonts_mut(|f| (f.row_height(&fuente).ceil(), f.glyph_width(&fuente, '0')));
+    let (alto, cifra) = medidas_de_fila(ui, &fuente);
     let visible = ui.available_height();
     /// Más que cualquier archivo: lleva al principio o al final.
     const TODO: f32 = 1e8;
@@ -874,8 +1091,9 @@ impl Hoja<'_> {
         const SEPARACION: f32 = 12.0;
         ui.spacing_mut().item_spacing = vec2(SEPARACION, 0.0);
         let fuente = egui::FontId::monospace(tamano);
-        let (alto, cifra) =
-            ui.fonts_mut(|f| (f.row_height(&fuente).ceil(), f.glyph_width(&fuente, '0')));
+        let (alto, cifra) = medidas_de_fila(ui, &fuente);
+        // Si no, cada fila mediría lo que un botón y no se llegaría al final del archivo.
+        ui.spacing_mut().interact_size.y = 0.0;
         let lineas = self.texto.lineas.len();
         let margen = lineas.to_string().len() as f32 * cifra;
         // La barra de desplazamiento no debe tapar el final de las líneas.
@@ -953,8 +1171,8 @@ impl Hoja<'_> {
             // Lo que sigue de una línea partida va sin número.
             if fila.inicio == 0 {
                 ui.painter().text(
-                    margen.right_top(),
-                    egui::Align2::RIGHT_TOP,
+                    margen.right_center(),
+                    egui::Align2::RIGHT_CENTER,
                     fila.linea + 1,
                     fuente.clone(),
                     paleta.texto_tenue,

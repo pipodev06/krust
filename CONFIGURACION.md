@@ -208,4 +208,4 @@ Teclas: letras, números, `tab`, `izquierda`, `derecha`, `arriba`, `abajo`, `rep
 | `perfil_8` | `ctrl+shift+8` | Nueva pestaña con el perfil 8 |
 | `perfil_9` | `ctrl+shift+9` | Nueva pestaña con el perfil 9 |
 
-En el visor de archivos, <kbd>Ctrl</kbd>+<kbd>F</kbd> busca, <kbd>Alt</kbd>+<kbd>Z</kbd> ajusta las líneas y <kbd>Esc</kbd> cierra. No se cambian.
+En el visor de archivos, <kbd>Ctrl</kbd>+<kbd>F</kbd> busca, <kbd>Ctrl</kbd>+<kbd>E</kbd> edita, <kbd>Ctrl</kbd>+<kbd>S</kbd> guarda, <kbd>Alt</kbd>+<kbd>Z</kbd> ajusta las líneas y <kbd>Esc</kbd> sale. No se cambian.
