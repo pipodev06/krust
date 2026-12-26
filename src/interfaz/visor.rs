@@ -11,7 +11,13 @@ use super::botones::{self, Boton};
 use super::consulta::Consulta;
 use super::enlaces::{self, Destino, Editor};
 use super::lateral::{self, Salida};
-use super::tema::Paleta;
+use super::tema::{self, Paleta};
+use super::vista_terminal::indexado;
+use colores::{Clase, Estado, Idioma, Trozos};
+use markdown::Pagina;
+
+mod colores;
+mod markdown;
 
 const MAX_TEXTO: u64 = 5 * 1024 * 1024;
 const MAX_IMAGEN: u64 = 50 * 1024 * 1024;
@@ -20,6 +26,8 @@ const MAX_IMAGEN: u64 = 50 * 1024 * 1024;
 const MAX_DESCOMPRIMIDA: u64 = 256 * 1024 * 1024;
 /// Caracteres que se dibujan de una línea: las de un archivo minificado no caben en una textura.
 const MAX_ANCHO: usize = 2_000;
+/// Bytes de la línea más larga que lleva colores: se calculan al dibujarla.
+const MAX_CON_COLOR: usize = 4_000;
 /// Lo que se lee para saber si un archivo es de texto.
 const MUESTRA: usize = 8 * 1024;
 
@@ -96,6 +104,20 @@ fn decodificar(bytes: Vec<u8>) -> String {
 struct Texto {
     texto: String,
     lineas: Vec<Range<usize>>,
+    idioma: Option<&'static Idioma>,
+    /// Lo que cada línea recibe abierto de la anterior. Vacío sin idioma.
+    estados: Vec<Estado>,
+    /// Con formato, si es Markdown.
+    pagina: Option<Pagina>,
+}
+
+/// Parte de una línea que se dibuja en una fila.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Fila {
+    linea: usize,
+    /// Contando desde el inicio de la línea.
+    inicio: usize,
+    fin: usize,
 }
 
 impl Texto {
@@ -107,17 +129,151 @@ impl Texto {
             lineas.push(inicio..inicio + util);
             inicio += linea.len();
         }
-        Self { texto, lineas }
+        Self {
+            texto,
+            lineas,
+            idioma: None,
+            estados: Vec::new(),
+            pagina: None,
+        }
     }
 
-    /// Lo que se dibuja de una línea, contando desde cero.
+    /// Prepara los colores y el formato que le tocan por su nombre.
+    fn de_archivo(texto: String, ruta: &Path) -> Self {
+        let mut leido = Self::nuevo(texto);
+        if es_markdown(ruta) && leido.texto.len() <= markdown::MAXIMO {
+            leido.pagina = Some(Pagina::leer(&leido.texto));
+        }
+        let nombre = match extension(ruta) {
+            vacia if vacia.is_empty() => ruta
+                .file_name()
+                .map(|n| n.to_string_lossy().to_lowercase())
+                .unwrap_or_default(),
+            extension => extension,
+        };
+        leido.idioma = colores::idioma_de(nombre.trim_start_matches('.'));
+        if let Some(idioma) = leido.idioma {
+            let mut estado = Estado::Nada;
+            for rango in &leido.lineas {
+                leido.estados.push(estado);
+                if rango.len() <= MAX_CON_COLOR {
+                    estado = colores::colorear(idioma, &leido.texto[rango.clone()], estado).1;
+                }
+            }
+        }
+        leido
+    }
+
+    fn entera(&self, indice: usize) -> &str {
+        &self.texto[self.lineas[indice].clone()]
+    }
+
+    /// Lo que se dibuja de una línea que no se ajusta, contando desde cero.
     fn linea(&self, indice: usize) -> &str {
-        let linea = &self.texto[self.lineas[indice].clone()];
+        let linea = self.entera(indice);
         match linea.char_indices().nth(MAX_ANCHO) {
             Some((corte, _)) => &linea[..corte],
             None => linea,
         }
     }
+
+    fn trozos(&self, indice: usize) -> Trozos {
+        match self.idioma {
+            Some(idioma) if self.lineas[indice].len() <= MAX_CON_COLOR => {
+                colores::colorear(idioma, self.entera(indice), self.estados[indice]).0
+            }
+            _ => Trozos::new(),
+        }
+    }
+
+    /// Las líneas partidas para que quepan en `columnas`, por los espacios si se puede.
+    fn repartir(&self, columnas: usize) -> Vec<Fila> {
+        let mut filas = Vec::with_capacity(self.lineas.len());
+        for indice in 0..self.lineas.len() {
+            let linea = self.entera(indice);
+            let (mut inicio, mut usadas) = (0, 0);
+            // Dónde termina el último espacio de la fila.
+            let mut espacio = None;
+            let mut poner = |inicio, fin| {
+                filas.push(Fila {
+                    linea: indice,
+                    inicio,
+                    fin,
+                });
+            };
+            for (lugar, c) in linea.char_indices() {
+                let ancho = celdas(c);
+                if usadas + ancho > columnas && lugar > inicio {
+                    let corte = espacio.unwrap_or(lugar);
+                    poner(inicio, corte);
+                    inicio = corte;
+                    usadas = linea[inicio..lugar].chars().map(celdas).sum();
+                    espacio = None;
+                }
+                usadas += ancho;
+                if c == ' ' || c == '\t' {
+                    espacio = Some(lugar + c.len_utf8());
+                }
+            }
+            poner(inicio, linea.len());
+        }
+        filas
+    }
+
+    /// Dónde está el texto buscado, sin distinguir mayúsculas ni tildes, como línea y rango en ella.
+    fn buscar(&self, buscado: &str) -> Vec<(usize, Range<usize>)> {
+        const MAXIMO: usize = 10_000;
+        let buscado: Vec<char> = buscado.chars().map(simple).collect();
+        let mut encontrados = Vec::new();
+        let Some(&primero) = buscado.first() else {
+            return encontrados;
+        };
+        for indice in 0..self.lineas.len() {
+            let linea = self.entera(indice);
+            let mut desde = 0;
+            for (lugar, c) in linea.char_indices() {
+                if lugar < desde || simple(c) != primero {
+                    continue;
+                }
+                let mut resto = linea[lugar..].char_indices();
+                let igual = buscado
+                    .iter()
+                    .all(|b| resto.next().is_some_and(|(_, c)| simple(c) == *b));
+                if igual {
+                    desde = lugar + resto.offset();
+                    encontrados.push((indice, lugar..desde));
+                    if encontrados.len() >= MAXIMO {
+                        return encontrados;
+                    }
+                }
+            }
+        }
+        encontrados
+    }
+}
+
+/// Celdas que ocupa un carácter en una fuente de ancho fijo.
+fn celdas(c: char) -> usize {
+    match c {
+        '\t' => 4,
+        c => unicode_width::UnicodeWidthChar::width(c).unwrap_or(0),
+    }
+}
+
+/// En minúscula y sin tilde.
+fn simple(c: char) -> char {
+    match c.to_lowercase().next().unwrap_or(c) {
+        'á' => 'a',
+        'é' => 'e',
+        'í' => 'i',
+        'ó' => 'o',
+        'ú' | 'ü' => 'u',
+        otro => otro,
+    }
+}
+
+fn es_markdown(ruta: &Path) -> bool {
+    ["md", "markdown", "mdown"].contains(&extension(ruta).as_str())
 }
 
 /// Lo que se lee del disco, fuera del hilo de la interfaz.
@@ -147,7 +303,7 @@ fn leer(ruta: &Path, lado_maximo: u32) -> Result<Leido, String> {
     if imagen {
         leer_imagen(&bytes, lado_maximo).map_err(|e| format!("No se pudo mostrar la imagen: {e}"))
     } else if parece_texto(&bytes[..bytes.len().min(MUESTRA)]) {
-        Ok(Leido::Texto(Texto::nuevo(decodificar(bytes))))
+        Ok(Leido::Texto(Texto::de_archivo(decodificar(bytes), ruta)))
     } else {
         Err("No es un archivo de texto.".to_owned())
     }
@@ -219,6 +375,40 @@ pub enum Pedido {
     Cerrar,
     /// Lo que se eligió en «Abrir con».
     Abrir(Salida),
+    /// Un enlace de una página de Markdown.
+    Enlace(Destino),
+    /// Sacarlo a su propia pestaña.
+    Pestana,
+}
+
+/// Lo que el visor necesita saber de donde está.
+#[derive(Clone, Copy)]
+pub struct Entorno<'a> {
+    pub paleta: &'a Paleta,
+    pub tamano_fuente: f32,
+    /// Con el teclado, las flechas lo recorren y Escape lo cierra.
+    pub teclado: bool,
+    pub editor_propio: bool,
+    /// No comparte la pestaña.
+    pub solo: bool,
+}
+
+/// La barra para buscar en el archivo.
+#[derive(Default)]
+struct Buscador {
+    abierto: bool,
+    enfocar: bool,
+    texto: String,
+    /// El texto con el que se calcularon `lugares`.
+    calculado: String,
+    lugares: Vec<(usize, Range<usize>)>,
+    actual: usize,
+}
+
+/// Filas ya repartidas para un ancho.
+struct Reparto {
+    columnas: usize,
+    filas: Vec<Fila>,
 }
 
 pub struct Visor {
@@ -229,6 +419,11 @@ pub struct Visor {
     contenido: Contenido,
     editores: Consulta<Vec<Editor>>,
     tenia_foco: bool,
+    ajustar_lineas: bool,
+    /// Markdown con formato, y no su texto original.
+    con_formato: bool,
+    buscador: Buscador,
+    reparto: Option<Reparto>,
 }
 
 impl Visor {
@@ -240,6 +435,13 @@ impl Visor {
     ) -> Self {
         Self {
             contenido: Self::pedir(ctx, &ruta),
+            // El código se lee mejor sin partir.
+            ajustar_lineas: matches!(extension(&ruta).as_str(), "" | "txt" | "log" | "csv")
+                || es_markdown(&ruta),
+            // Para ir a una línea hace falta el original.
+            con_formato: linea.is_none(),
+            buscador: Buscador::default(),
+            reparto: None,
             editores: Consulta::nueva(ctx, || Some(enlaces::editores_instalados())),
             ruta,
             linea,
@@ -261,6 +463,19 @@ impl Visor {
             .unwrap_or_default()
     }
 
+    pub fn ruta(&self) -> &Path {
+        &self.ruta
+    }
+
+    /// Abre la barra de búsqueda, o vuelve a ella.
+    pub fn buscar(&mut self) {
+        if matches!(self.contenido, Contenido::Texto { .. }) {
+            self.buscador.abierto = true;
+            self.buscador.enfocar = true;
+            self.con_formato = false;
+        }
+    }
+
     /// Carpeta del archivo.
     pub fn carpeta(&self) -> Option<String> {
         self.ruta.parent().map(|c| c.to_string_lossy().into_owned())
@@ -273,6 +488,8 @@ impl Visor {
         let Some(leido) = consulta.tomar() else {
             return;
         };
+        self.reparto = None;
+        self.buscador.calculado.clear();
         self.contenido = match leido {
             Some(Ok(Leido::Texto(texto))) => Contenido::Texto {
                 ir_a: self.linea.map(|l| l.saturating_sub(1) as usize),
@@ -288,22 +505,38 @@ impl Visor {
         };
     }
 
-    /// Dibuja el visor en `rect`. Con `teclado`, las flechas lo recorren y Escape lo cierra.
-    pub fn mostrar(
-        &mut self,
-        ui: &mut egui::Ui,
-        rect: Rect,
-        paleta: &Paleta,
-        tamano_fuente: f32,
-        teclado: bool,
-        editor_propio: bool,
-    ) -> Option<Pedido> {
+    /// Dibuja el visor en `rect`.
+    pub fn mostrar(&mut self, ui: &mut egui::Ui, rect: Rect, entorno: Entorno) -> Option<Pedido> {
+        let Entorno {
+            paleta,
+            tamano_fuente,
+            teclado,
+            ..
+        } = entorno;
         let ctx = ui.ctx().clone();
         self.recoger(&ctx);
         ui.painter().rect_filled(rect, 0.0, paleta.fondo);
-        let (cabecera, cuerpo) =
-            rect.split_top_bottom_at_y(rect.min.y + ui.spacing().interact_size.y + 8.0);
-        let mut pedido = self.cabecera(ui, cabecera, paleta, editor_propio);
+        let alto_de_barra = ui.spacing().interact_size.y + 8.0;
+        let (cabecera, mut cuerpo) = rect.split_top_bottom_at_y(rect.min.y + alto_de_barra);
+        let mut pedido = self.cabecera(ui, cabecera, entorno);
+        if teclado {
+            let (buscar, ajustar) = ctx.input_mut(|i| {
+                (
+                    i.consume_key(egui::Modifiers::COMMAND, egui::Key::F),
+                    i.consume_key(egui::Modifiers::ALT, egui::Key::Z),
+                )
+            });
+            if buscar {
+                self.buscar();
+            }
+            self.ajustar_lineas ^= ajustar;
+        }
+        let mut escribiendo = false;
+        if self.buscador.abierto {
+            let (barra, resto) = cuerpo.split_top_bottom_at_y(cuerpo.min.y + alto_de_barra);
+            cuerpo = resto;
+            escribiendo = self.barra_de_busqueda(ui, barra, paleta, teclado);
+        }
 
         // Al recibir el foco se lo quita a la terminal; después, Tab recorre los botones.
         let respuesta = ui.interact(
@@ -311,12 +544,17 @@ impl Visor {
             ui.scope_id().with("cuerpo"),
             egui::Sense::click_and_drag(),
         );
-        if teclado && !self.tenia_foco {
+        if teclado && !self.tenia_foco && !escribiendo {
             respuesta.request_focus();
         }
         self.tenia_foco = teclado;
-        if teclado && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            pedido = Some(Pedido::Cerrar);
+        if teclado && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            if self.buscador.abierto {
+                self.buscador.abierto = false;
+                respuesta.request_focus();
+            } else {
+                pedido = Some(Pedido::Cerrar);
+            }
         }
 
         let mut dentro = ui.new_child(egui::UiBuilder::new().max_rect(cuerpo.shrink(8.0)));
@@ -332,17 +570,39 @@ impl Visor {
                 dentro.weak("Archivo vacío.");
             }
             Contenido::Texto { texto, ir_a } => {
-                let marcada = self.linea.map(|l| l.saturating_sub(1) as usize);
+                let paso = paso_del_teclado(&dentro, tamano_fuente, teclado && !escribiendo);
+                if let Some(pagina) = texto.pagina.as_ref().filter(|_| self.con_formato) {
+                    let salto = dentro.push_id((&self.ruta, "formato"), |ui| {
+                        pagina.mostrar(ui, paleta, tamano_fuente, paso.y)
+                    });
+                    if let Some(enlace) = salto.inner {
+                        let carpeta = self.ruta.parent().unwrap_or(Path::new(""));
+                        pedido = markdown::destino_de(&enlace, carpeta)
+                            .map(Pedido::Enlace)
+                            .or(pedido);
+                    }
+                    return pedido;
+                }
+                let hoja = Hoja {
+                    texto,
+                    marcada: self.linea.map(|l| l.saturating_sub(1) as usize),
+                    lugares: if self.buscador.abierto {
+                        &self.buscador.lugares
+                    } else {
+                        &[]
+                    },
+                    actual: self.buscador.actual,
+                    ajustar: self.ajustar_lineas,
+                };
                 // Cada archivo recuerda su posición; si no, uno nuevo se abriría donde quedó el otro.
                 dentro.push_id(&self.ruta, |ui| {
-                    mostrar_texto(
+                    hoja.mostrar(
                         ui,
-                        texto,
-                        marcada,
+                        &mut self.reparto,
                         ir_a.take(),
                         paleta,
                         tamano_fuente,
-                        teclado,
+                        paso,
                     );
                 });
             }
@@ -355,17 +615,91 @@ impl Visor {
         pedido
     }
 
-    fn cabecera(
+    /// Devuelve si el campo tiene el teclado.
+    fn barra_de_busqueda(
         &mut self,
         ui: &mut egui::Ui,
         rect: Rect,
         paleta: &Paleta,
-        editor_propio: bool,
-    ) -> Option<Pedido> {
+        teclado: bool,
+    ) -> bool {
+        let Contenido::Texto { texto, ir_a } = &mut self.contenido else {
+            return false;
+        };
+        let b = &mut self.buscador;
+        ui.painter().rect_filled(rect, 0.0, paleta.superficie);
+        let mut ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect.shrink2(vec2(8.0, 4.0)))
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+        let ancho = (ui.available_width() - 210.0).clamp(80.0, 320.0);
+        let campo = ui.add(
+            tema::campo(&mut b.texto)
+                .hint_text("Buscar en el archivo")
+                .desired_width(ancho),
+        );
+        if std::mem::take(&mut b.enfocar) {
+            campo.request_focus();
+        }
+        let mut mover = 0;
+        if b.texto != b.calculado {
+            b.lugares = texto.buscar(&b.texto);
+            b.calculado.clone_from(&b.texto);
+            b.actual = 0;
+            if let Some((linea, _)) = b.lugares.first() {
+                *ir_a = Some(*linea);
+            }
+        }
+        // Al pulsar Intro el campo suelta el teclado: se lo devuelve para seguir.
+        if campo.lost_focus() && teclado && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            mover = if ui.input(|i| i.modifiers.shift) {
+                -1
+            } else {
+                1
+            };
+            campo.request_focus();
+        }
+        let hay = !b.lugares.is_empty();
+        let anterior = Boton::nuevo(iconos::CARET_UP, "Anterior").ayuda("Mayús+Intro");
+        if anterior.angosto(true).puede(hay).mostrar(&mut ui).clicked() {
+            mover = -1;
+        }
+        let siguiente = Boton::nuevo(iconos::CARET_DOWN, "Siguiente").ayuda("Intro");
+        if siguiente
+            .angosto(true)
+            .puede(hay)
+            .mostrar(&mut ui)
+            .clicked()
+        {
+            mover = 1;
+        }
+        if mover != 0 && hay {
+            let total = b.lugares.len() as isize;
+            b.actual = (b.actual as isize + mover).rem_euclid(total) as usize;
+            *ir_a = Some(b.lugares[b.actual].0);
+        }
+        if !b.texto.is_empty() {
+            ui.weak(if hay {
+                format!("{} de {}", b.actual + 1, b.lugares.len())
+            } else {
+                "Sin resultados".to_owned()
+            });
+        }
+        let cerrar = Boton::nuevo(iconos::X, "Cerrar la búsqueda").ayuda("Esc");
+        if cerrar.angosto(true).mostrar(&mut ui).clicked() {
+            b.abierto = false;
+        }
+        campo.has_focus()
+    }
+
+    fn cabecera(&mut self, ui: &mut egui::Ui, rect: Rect, entorno: Entorno) -> Option<Pedido> {
         /// Lo que se reserva para el nombre del archivo antes de quitar el texto de los botones.
         const PARA_EL_NOMBRE: f32 = 110.0;
         let mut pedido = None;
-        ui.painter().rect_filled(rect, 0.0, paleta.superficie);
+        ui.painter()
+            .rect_filled(rect, 0.0, entorno.paleta.superficie);
         let mut ui = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(rect.shrink2(vec2(8.0, 0.0)))
@@ -377,21 +711,46 @@ impl Visor {
         let cerrar = Boton::nuevo(iconos::X, "Cerrar").ayuda("Esc");
         let abrir = Boton::nuevo(iconos::ARROW_SQUARE_OUT, "Abrir con");
         let recargar = Boton::nuevo(iconos::ARROW_CLOCKWISE, "Recargar").ayuda("Leerlo de nuevo");
+        let mas = Boton::nuevo(iconos::DOTS_THREE, "Más");
         let copiar = Boton::nuevo(iconos::COPY, "Copiar").ayuda("Copiar todo");
-        let ajustar = Boton::nuevo(iconos::CORNERS_OUT, "Ajustar").ayuda("Que quepa en el panel");
-        let real = Boton::nuevo(iconos::MAGNIFYING_GLASS, "Tamaño real");
-        // Del que más falta hace que se lea al que se reconoce solo.
-        let mut orden = match self.contenido {
-            Contenido::Imagen { .. } => vec![&real, &ajustar],
-            _ => vec![&copiar],
+        let buscar = Boton::nuevo(iconos::MAGNIFYING_GLASS, "Buscar").ayuda("Ctrl+F");
+        let formato = if self.con_formato {
+            Boton::nuevo(iconos::CODE, "Ver original")
+        } else {
+            Boton::nuevo(iconos::TEXT_AA, "Ver con formato")
         };
-        orden.extend([&abrir, &recargar, &cerrar]);
+        let ajustar = Boton::nuevo(iconos::CORNERS_OUT, "Ajustar").ayuda("Que quepa en el panel");
+        let real = Boton::nuevo(iconos::MAGNIFYING_GLASS_PLUS, "Tamaño real");
+        // Del que más falta hace que se lea al que se reconoce solo.
+        let mut orden = match &self.contenido {
+            Contenido::Imagen { .. } => vec![&real, &ajustar],
+            Contenido::Texto { texto, .. } if texto.pagina.is_some() => {
+                vec![&formato, &buscar, &copiar]
+            }
+            _ => vec![&buscar, &copiar],
+        };
+        orden.extend([&abrir, &recargar, &mas, &cerrar]);
         let con_texto = botones::cuantos_con_texto(ui, &orden, PARA_EL_NOMBRE);
-        let cabe = |lugar: usize| con_texto >= orden.len() - lugar;
-        let (sin_cerrar, sin_recargar, sin_abrir) = (!cabe(0), !cabe(1), !cabe(2));
-        let (sin_propio, sin_real) = (!cabe(3), con_texto == 0);
-        if cerrar.angosto(sin_cerrar).mostrar(ui).clicked() {
+        // Contando desde el último, qué botón ya no lleva texto.
+        let total = orden.len();
+        let sin_texto = |desde_el_final: usize| total - desde_el_final >= con_texto;
+        if cerrar.angosto(sin_texto(1)).mostrar(ui).clicked() {
             pedido = Some(Pedido::Cerrar);
+        }
+        mas.angosto(sin_texto(2)).menu(ui, |ui| {
+            if matches!(self.contenido, Contenido::Texto { .. }) {
+                let puede = !self.se_ve_con_formato();
+                let casilla = egui::Checkbox::new(&mut self.ajustar_lineas, "Ajustar líneas");
+                ui.add_enabled(puede, casilla).on_hover_text("Alt+Z");
+            }
+            let pestana = egui::Button::new("Pasar a una pestaña");
+            if ui.add_enabled(!entorno.solo, pestana).clicked() {
+                pedido = Some(Pedido::Pestana);
+                ui.close();
+            }
+        });
+        if recargar.angosto(sin_texto(3)).mostrar(ui).clicked() {
+            self.contenido = Self::pedir(ui.ctx(), &self.ruta);
         }
         let destino = Destino::Archivo {
             ruta: self.ruta.clone(),
@@ -399,21 +758,20 @@ impl Visor {
             columna: None,
         };
         let editores = self.editores.revisar().and_then(Option::as_ref);
-        abrir.angosto(sin_abrir).menu(ui, |ui| {
-            if let Some(s) = lateral::menu_abrir_con(ui, editores, editor_propio, &destino) {
+        abrir.angosto(sin_texto(4)).menu(ui, |ui| {
+            let propio = entorno.editor_propio;
+            if let Some(s) = lateral::menu_abrir_con(ui, editores, propio, &destino) {
                 pedido = Some(Pedido::Abrir(s));
             }
         });
-        if recargar.angosto(sin_recargar).mostrar(ui).clicked() {
-            self.contenido = Self::pedir(ui.ctx(), &self.ruta);
-        }
         let mut detalle = None;
+        let mut abrir_busqueda = false;
         match &mut self.contenido {
             Contenido::Imagen { medidas, vista, .. } => {
-                if ajustar.angosto(sin_propio).mostrar(ui).clicked() {
+                if ajustar.angosto(sin_texto(5)).mostrar(ui).clicked() {
                     *vista = VistaDeImagen::default();
                 }
-                if real.angosto(sin_real).mostrar(ui).clicked() {
+                if real.angosto(sin_texto(6)).mostrar(ui).clicked() {
                     *vista = VistaDeImagen {
                         zoom: Some(1.0),
                         ..Default::default()
@@ -422,8 +780,13 @@ impl Visor {
                 detalle = Some(format!("{} × {}", medidas.0, medidas.1));
             }
             Contenido::Texto { texto, .. } => {
-                if copiar.angosto(sin_propio).mostrar(ui).clicked() {
+                if copiar.angosto(sin_texto(5)).mostrar(ui).clicked() {
                     ui.ctx().copy_text(texto.texto.clone());
+                }
+                abrir_busqueda = buscar.angosto(sin_texto(6)).mostrar(ui).clicked();
+                if texto.pagina.is_some() && formato.angosto(sin_texto(7)).mostrar(ui).clicked() {
+                    self.con_formato = !self.con_formato;
+                    self.buscador.abierto = false;
                 }
                 detalle = Some(match texto.lineas.len() {
                     1 => "1 línea".to_owned(),
@@ -432,77 +795,260 @@ impl Visor {
             }
             Contenido::Leyendo(_) | Contenido::Error(_) => {}
         }
+        if abrir_busqueda {
+            self.buscar();
+        }
         if let Some(detalle) = detalle.filter(|_| ui.available_width() > PARA_EL_NOMBRE + 60.0) {
             ui.weak(detalle);
         }
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.add(egui::Label::new(self.nombre()).truncate())
-                .on_hover_text(self.ruta.to_string_lossy());
+            let nombre = self.nombre();
+            let fuente = egui::TextStyle::Body.resolve(ui.style());
+            let color = entorno.paleta.texto;
+            let medida = ui
+                .painter()
+                .layout_no_wrap(nombre.clone(), fuente, color)
+                .size()
+                .x;
+            let cabe_carpeta = ui.available_width() > medida + 90.0;
+            let completa = self.ruta.to_string_lossy();
+            ui.add(egui::Label::new(nombre).truncate())
+                .on_hover_text(completa.as_ref());
+            if let Some(carpeta) = self.carpeta().filter(|_| cabe_carpeta) {
+                ui.add_space(6.0);
+                let texto = egui::RichText::new(carpeta).weak();
+                ui.add(egui::Label::new(texto).truncate())
+                    .on_hover_text(completa.as_ref());
+            }
         });
         pedido
     }
+
+    fn se_ve_con_formato(&self) -> bool {
+        self.con_formato
+            && matches!(&self.contenido, Contenido::Texto { texto, .. } if texto.pagina.is_some())
+    }
 }
 
-fn mostrar_texto(
-    ui: &mut egui::Ui,
-    texto: &Texto,
-    marcada: Option<usize>,
-    ir_a: Option<usize>,
-    paleta: &Paleta,
-    tamano_fuente: f32,
-    teclado: bool,
-) {
-    ui.spacing_mut().item_spacing = vec2(12.0, 0.0);
-    let fuente = egui::FontId::monospace(tamano_fuente);
-    let (alto, ancho_cifra) =
-        ui.fonts_mut(|f| (f.row_height(&fuente).ceil(), f.glyph_width(&fuente, '0')));
-    let total = texto.lineas.len();
-    let margen = total.to_string().len() as f32 * ancho_cifra;
-    let visible = ui.available_height();
-    let mut zona = egui::ScrollArea::both().auto_shrink([false, false]);
-    if let Some(linea) = ir_a {
-        let arriba = linea.min(total) as f32 * alto - visible / 3.0;
-        zona = zona.vertical_scroll_offset(arriba.max(0.0));
+/// Cuánto desplazan las teclas pulsadas.
+fn paso_del_teclado(ui: &egui::Ui, tamano: f32, teclado: bool) -> Vec2 {
+    if !teclado {
+        return Vec2::ZERO;
     }
-    let paso = if teclado {
-        ui.input(|i| {
-            let pulsada = |tecla| i.num_presses(tecla) as f32;
-            let vertical = (pulsada(egui::Key::ArrowUp) - pulsada(egui::Key::ArrowDown)) * alto
-                + (pulsada(egui::Key::PageUp) - pulsada(egui::Key::PageDown)) * (visible - alto)
-                + (pulsada(egui::Key::Home) - pulsada(egui::Key::End)) * total as f32 * alto;
-            let horizontal = pulsada(egui::Key::ArrowLeft) - pulsada(egui::Key::ArrowRight);
-            vec2(horizontal * ancho_cifra * 4.0, vertical)
-        })
-    } else {
-        Vec2::ZERO
-    };
-    zona.show_rows(ui, alto, total, |ui, filas| {
-        if paso != Vec2::ZERO {
-            ui.scroll_with_delta(paso);
+    let fuente = egui::FontId::monospace(tamano);
+    let (alto, cifra) =
+        ui.fonts_mut(|f| (f.row_height(&fuente).ceil(), f.glyph_width(&fuente, '0')));
+    let visible = ui.available_height();
+    /// Más que cualquier archivo: lleva al principio o al final.
+    const TODO: f32 = 1e8;
+    ui.input(|i| {
+        let pulsada = |tecla| i.num_presses(tecla) as f32;
+        let vertical = (pulsada(egui::Key::ArrowUp) - pulsada(egui::Key::ArrowDown)) * alto
+            + (pulsada(egui::Key::PageUp) - pulsada(egui::Key::PageDown)) * (visible - alto)
+            + (pulsada(egui::Key::Home) - pulsada(egui::Key::End)) * TODO;
+        let horizontal = pulsada(egui::Key::ArrowLeft) - pulsada(egui::Key::ArrowRight);
+        vec2(horizontal * cifra * 4.0, vertical)
+    })
+}
+
+/// El texto de un archivo tal como se ve ahora.
+struct Hoja<'a> {
+    texto: &'a Texto,
+    marcada: Option<usize>,
+    /// Lo encontrado, en orden.
+    lugares: &'a [(usize, Range<usize>)],
+    actual: usize,
+    ajustar: bool,
+}
+
+impl Hoja<'_> {
+    fn mostrar(
+        &self,
+        ui: &mut egui::Ui,
+        reparto: &mut Option<Reparto>,
+        ir_a: Option<usize>,
+        paleta: &Paleta,
+        tamano: f32,
+        paso: Vec2,
+    ) {
+        const SEPARACION: f32 = 12.0;
+        ui.spacing_mut().item_spacing = vec2(SEPARACION, 0.0);
+        let fuente = egui::FontId::monospace(tamano);
+        let (alto, cifra) =
+            ui.fonts_mut(|f| (f.row_height(&fuente).ceil(), f.glyph_width(&fuente, '0')));
+        let lineas = self.texto.lineas.len();
+        let margen = lineas.to_string().len() as f32 * cifra;
+        // La barra de desplazamiento no debe tapar el final de las líneas.
+        let ancho = ui.available_width() - margen - SEPARACION - 14.0;
+        let filas = if self.ajustar {
+            let columnas = ((ancho / cifra) as usize).max(10);
+            if reparto.as_ref().is_none_or(|r| r.columnas != columnas) {
+                *reparto = Some(Reparto {
+                    columnas,
+                    filas: self.texto.repartir(columnas),
+                });
+            }
+            reparto.as_ref().map(|r| r.filas.as_slice())
+        } else {
+            None
+        };
+        let total = filas.map_or(lineas, <[Fila]>::len);
+        let fila_en = |n: usize| match filas {
+            Some(filas) => filas[n],
+            None => Fila {
+                linea: n,
+                inicio: 0,
+                fin: self.texto.linea(n).len(),
+            },
+        };
+        let mut zona = egui::ScrollArea::both().auto_shrink([false, false]);
+        if let Some(linea) = ir_a {
+            // Si se busca, a la fila de lo encontrado; si no, al inicio de la línea.
+            let buscado = self.lugares.get(self.actual).filter(|(l, _)| *l == linea);
+            let lugar = buscado.map_or(0, |(_, rango)| rango.start);
+            let destino = match filas {
+                Some(filas) => filas
+                    .partition_point(|f| (f.linea, f.inicio) <= (linea, lugar))
+                    .saturating_sub(1),
+                None => linea.min(total),
+            };
+            let arriba = destino as f32 * alto - ui.available_height() / 3.0;
+            zona = zona.vertical_scroll_offset(arriba.max(0.0));
+            if filas.is_none() {
+                let antes: usize = self.texto.entera(linea.min(lineas - 1))[..lugar]
+                    .chars()
+                    .map(celdas)
+                    .sum();
+                let x = (antes as f32 + 10.0) * cifra - ancho;
+                zona = zona.horizontal_scroll_offset(x.max(0.0));
+            }
         }
-        for fila in filas {
-            ui.horizontal(|ui| {
-                ui.set_height(alto);
-                if marcada == Some(fila) {
-                    let visible = ui.clip_rect().x_range();
-                    let franja = Rect::from_x_y_ranges(visible, ui.max_rect().y_range());
-                    ui.painter().rect_filled(franja, 2.0, paleta.primario_suave);
-                }
-                let (numero, _) = ui.allocate_exact_size(vec2(margen, alto), egui::Sense::hover());
+        zona.show_rows(ui, alto, total, |ui, visibles| {
+            if paso != Vec2::ZERO {
+                ui.scroll_with_delta(paso);
+            }
+            for n in visibles {
+                let fila = fila_en(n);
+                self.fila(ui, fila, paleta, &fuente, vec2(margen, alto));
+            }
+        });
+    }
+
+    fn fila(
+        &self,
+        ui: &mut egui::Ui,
+        fila: Fila,
+        paleta: &Paleta,
+        fuente: &egui::FontId,
+        numero: Vec2,
+    ) {
+        ui.horizontal(|ui| {
+            ui.set_height(numero.y);
+            if self.marcada == Some(fila.linea) {
+                let visible = ui.clip_rect().x_range();
+                let franja = Rect::from_x_y_ranges(visible, ui.max_rect().y_range());
+                ui.painter().rect_filled(franja, 2.0, paleta.primario_suave);
+            }
+            let (margen, _) = ui.allocate_exact_size(numero, egui::Sense::hover());
+            // Lo que sigue de una línea partida va sin número.
+            if fila.inicio == 0 {
                 ui.painter().text(
-                    numero.right_top(),
+                    margen.right_top(),
                     egui::Align2::RIGHT_TOP,
-                    fila + 1,
+                    fila.linea + 1,
                     fuente.clone(),
                     paleta.texto_tenue,
                 );
-                let linea = egui::RichText::new(texto.linea(fila))
-                    .font(fuente.clone())
-                    .color(paleta.texto);
-                ui.add(egui::Label::new(linea).selectable(true).extend());
-            });
-        }
-    });
+            }
+            let primero = self.lugares.partition_point(|(l, _)| *l < fila.linea);
+            let marcas: Vec<(Range<usize>, bool)> = self.lugares[primero..]
+                .iter()
+                .enumerate()
+                .take_while(|(_, (l, _))| *l == fila.linea)
+                .map(|(i, (_, rango))| (rango.clone(), primero + i == self.actual))
+                .collect();
+            let mut trabajo = egui::text::LayoutJob::default();
+            agregar_linea(
+                &mut trabajo,
+                &self.texto.entera(fila.linea)[fila.inicio..fila.fin],
+                fila.inicio,
+                &self.texto.trozos(fila.linea),
+                &marcas,
+                paleta,
+                fuente.size,
+            );
+            ui.add(egui::Label::new(trabajo).selectable(true).extend());
+        });
+    }
+}
+
+fn agregar(
+    trabajo: &mut egui::text::LayoutJob,
+    texto: &str,
+    tamano: f32,
+    color: egui::Color32,
+    fondo: Option<egui::Color32>,
+) {
+    let formato = egui::TextFormat {
+        font_id: egui::FontId::monospace(tamano),
+        color,
+        background: fondo.unwrap_or(egui::Color32::TRANSPARENT),
+        ..Default::default()
+    };
+    trabajo.append(texto, 0.0, formato);
+}
+
+/// Agrega parte de una línea, que empieza en su byte `inicio`, con sus colores y lo encontrado.
+/// `trozos` y `marcas` cuentan desde el inicio de la línea completa.
+fn agregar_linea(
+    trabajo: &mut egui::text::LayoutJob,
+    parte: &str,
+    inicio: usize,
+    trozos: &[(Range<usize>, Clase)],
+    marcas: &[(Range<usize>, bool)],
+    paleta: &Paleta,
+    tamano: f32,
+) {
+    let fin = inicio + parte.len();
+    // Donde cambia algo.
+    let bordes = trozos.iter().map(|(r, _)| r);
+    let mut cortes: Vec<usize> = bordes
+        .chain(marcas.iter().map(|(r, _)| r))
+        .flat_map(|r| [r.start, r.end])
+        .filter(|c| (inicio + 1..fin).contains(c))
+        .collect();
+    cortes.push(fin);
+    cortes.sort_unstable();
+    cortes.dedup();
+    let mut desde = inicio;
+    for corte in cortes {
+        let clase = trozos.iter().find(|(r, _)| r.contains(&desde));
+        let marca = marcas.iter().find(|(r, _)| r.contains(&desde));
+        let (color, fondo) = match marca {
+            Some((_, true)) => (paleta.fondo, Some(paleta.advertencia)),
+            Some(_) => (paleta.texto, Some(paleta.primario_suave)),
+            None => (color_de(clase.map(|(_, c)| *c), paleta), None),
+        };
+        agregar(
+            trabajo,
+            &parte[desde - inicio..corte - inicio],
+            tamano,
+            color,
+            fondo,
+        );
+        desde = corte;
+    }
+}
+
+fn color_de(clase: Option<Clase>, paleta: &Paleta) -> egui::Color32 {
+    let ansi = |n| tema::legible(indexado(n, paleta), &[paleta.fondo, paleta.superficie]);
+    match clase {
+        None => paleta.texto,
+        Some(Clase::Comentario) => paleta.texto_tenue,
+        Some(Clase::Cadena) => ansi(2),
+        Some(Clase::Numero) => ansi(3),
+        Some(Clase::Clave) => ansi(5),
+    }
 }
 
 fn mostrar_imagen(
@@ -563,6 +1109,45 @@ mod pruebas {
         assert_eq!(texto.linea(2), "tres ñ");
         assert_eq!(texto.linea(3).chars().count(), MAX_ANCHO);
         assert!(Texto::nuevo(String::new()).lineas.is_empty());
+    }
+
+    #[test]
+    fn las_lineas_ajustadas_se_parten_por_los_espacios_sin_perder_nada() {
+        let texto = Texto::nuevo("uno dos tres\n\nabcdefghij\n日本語日本語".to_owned());
+        let filas = texto.repartir(8);
+        let partes: Vec<&str> = filas
+            .iter()
+            .map(|f| &texto.entera(f.linea)[f.inicio..f.fin])
+            .collect();
+        assert_eq!(
+            partes,
+            ["uno dos ", "tres", "", "abcdefgh", "ij", "日本語日", "本語"]
+        );
+        assert_eq!(filas[1].linea, 0);
+    }
+
+    #[test]
+    fn busca_sin_distinguir_tildes_ni_mayusculas() {
+        let texto = Texto::nuevo("Canción canción\nnada\naaa".to_owned());
+        let lugares = texto.buscar("CANCION");
+        assert_eq!(lugares, [(0, 0..8), (0, 9..17)]);
+        // Lo encontrado no se solapa.
+        assert_eq!(texto.buscar("aa"), [(2, 0..2)]);
+        assert!(texto.buscar("").is_empty());
+    }
+
+    #[test]
+    fn una_linea_dibujada_conserva_su_texto_con_colores_y_marcas() {
+        let texto = Texto::de_archivo("let añ = \"x\"; // fin".to_owned(), Path::new("a.rs"));
+        let mut trabajo = egui::text::LayoutJob::default();
+        let parte = &texto.entera(0)[4..];
+        let marcas = [(5..8, true), (12..14, false)];
+        let trozos = texto.trozos(0);
+        assert!(!trozos.is_empty());
+        let paleta = &tema::PALETA_OSCURA;
+        agregar_linea(&mut trabajo, parte, 4, &trozos, &marcas, paleta, 14.0);
+        assert_eq!(trabajo.text, parte);
+        assert!(trabajo.sections.len() > 4);
     }
 
     #[test]

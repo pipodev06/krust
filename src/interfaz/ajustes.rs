@@ -21,9 +21,9 @@ use super::tema;
 use super::vista_terminal::indexado;
 use crate::actualizaciones::{self, Estado, Version};
 use crate::configuracion::{
-    AbrirPerfiles, AnchoPestanas, Botones, Colores, Conexion, Configuracion, INSTALAR_POWERSHELL,
-    Indicadores, MAX_AVISO, MAX_HISTORIAL, PERSONALIZADO, Perfil, TamanoInterfaz, Tema,
-    VistaLateral, falta_powershell_7,
+    AbrirArchivos, AbrirPerfiles, AnchoPestanas, Botones, Colores, Conexion, Configuracion,
+    INSTALAR_POWERSHELL, Indicadores, MAX_AVISO, MAX_HISTORIAL, PERSONALIZADO, Perfil,
+    TamanoInterfaz, Tema, VistaLateral, falta_powershell_7,
 };
 use crate::terminal::grilla::FormaCursor;
 
@@ -1598,8 +1598,19 @@ impl Ajustes {
                 etiqueta(ui, "Ctrl+clic en un archivo");
                 ui.checkbox(
                     &mut b.visor,
-                    "Ver el texto y las imágenes en un panel de Krust",
+                    "Ver el texto y las imágenes en Krust",
                 );
+                ui.end_row();
+
+                etiqueta(ui, "Abrir archivos en");
+                ui.horizontal(|ui| {
+                    for (valor, nombre) in [
+                        (AbrirArchivos::Panel, "Un panel junto a la terminal"),
+                        (AbrirArchivos::Pestana, "Una pestaña"),
+                    ] {
+                        ui.selectable_value(&mut b.abrir_archivos, valor, nombre);
+                    }
+                });
                 ui.end_row();
 
                 etiqueta(ui, "Editor");
@@ -1643,6 +1654,7 @@ impl Ajustes {
             b.avisos = d.avisos;
             b.aviso_de_comando = d.aviso_de_comando;
             b.visor = d.visor;
+            b.abrir_archivos = d.abrir_archivos;
             b.revisar_pegado = d.revisar_pegado;
             b.vigilar_procesos = d.vigilar_procesos;
             b.editor = d.editor;

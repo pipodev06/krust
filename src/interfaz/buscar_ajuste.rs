@@ -132,6 +132,7 @@ pub const OPCIONES: &[Opcion] = &[
         "Programas lanzados",
         "peligrosos vigilar procesos seguridad",
     ),
+    o(Comportamiento, "Abrir archivos en", "visor panel pestaña"),
     o(
         Comportamiento,
         "Ctrl+clic en un archivo",

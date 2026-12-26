@@ -342,7 +342,7 @@ pub fn color_encima(color: Color32) -> Color32 {
 const LEGIBLE: f32 = 4.5;
 
 /// El tono más cercano a `color` que se lee sobre todos los `fondos`.
-fn legible(color: Color32, fondos: &[Color32]) -> Color32 {
+pub fn legible(color: Color32, fondos: &[Color32]) -> Color32 {
     let peor = |c: Color32| {
         let contrastes = fondos.iter().map(|f| contraste(c, *f));
         contrastes.fold(f32::INFINITY, f32::min)

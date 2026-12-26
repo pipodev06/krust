@@ -51,7 +51,8 @@ use crate::argumentos::Argumentos;
 use crate::configuracion::llaves;
 use crate::configuracion::servidores::{Respuesta, Servidor};
 use crate::configuracion::{
-    AnchoPestanas, ColoresPestanas, Conexion, Configuracion, Perfil, falta_powershell_7,
+    AbrirArchivos, AnchoPestanas, ColoresPestanas, Conexion, Configuracion, Perfil,
+    falta_powershell_7,
 };
 use crate::proyectos::Proyecto;
 use crate::riesgos;
@@ -877,6 +878,9 @@ impl AplicacionKrust {
 
     /// Muestra el archivo junto al panel con foco, o en el visor que la pestaña ya tenga.
     fn ver_archivo(&mut self, ctx: &egui::Context, ruta: PathBuf, linea: Option<u32>) {
+        if self.configuracion.abrir_archivos == AbrirArchivos::Pestana {
+            return self.ver_en_pestana(ctx, ruta, linea);
+        }
         if self.pestanas[self.activa].especial.is_some() {
             let otra = || self.pestanas.iter().position(|p| p.especial.is_none());
             let Some(indice) = self.posicion_de(self.ultima_terminal).or_else(otra) else {
@@ -906,6 +910,39 @@ impl AplicacionKrust {
             self.visores
                 .insert(id, Visor::nuevo(ctx, ruta, linea, Some(origen)));
         }
+    }
+
+    /// Lo mismo, en su propia pestaña o en la que ya lo muestra.
+    fn ver_en_pestana(&mut self, ctx: &egui::Context, ruta: PathBuf, linea: Option<u32>) {
+        let visor = Visor::nuevo(ctx, ruta, linea, None);
+        let abierta = self.pestanas.iter().position(|p| {
+            let hojas = p.nodo.hojas();
+            hojas.len() == 1
+                && self
+                    .visores
+                    .get(&hojas[0])
+                    .is_some_and(|v| v.ruta() == visor.ruta())
+        });
+        if let Some(indice) = abierta {
+            self.activa = indice;
+            self.visores.insert(self.pestanas[indice].enfocado, visor);
+        } else {
+            self.pestana_con_visor(visor);
+        }
+    }
+
+    fn pestana_con_visor(&mut self, visor: Visor) {
+        let id = Self::nuevo_id();
+        self.visores.insert(id, visor);
+        self.pestanas.push(Pestana {
+            id: Self::nuevo_id(),
+            nodo: Nodo::Hoja(id),
+            enfocado: id,
+            especial: None,
+            ampliado: None,
+            nombre: None,
+        });
+        self.activa = self.pestanas.len() - 1;
     }
 
     /// Archivos soltados sobre la ventana: en una terminal se escribe su ruta; en el visor se abre
@@ -1255,7 +1292,9 @@ impl AplicacionKrust {
             }
             Orden::Buscar => {
                 let id = self.pestanas[self.activa].enfocado;
-                if let Some(panel) = self.paneles.get_mut(&id) {
+                if let Some(visor) = self.visores.get_mut(&id) {
+                    visor.buscar();
+                } else if let Some(panel) = self.paneles.get_mut(&id) {
                     match &mut panel.busqueda {
                         Some(b) => b.enfocar(),
                         None => panel.busqueda = Some(busqueda::Busqueda::nueva()),
@@ -3286,9 +3325,14 @@ impl AplicacionKrust {
                 let mut hijo = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt(id));
                 let teclado = con_foco && sin_dialogos;
                 let tamano = self.configuracion.tamano_fuente;
-                if let Some(p) =
-                    visor.mostrar(&mut hijo, rect, paleta, tamano, teclado, editor_propio)
-                {
+                let entorno = visor::Entorno {
+                    paleta,
+                    tamano_fuente: tamano,
+                    teclado,
+                    editor_propio,
+                    solo: !varios && ampliado.is_none(),
+                };
+                if let Some(p) = visor.mostrar(&mut hijo, rect, entorno) {
                     pedido = Some((id, p));
                 }
                 if ui.rect_contains_pointer(rect) && ctx.input(|i| i.pointer.any_pressed()) {
@@ -3404,6 +3448,15 @@ impl AplicacionKrust {
         }
         match pedido {
             Some((id, visor::Pedido::Cerrar)) => self.cerrar_panel(&ctx, id),
+            Some((_, visor::Pedido::Enlace(destino))) => self.abrir_destino(&ctx, destino),
+            Some((id, visor::Pedido::Pestana)) => {
+                // Primero sale de su pestaña, que sigue con lo demás.
+                if let Some(mut visor) = self.visores.remove(&id) {
+                    self.quitar_panel(&ctx, id);
+                    visor.origen = None;
+                    self.pestana_con_visor(visor);
+                }
+            }
             Some((_, visor::Pedido::Abrir(salida))) => self.atender_lateral(&ctx, Some(salida)),
             None => {}
         }
@@ -4206,6 +4259,16 @@ mod pruebas {
         let visor = app.pestanas[0].enfocado;
         app.cerrar_panel(&ctx, visor);
         assert_eq!(app.pestanas[0].enfocado, terminal);
+
+        // En su propia pestaña, el mismo archivo no se abre dos veces.
+        app.configuracion.abrir_archivos = AbrirArchivos::Pestana;
+        app.abrir_destino(&ctx, destino(None));
+        app.activa = 0;
+        app.abrir_destino(&ctx, destino(Some(3)));
+        assert_eq!((app.pestanas.len(), app.activa), (2, 1));
+        app.cerrar_panel(&ctx, app.pestanas[1].enfocado);
+        assert_eq!(app.pestanas.len(), 1);
+        app.configuracion.abrir_archivos = AbrirArchivos::Panel;
 
         // Si solo queda el visor, la pestaña sigue abierta pero no se recupera.
         app.abrir_destino(&ctx, destino(None));

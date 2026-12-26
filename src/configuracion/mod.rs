@@ -311,6 +311,17 @@ pub enum AbrirPerfiles {
     DobleClic,
 }
 
+/// Dónde se abre un archivo para verlo.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AbrirArchivos {
+    /// Junto a la terminal.
+    #[default]
+    Panel,
+    /// En su propia pestaña.
+    Pestana,
+}
+
 /// Tamaño de botones, filas y textos de la interfaz. No cambia la terminal.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[serde(rename_all = "lowercase")]
@@ -375,6 +386,7 @@ pub struct Configuracion {
     pub editor: String,
     /// Las rutas de texto e imágenes se abren en un panel de Krust y no en el editor.
     pub visor: bool,
+    pub abrir_archivos: AbrirArchivos,
     /// Preguntar antes de pegar un comando que parece peligroso.
     pub revisar_pegado: bool,
     /// Avisar si en un panel se lanza un programa que parece peligroso.
@@ -441,6 +453,7 @@ impl Default for Configuracion {
             perfil_predeterminado: String::new(),
             editor: String::new(),
             visor: true,
+            abrir_archivos: AbrirArchivos::default(),
             revisar_pegado: true,
             vigilar_procesos: true,
             confirmar_cierre: true,
@@ -547,6 +560,9 @@ reflujo_lineas = true
 
 # Con Ctrl+clic, ver los archivos de texto y las imágenes en un panel de Krust
 visor = true
+
+# Dónde se ven: en un \"panel\" junto a la terminal o en una \"pestana\" propia
+abrir_archivos = \"panel\"
 
 # Preguntar antes de pegar un comando que parece peligroso.
 revisar_pegado = true
