@@ -180,6 +180,8 @@ pub struct AplicacionKrust {
     ajustes: ajustes::Ajustes,
     /// El teclado es del panel lateral hasta Escape, un clic fuera o elegir algo.
     teclado_en_lateral: bool,
+    /// Panel que tenía el foco en el cuadro anterior.
+    foco_anterior: usize,
     /// Panel al que se avisó por última vez que tenía el foco (modo 1004).
     foco_reportado: Option<usize>,
     /// Botón «▾» sobre el que está abierto el menú de perfiles, si lo está.
@@ -399,6 +401,7 @@ impl AplicacionKrust {
             titulo_aplicado: String::new(),
             ajustes,
             teclado_en_lateral: false,
+            foco_anterior: 0,
             foco_reportado: None,
             menu_perfiles: None,
             confirmacion: None,
@@ -1619,7 +1622,11 @@ impl AplicacionKrust {
         let nombre = elegido.as_ref().map_or("", |p| &p.nombre).to_owned();
         let nombre = nombre.as_str();
         let guardado = self.configuracion.servidores.iter();
-        let servidor = guardado.clone().find(|s| s.nombre == nombre).cloned();
+        // Otro perfil puede llamarse igual que un servidor.
+        let servidor = guardado
+            .clone()
+            .find(|s| s.nombre == nombre && elegido == Some(s.perfil()))
+            .cloned();
         let conocidos = self.configuracion.perfiles_conocidos();
         let mut ocupados: Vec<String> = conocidos.into_iter().map(|p| p.nombre).collect();
         let nueva = |conexion| Perfil {
@@ -3414,6 +3421,10 @@ impl AplicacionKrust {
 
         let enfocado = self.pestanas[self.activa].enfocado;
         self.avisar_foco(&ctx, enfocado);
+        // Se pasó a otra terminal: el teclado es para ella.
+        if std::mem::replace(&mut self.foco_anterior, enfocado) != enfocado {
+            self.teclado_en_lateral = false;
+        }
         if !ajustes_abiertos
             && !self.teclado_en_lateral
             && let Some(panel) = self.paneles.get_mut(&enfocado)

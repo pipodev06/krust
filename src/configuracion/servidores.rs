@@ -52,8 +52,10 @@ impl Servidor {
                 if servidor.destino.is_empty() {
                     servidor.poner_destino(argumento);
                 } else {
-                    // Una orden para el servidor.
+                    // Una orden para el servidor: lo que sigue ya no es de `ssh`.
                     sobran.push(argumento.clone());
+                    sobran.extend(argumentos.cloned());
+                    break;
                 }
                 continue;
             };
@@ -440,6 +442,11 @@ mod pruebas {
             Servidor::desde_perfil(&perfil(&["-t", "-L", "80:a:80", "-lana", "srv", "tmux"]));
         assert_eq!(s.destino, "ana@srv");
         assert_eq!(sobran, ["-t", "-L", "80:a:80", "tmux"]);
+
+        // Lo que va tras la orden es de ella.
+        let (s, sobran) = Servidor::desde_perfil(&perfil(&["ana@srv", "top", "-p", "5"]));
+        assert_eq!((s.destino.as_str(), s.puerto), ("ana@srv", 0));
+        assert_eq!(sobran, ["top", "-p", "5"]);
 
         // Lo que escribe Krust vuelve igual.
         let (otra, sobran) = Servidor::desde_perfil(

@@ -1044,7 +1044,7 @@ impl Lateral {
         });
         // Los de `~/.ssh/config` se editan en su archivo.
         let mut servidores = configuracion.servidores.iter();
-        let servidor = servidores.find(|s| perfil.es_ssh() && s.nombre == perfil.nombre);
+        let servidor = servidores.find(|s| s.nombre == perfil.nombre && s.perfil() == *perfil);
         let resp = dibujar_perfil(ui, paleta, perfil, alcance);
         let intro = resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         if doble && resp.clicked() && !intro {
@@ -1546,7 +1546,10 @@ fn franja_de_diferencia(
         let editores = diferencia.editores.revisar().and_then(Option::as_ref);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             Boton::nuevo(iconos::ARROW_SQUARE_OUT, "Abrir con").menu(ui, |ui| {
-                salida = menu_abrir_con(ui, editores, editor_propio, &destino);
+                // Sin pisar lo que ya se eligió en este cuadro.
+                if let Some(elegida) = menu_abrir_con(ui, editores, editor_propio, &destino) {
+                    salida = Some(elegida);
+                }
             });
             if Boton::nuevo(iconos::EYE, "Ver archivo")
                 .ayuda("Abrirlo en Krust")

@@ -186,7 +186,6 @@ mod sistema {
         ) -> i32;
         fn TerminateProcess(proceso: isize, codigo: u32) -> i32;
         fn WaitForSingleObject(objeto: isize, espera: u32) -> u32;
-        fn GetExitCodeProcess(proceso: isize, codigo: *mut u32) -> i32;
         fn GetSystemDirectoryW(carpeta: *mut u16, largo: u32) -> u32;
         fn CloseHandle(objeto: isize) -> i32;
     }
@@ -372,8 +371,18 @@ mod sistema {
         const OPCIONES: u32 = 0x40 | 0x100 | 0x400;
         const HILO_PROPIO: u32 = 0x2;
 
+        let sigue = || {
+            let mismo = |p: &Medido| p.pid == proceso.pid && p.inicio == proceso.inicio;
+            procesos().iter().any(mismo)
+        };
         // Se mantiene abierto: durante el aviso de Windows, el PID no puede pasar a otro programa.
-        let _abierto = Abierto::nuevo(proceso, CONSULTAR)?;
+        let _abierto = match Abierto::nuevo(proceso, CONSULTAR) {
+            Ok(abierto) => Some(abierto),
+            // Los de los servicios no se dejan ni consultar: por eso `taskkill` comprueba el nombre.
+            Err(fallo) if fallo.por_permiso && sigue() => None,
+            Err(fallo) if fallo.por_permiso => return Err(ya_termino(proceso)),
+            Err(fallo) => return Err(fallo),
+        };
         let mut carpeta = [0u16; 260];
         // SAFETY: `carpeta` tiene el largo que se indica. Se pregunta a Windows y no a una variable
         // de entorno, que otro programa pudo cambiar.
@@ -386,7 +395,10 @@ mod sistema {
         let mut programa = carpeta[..largo].to_vec();
         programa.extend(con_cero("\\taskkill.exe"));
         let verbo = con_cero("runas");
-        let argumentos = con_cero(&format!("/F /PID {}", proceso.pid));
+        let argumentos = con_cero(&format!(
+            "/F /FI \"PID eq {}\" /FI \"IMAGENAME eq {}\"",
+            proceso.pid, proceso.nombre
+        ));
         // SAFETY: los textos terminan en cero y viven hasta el final; la estructura tiene la forma y
         // el tamaño que espera Windows; COM se cierra solo si se abrió aquí, y el proceso lanzado se
         // comprueba y se cierra una vez.
@@ -423,13 +435,15 @@ mod sistema {
                     por_permiso: true,
                 });
             }
-            let mut codigo = 1;
             WaitForSingleObject(lanzamiento.proceso, 15_000);
-            GetExitCodeProcess(lanzamiento.proceso, &mut codigo);
             CloseHandle(lanzamiento.proceso);
-            if codigo == 0 {
+        }
+        // `taskkill` también dice que fue bien si ningún proceso pasó sus filtros: se mira si sigue.
+        for _ in 0..10 {
+            if !sigue() {
                 return Ok(());
             }
+            std::thread::sleep(Duration::from_millis(100));
         }
         Err(Fallo::nuevo(format!(
             "Ni como administrador se pudo detener {}. Puede protegerlo otro programa, como el \
