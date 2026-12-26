@@ -3003,7 +3003,10 @@ impl AplicacionKrust {
                 let (texto, color) = match (nota, aviso) {
                     (Some(nota), _) => (nota, paleta.advertencia),
                     (None, Some(aviso)) => (aviso, paleta.peligro),
-                    (None, None) => ("Krust", paleta.texto_tenue),
+                    (None, None) => (
+                        concat!("Krust ", env!("CARGO_PKG_VERSION")),
+                        paleta.texto_tenue,
+                    ),
                 };
                 ui.label(egui::RichText::new(texto).color(color));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
