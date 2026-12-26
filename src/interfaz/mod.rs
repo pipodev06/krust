@@ -3891,6 +3891,26 @@ fn fuentes_base() -> egui::FontDefinitions {
     fuentes
 }
 
+/// Fuente de la terminal si el usuario no elige otra, con su negrita. Esta no trae los iconos de
+/// Nerd Fonts, que salen de la normal.
+fn fuentes_incluidas() -> egui::FontDefinitions {
+    let mut fuentes = fuentes_base();
+    let negrita = include_bytes!("../../recursos/fuentes/JetBrainsMono-Bold.ttf");
+    agregar_negrita(&mut fuentes, egui::FontData::from_static(negrita));
+    fuentes
+}
+
+fn agregar_negrita(fuentes: &mut egui::FontDefinitions, datos: egui::FontData) {
+    let nombre = fuentes::NEGRITA.to_owned();
+    // Lo que no tenga la negrita sale con las mismas fuentes que el texto normal.
+    let mut familia = fuentes.families[&egui::FontFamily::Monospace].clone();
+    familia.insert(0, nombre.clone());
+    fuentes
+        .families
+        .insert(egui::FontFamily::Name(nombre.as_str().into()), familia);
+    fuentes.font_data.insert(nombre, std::sync::Arc::new(datos));
+}
+
 /// Añade al final de la familia monoespaciada una fuente del sistema con símbolos (flechas,
 /// controles multimedia como ⏵, formas), para que no salgan cuadros vacíos en los programas
 /// que los usan, como Claude Code.
@@ -3944,14 +3964,14 @@ fn tipo_de_conexion(perfil: &Perfil) -> &'static str {
 fn cargar_fuente(ctx: &egui::Context, ruta: &str) -> Option<String> {
     let ruta = ruta.trim();
     if ruta.is_empty() {
-        ctx.set_fonts(fuentes_base());
+        ctx.set_fonts(fuentes_incluidas());
         return None;
     }
     let bytes = match fuentes::leer(std::path::Path::new(ruta)) {
         Ok(bytes) => bytes,
         Err(error) => {
             // Sin la fuente del usuario siguen haciendo falta las de base, que traen los iconos.
-            ctx.set_fonts(fuentes_base());
+            ctx.set_fonts(fuentes_incluidas());
             return Some(error);
         }
     };
@@ -3967,14 +3987,7 @@ fn cargar_fuente(ctx: &egui::Context, ruta: &str) -> Option<String> {
         .or_default()
         .insert(0, "usuario".to_owned());
     if let Some(datos) = negrita {
-        let nombre = fuentes::NEGRITA.to_owned();
-        // Lo que no tenga la negrita sale con las mismas fuentes que el texto normal.
-        let mut familia = fuentes.families[&egui::FontFamily::Monospace].clone();
-        familia.insert(0, nombre.clone());
-        fuentes
-            .families
-            .insert(egui::FontFamily::Name(nombre.as_str().into()), familia);
-        fuentes.font_data.insert(nombre, std::sync::Arc::new(datos));
+        agregar_negrita(&mut fuentes, datos);
     }
     ctx.set_fonts(fuentes);
     None

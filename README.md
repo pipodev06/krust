@@ -29,9 +29,9 @@ Descárgalo de la [última versión](https://github.com/pipodev06/krust/releases
 
 | Sesiones | Panel lateral |
 |---|---|
-| **Pestañas y paneles divididos** · mover una pestaña a otra ventana · **proyectos** que abren sus carpetas y comandos · recuperar la sesión al abrir · perfiles de shell (PowerShell, cmd, Git Bash, WSL) | **Qué hace cada sesión** (trabajando, lista, aviso) · aviso cuando un agente de IA termina o pide permiso, o al acabar un comando largo · **historial de avisos** · **monitor** de CPU y memoria · explorador de archivos, con visor de texto e imágenes |
+| **Pestañas y paneles divididos** · mover una pestaña a otra ventana · **proyectos** que abren sus carpetas y comandos · recuperar la sesión al abrir · perfiles de shell (PowerShell, cmd, Git Bash, WSL) | **Qué hace cada sesión** (trabajando, lista, aviso) · aviso cuando un agente de IA termina o pide permiso, o al acabar un comando largo · **historial de avisos** · **monitor** de CPU y memoria · explorador de archivos, con visor de Markdown, código e imágenes |
 | **Git y SSH** | **Herramientas** |
-| **Vista Git** de solo lectura: rama, cambios, árbol de commits y diferencias · **servidores SSH** propios o de `~/.ssh/config`, con aviso si responden e instalación de tu llave · telnet y puerto serie | **Paleta de comandos** · búsqueda en el historial · resultado y duración de cada comando, con su salida plegable · enlaces con Ctrl+clic · **editor del prompt** (Starship) · temas (Dracula, Nord, Gruvbox, Tokyo Night, Solarized) |
+| **Vista Git** de solo lectura: rama, cambios, árbol de commits y diferencias · **servidores SSH** propios o de `~/.ssh/config`, con aviso si responden · **gestor de llaves SSH**: crear, instalar, exportar y quitar · telnet y puerto serie | **Buscador general** · búsqueda en el historial · resultado y duración de cada comando, con su salida plegable · enlaces con Ctrl+clic · **editor del prompt** (Starship) · temas (Dracula, Nord, Gruvbox, Tokyo Night, Solarized) |
 
 <details>
 <summary>Ajustes</summary>
@@ -86,7 +86,7 @@ En el Explorador: clic derecho en una carpeta, «Mostrar más opciones», «Abri
 
 | Atajo | Acción |
 |---|---|
-| <kbd>Ctrl</kbd>+<kbd>Mayús</kbd>+<kbd>P</kbd> | Paleta con todos los comandos |
+| <kbd>Ctrl</kbd>+<kbd>Mayús</kbd>+<kbd>P</kbd> | Buscador general: comandos, ajustes, pestañas y servidores |
 | <kbd>Ctrl</kbd>+<kbd>Mayús</kbd>+<kbd>B</kbd> | Panel lateral |
 | <kbd>Ctrl</kbd>+<kbd>Mayús</kbd>+<kbd>M</kbd> | Monitor de CPU y memoria |
 | <kbd>Ctrl</kbd>+<kbd>Mayús</kbd>+<kbd>L</kbd> | Usar el teclado en el panel lateral |
@@ -98,16 +98,17 @@ En el Explorador: clic derecho en una carpeta, «Mostrar más opciones», «Abri
 | <kbd>Ctrl</kbd>+<kbd>Mayús</kbd>+<kbd>F</kbd> | Buscar en el historial |
 | <kbd>Ctrl</kbd>+<kbd>,</kbd> | Ajustes |
 
-Todos los atajos se cambian en Ajustes, sección Atajos.
+Todos los atajos se cambian en Ajustes, sección Atajos. La lista completa está en la [guía de configuración](CONFIGURACION.md#atajos).
 
 ## Configuración
 
-Todo vive en `%APPDATA%\krust`. Ajustes guarda solo, y con Ajustes abierto, lo que cambies en `config.toml` con otro programa se aplica al momento.
+Cada opción, con su valor por defecto, está en la [guía de configuración](CONFIGURACION.md). Todo vive en `%APPDATA%\krust`. Ajustes guarda solo, y con Ajustes abierto, lo que cambies en `config.toml` con otro programa se aplica al momento.
 
 | Archivo | Para qué |
 |---|---|
 | `config.toml` | Tema, fuente, shell, perfiles, atajos y opciones. |
 | `prompt.toml` | El prompt que eliges en Ajustes, para Starship. Lo escribe Krust; tu `starship.toml` no se toca. |
+| `ssh.toml` | Con qué llave se entró a cada servidor y cuándo. No guarda contraseñas ni llaves. |
 | `sesion.toml` | Pestañas, paneles y carpetas para recuperar la sesión. No guarda la salida ni los comandos. Se apaga con `restaurar_sesion = false`. |
 | `proyectos.toml` | Pestañas que guardas como proyecto, con el comando que escribas para cada panel. Va sin cifrar: no pongas contraseñas. |
 | `fuentes` | Fuentes que añades en Ajustes. |

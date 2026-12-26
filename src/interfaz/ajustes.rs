@@ -565,7 +565,7 @@ pub fn campos_de_serie(
     perfil: &mut Perfil,
     puertos: &mut Option<Vec<String>>,
 ) {
-    /// Las habituales; en `config.toml` se puede escribir otra.
+    /// Las habituales; otra se escribe al lado.
     const VELOCIDADES: [u32; 9] = [
         1_200, 4_800, 9_600, 19_200, 38_400, 57_600, 115_200, 230_400, 921_600,
     ];
@@ -606,13 +606,23 @@ pub fn campos_de_serie(
 
     ui.label("Velocidad");
     let mut velocidad = perfil.baudios();
-    egui::ComboBox::from_id_salt(("perfil_velocidad", clave))
-        .selected_text(velocidad.to_string())
-        .show_ui(ui, |ui| {
-            for opcion in VELOCIDADES {
-                ui.selectable_value(&mut velocidad, opcion, opcion.to_string());
-            }
-        });
+    ui.horizontal(|ui| {
+        let texto = if VELOCIDADES.contains(&velocidad) {
+            velocidad.to_string()
+        } else {
+            "Otra".to_owned()
+        };
+        egui::ComboBox::from_id_salt(("perfil_velocidad", clave))
+            .selected_text(texto)
+            .show_ui(ui, |ui| {
+                for opcion in VELOCIDADES {
+                    ui.selectable_value(&mut velocidad, opcion, opcion.to_string());
+                }
+            });
+        let otra = egui::DragValue::new(&mut velocidad).range(50..=12_000_000);
+        ui.add(otra.suffix(" baudios"))
+            .on_hover_text("Haz clic para escribir otra velocidad");
+    });
     if velocidad != perfil.baudios() {
         perfil.velocidad = velocidad;
     }
@@ -1028,6 +1038,7 @@ impl Ajustes {
                         self.borrador.ancho_pestanas == AnchoPestanas::Fijo,
                         egui::Slider::new(&mut self.borrador.ancho_pestana, 80.0..=400.0)
                             .step_by(10.0)
+                            .clamping(egui::SliderClamping::Edits)
                             .suffix(" px"),
                     );
                 });
@@ -1067,18 +1078,25 @@ impl Ajustes {
 
                 etiqueta(ui, "Tamaño de letra");
                 ui.add(
-                    egui::Slider::new(&mut self.borrador.tamano_fuente, 8.0..=48.0).step_by(1.0),
+                    egui::Slider::new(&mut self.borrador.tamano_fuente, 8.0..=48.0)
+                        .step_by(1.0)
+                        .clamping(egui::SliderClamping::Edits),
                 );
                 ui.end_row();
 
                 etiqueta(ui, "Interlineado");
-                ui.add(egui::Slider::new(&mut self.borrador.interlineado, 1.0..=2.5).step_by(0.05));
+                ui.add(
+                    egui::Slider::new(&mut self.borrador.interlineado, 1.0..=2.5)
+                        .step_by(0.05)
+                        .clamping(egui::SliderClamping::Edits),
+                );
                 ui.end_row();
 
                 etiqueta(ui, "Margen");
                 ui.add(
                     egui::Slider::new(&mut self.borrador.margen, 0.0..=64.0)
                         .step_by(2.0)
+                        .clamping(egui::SliderClamping::Edits)
                         .suffix(" px"),
                 );
                 ui.end_row();

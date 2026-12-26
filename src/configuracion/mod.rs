@@ -484,7 +484,8 @@ pub const MAX_AVISO: u32 = 86_400;
 
 const PLANTILLA: &str = "\
 # Configuración de Krust. Los cambios se aplican al volver a abrir la aplicación, o enseguida
-# si está abierta la pestaña de Ajustes.
+# si está abierta la pestaña de Ajustes. Todas las opciones, explicadas:
+# https://github.com/pipodev06/krust/blob/main/CONFIGURACION.md
 
 # \"sistema\", \"oscuro\" o \"claro\"
 tema = \"sistema\"
@@ -570,7 +571,7 @@ revisar_pegado = true
 # Avisar si en una terminal se lanza un programa que parece peligroso.
 vigilar_procesos = true
 
-# Editor para las demás rutas, y para el botón «Abrir en el editor» del visor. Vacío: el programa asociado del sistema.
+# Editor para las demás rutas, y para «Abrir con» en el visor. Vacío: el programa del sistema.
 # Ejemplo: editor = \"code.cmd -g {archivo}:{linea}:{columna}\"
 editor = \"\"
 
@@ -578,7 +579,7 @@ editor = \"\"
 #   [atajos]
 #   nueva_pestana = \"ctrl+alt+n\"
 #   ajustes = \"\"        # vacío: sin atajo
-# Los nombres están en Ajustes. Teclas: letras, números, tab, izquierda, derecha, arriba,
+# Los nombres están en la guía CONFIGURACION.md del repositorio. Teclas: letras, números, tab, izquierda, derecha, arriba,
 # abajo, repag, avpag, mas, menos, coma, etc. Hace falta ctrl o alt.
 
 # Perfiles de terminal (se ofrecen en el menú ▾ junto al «+»). Van después de
@@ -608,6 +609,8 @@ integracion_shell = true
 # Prompt de Starship en PowerShell, si está instalado. Vale solo dentro de Krust: fuera manda tu
 # perfil. Con false, Krust usa el prompt normal aunque tu perfil active Starship
 usar_starship = true
+
+# Prompt propio: se arma en Ajustes, sección Prompt, y queda aquí en [prompt]
 
 # Líneas de historial que se conservan
 lineas_historial = 10000
@@ -951,6 +954,36 @@ impl Configuracion {
 #[cfg(test)]
 mod pruebas {
     use super::*;
+
+    /// La guía dice cada opción con su valor por defecto.
+    #[test]
+    fn la_guia_explica_todas_las_opciones() {
+        let guia = include_str!("../../CONFIGURACION.md");
+        let falta = |tabla: &str, clave: &str, valor: &toml::Value| {
+            let seccion = match tabla {
+                "" => guia,
+                tabla => guia.split(&format!("### `[{tabla}]`")).nth(1).unwrap(),
+            };
+            let valor = match valor {
+                toml::Value::Float(f) => (*f as f32).to_string(),
+                otro => otro.to_string(),
+            };
+            let fila = format!("| `{clave}` | `{valor}` |");
+            (!seccion.contains(&fila)).then(|| format!("[{tabla}] {fila}"))
+        };
+        let valores = toml::Table::try_from(Configuracion::default()).unwrap();
+        let mut faltan = Vec::new();
+        for (clave, valor) in &valores {
+            match valor {
+                toml::Value::Table(tabla) => {
+                    let sueltas = tabla.iter().filter(|(c, _)| *c != "piezas");
+                    faltan.extend(sueltas.filter_map(|(c, v)| falta(clave, c, v)));
+                }
+                _ => faltan.extend(falta("", clave, valor)),
+            }
+        }
+        assert!(faltan.is_empty(), "{}", faltan.join("\n"));
+    }
 
     #[test]
     fn la_plantilla_es_valida_y_equivale_a_los_valores_por_defecto() {

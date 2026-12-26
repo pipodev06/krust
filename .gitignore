@@ -2,8 +2,9 @@
 
 # Fuentes descargadas (licencia OFL); no se versionan por su peso
 recursos/fuentes/*.ttf
-# La incluida en el ejecutable sí se versiona: sin ella no compila
+# Las incluidas en el ejecutable sí se versionan: sin ellas no compila
 !recursos/fuentes/JetBrainsMonoNerdFontMono-Regular.ttf
+!recursos/fuentes/JetBrainsMono-Bold.ttf
 
 # Instalador generado
 instalador/salida/

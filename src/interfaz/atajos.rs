@@ -450,6 +450,19 @@ mod pruebas {
     use super::*;
 
     #[test]
+    fn la_guia_tiene_todos_los_atajos() {
+        let guia = include_str!("../../CONFIGURACION.md");
+        for d in DEFINICIONES {
+            let atajo = match d.atajo {
+                "" => "sin atajo".to_owned(),
+                atajo => format!("`{atajo}`"),
+            };
+            let fila = format!("| `{}` | {atajo} |", d.nombre);
+            assert!(guia.contains(&fila), "falta en CONFIGURACION.md: {fila}");
+        }
+    }
+
+    #[test]
     fn una_combinacion_pulsada_se_escribe_y_se_vuelve_a_leer() {
         let m = Modifiers::CTRL | Modifiers::SHIFT;
         for &tecla in Key::ALL {
