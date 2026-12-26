@@ -47,7 +47,9 @@ use eframe::egui;
 
 use crate::argumentos::Argumentos;
 use crate::configuracion::servidores::Servidor;
-use crate::configuracion::{AnchoPestanas, Conexion, Configuracion, Perfil, falta_powershell_7};
+use crate::configuracion::{
+    AnchoPestanas, ColoresPestanas, Conexion, Configuracion, Perfil, falta_powershell_7,
+};
 use crate::proyectos::Proyecto;
 use crate::riesgos;
 use crate::sesion::{Guardian, NodoGuardado, PestanaGuardada, Sesion};
@@ -77,6 +79,15 @@ impl Especial {
             Self::Monitor => "Monitor",
             Self::Avisos => "Avisos",
         }
+    }
+
+    /// El elegido en Ajustes; ninguno si se ve como las demás.
+    fn color(self, c: &ColoresPestanas) -> Option<egui::Color32> {
+        tema::color_de_texto(match self {
+            Self::Ajustes => &c.ajustes,
+            Self::Monitor => &c.monitor,
+            Self::Avisos => &c.avisos,
+        })
     }
 
     /// Su única hoja, que no corresponde a ningún panel.
@@ -2521,10 +2532,14 @@ impl AplicacionKrust {
                         for (i, titulo) in titulos.iter().enumerate() {
                             let recortado: String = titulo.chars().take(24).collect();
                             let activa = i == self.activa;
-                            let color = if activa {
-                                paleta.texto
-                            } else {
-                                paleta.texto_tenue
+                            let tinte = self.pestanas[i]
+                                .especial
+                                .and_then(|e| e.color(&self.configuracion.colores_pestanas))
+                                .map(|c| tema::Tinte::nuevo(paleta, c));
+                            let color = match &tinte {
+                                Some(tinte) => tinte.texto,
+                                None if activa => paleta.texto,
+                                None => paleta.texto_tenue,
                             };
                             let galeria =
                                 ui.painter()
@@ -2571,11 +2586,13 @@ impl AplicacionKrust {
                                 egui::Sense::CLICK,
                             );
 
-                            if activa || resp.hovered() {
-                                let fondo = if activa {
-                                    paleta.superficie_2
-                                } else {
-                                    paleta.superficie
+                            if activa || resp.hovered() || tinte.is_some() {
+                                let fondo = match &tinte {
+                                    Some(tinte) if activa => tinte.activa,
+                                    Some(tinte) if resp.hovered() => tinte.encima,
+                                    Some(tinte) => tinte.fondo,
+                                    None if activa => paleta.superficie_2,
+                                    None => paleta.superficie,
                                 };
                                 ui.painter().rect_filled(rect, 4.0, fondo);
                             }
@@ -2584,7 +2601,8 @@ impl AplicacionKrust {
                                     egui::pos2(rect.min.x, rect.max.y - 2.0),
                                     egui::vec2(rect.width(), 2.0),
                                 );
-                                ui.painter().rect_filled(barra, 0.0, paleta.primario);
+                                let color = tinte.as_ref().map_or(paleta.primario, |t| t.texto);
+                                ui.painter().rect_filled(barra, 0.0, color);
                             }
                             let hojas = self.pestanas[i].nodo.hojas();
                             let mayor = hojas

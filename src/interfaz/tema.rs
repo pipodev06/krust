@@ -299,6 +299,27 @@ fn contraste(a: Color32, b: Color32) -> f32 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
+/// Colores de una pestaña teñida: el fondo en cada estado y un texto que se lee en todos.
+pub struct Tinte {
+    pub fondo: Color32,
+    pub encima: Color32,
+    pub activa: Color32,
+    pub texto: Color32,
+}
+
+impl Tinte {
+    pub fn nuevo(paleta: &Paleta, color: Color32) -> Self {
+        let con = |cuanto| mezclar(paleta.superficie, color, cuanto);
+        let (fondo, encima, activa) = (con(0.12), con(0.2), con(0.28));
+        Self {
+            fondo,
+            encima,
+            activa,
+            texto: legible(color, &[fondo, encima, activa]),
+        }
+    }
+}
+
 /// Blanco o negro: el que mejor se ve encima de `color`.
 pub fn color_encima(color: Color32) -> Color32 {
     if contraste(color, Color32::WHITE) > contraste(color, Color32::BLACK) {
@@ -585,6 +606,10 @@ mod pruebas {
                     contraste(p.primario_contraste, p.primario) >= 4.4,
                     "{color}"
                 );
+                let t = Tinte::nuevo(base, color_de_texto(color).unwrap());
+                for fondo in [t.fondo, t.encima, t.activa] {
+                    assert!(contraste(t.texto, fondo) >= 4.4, "{color} {fondo:?}");
+                }
             }
         }
     }

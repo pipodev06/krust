@@ -191,6 +191,38 @@ fn muestra_de_color(ui: &mut egui::Ui, color: egui::Color32, elegido: bool, nomb
     resp.on_hover_text(nombre).clicked()
 }
 
+/// Fila de colores: el de no elegir ninguno, los de la lista y uno libre.
+fn elegir_color(ui: &mut egui::Ui, campo: &mut String, vacio: egui::Color32, nombre_vacio: &str) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let de_la_lista = campo.is_empty()
+            || tema::ACENTOS
+                .iter()
+                .any(|a| a.1.eq_ignore_ascii_case(campo));
+        if muestra_de_color(ui, vacio, campo.is_empty(), nombre_vacio) {
+            campo.clear();
+        }
+        for (nombre, hex) in tema::ACENTOS {
+            let color = tema::color_de_texto(hex).unwrap_or(vacio);
+            if muestra_de_color(ui, color, campo.eq_ignore_ascii_case(hex), nombre) {
+                *campo = hex.to_owned();
+            }
+        }
+        ui.add_space(8.0);
+        let mut rgb = rgb_de(campo, vacio);
+        if ui
+            .color_edit_button_srgb(&mut rgb)
+            .on_hover_text("Otro color")
+            .changed()
+        {
+            *campo = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
+        }
+        if !de_la_lista {
+            ui.weak(campo.as_str());
+        }
+    });
+}
+
 /// Lista de editores. `true` si hay que escribir el comando: se eligió «Otro…» o el guardado no es de
 /// ninguno de la lista.
 fn elegir_editor(
@@ -1013,6 +1045,18 @@ impl Ajustes {
                     );
                 });
                 ui.end_row();
+
+                let sin_color = tema::paleta_actual(ui.ctx()).borde;
+                let colores = &mut self.borrador.colores_pestanas;
+                for (etiqueta, campo) in [
+                    ("Pestaña Ajustes", &mut colores.ajustes),
+                    ("Pestaña Monitor", &mut colores.monitor),
+                    ("Pestaña Avisos", &mut colores.avisos),
+                ] {
+                    ui.label(etiqueta);
+                    elegir_color(ui, campo, sin_color, "Sin color");
+                    ui.end_row();
+                }
             });
         ui.add_space(12.0);
         self.colores_propios(ui);
@@ -1020,6 +1064,7 @@ impl Ajustes {
             b.esquema = d.esquema;
             b.tema = d.tema;
             b.colores = d.colores;
+            b.colores_pestanas = d.colores_pestanas;
             b.botones = d.botones;
             b.tamano_interfaz = d.tamano_interfaz;
             b.indicadores = d.indicadores;
@@ -1196,34 +1241,7 @@ impl Ajustes {
         let guardado = self.borrador == self.guardada;
         let campo = &mut self.borrador.colores.primario;
         ui.vertical(|ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                let de_la_lista = campo.is_empty()
-                    || tema::ACENTOS
-                        .iter()
-                        .any(|a| a.1.eq_ignore_ascii_case(campo));
-                if muestra_de_color(ui, del_esquema, campo.is_empty(), "El del esquema") {
-                    campo.clear();
-                }
-                for (nombre, hex) in tema::ACENTOS {
-                    let color = tema::color_de_texto(hex).unwrap_or(del_esquema);
-                    if muestra_de_color(ui, color, campo.eq_ignore_ascii_case(hex), nombre) {
-                        *campo = hex.to_owned();
-                    }
-                }
-                ui.add_space(8.0);
-                let mut rgb = rgb_de(campo, del_esquema);
-                if ui
-                    .color_edit_button_srgb(&mut rgb)
-                    .on_hover_text("Otro color")
-                    .changed()
-                {
-                    *campo = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
-                }
-                if !de_la_lista {
-                    ui.weak(campo.as_str());
-                }
-            });
+            elegir_color(ui, campo, del_esquema, "El del esquema");
             let usado = tema::paleta_actual(ui.ctx()).primario;
             if guardado && tema::color_de_texto(campo).is_some_and(|c| c != usado) {
                 ui.weak("En este tema se usa un tono parecido, para que se lea bien.");

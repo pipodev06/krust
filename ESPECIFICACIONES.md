@@ -199,3 +199,4 @@ Requisito descubierto: ConPTY consulta la posición del cursor (`ESC[6n`) y no c
 - [x] Instalar una llave dice cuál es, no la repite si ya estaba y le pone el comentario `krust:<llave>@<equipo>`, para reconocerla en el servidor.
 - [x] Explorador, en Windows: «Este equipo» con los discos y su espacio libre (de los de red y extraíbles solo la letra, sin consultarlos). Los archivos ocultos del sistema se muestran solo si se pide.
 - [x] El editor se elige de una lista de los instalados; «Otro…» deja escribir el comando.
+- [x] Las pestañas Ajustes, Monitor y Avisos llevan su propio color, para distinguirlas de las terminales. Se cambia o se quita en Ajustes, Apariencia (`[colores_pestanas]`), y el título se ajusta hasta leerse bien en cada tema.

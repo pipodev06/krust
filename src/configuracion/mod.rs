@@ -195,6 +195,25 @@ pub struct Colores {
     pub ansi: Vec<String>,
 }
 
+/// Color (`#rrggbb`) de las pestañas propias de Krust. Vacío = como las demás.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct ColoresPestanas {
+    pub ajustes: String,
+    pub monitor: String,
+    pub avisos: String,
+}
+
+impl Default for ColoresPestanas {
+    fn default() -> Self {
+        Self {
+            ajustes: "#9b6bff".to_owned(),
+            monitor: "#14b8a6".to_owned(),
+            avisos: "#e85a9b".to_owned(),
+        }
+    }
+}
+
 /// Ancho de las pestañas: se ajustan al título o todas miden lo mismo.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[serde(rename_all = "lowercase")]
@@ -263,6 +282,7 @@ pub struct Configuracion {
     /// Esquema de colores: «krust» u otro con nombre (dracula, nord, gruvbox, ...).
     pub esquema: String,
     pub colores: Colores,
+    pub colores_pestanas: ColoresPestanas,
     pub botones: Botones,
     pub tamano_interfaz: TamanoInterfaz,
     pub indicadores: Indicadores,
@@ -342,6 +362,7 @@ impl Default for Configuracion {
             tema: Tema::Sistema,
             esquema: "krust".to_owned(),
             colores: Colores::default(),
+            colores_pestanas: ColoresPestanas::default(),
             botones: Botones::default(),
             tamano_interfaz: TamanoInterfaz::default(),
             indicadores: Indicadores::default(),
@@ -676,6 +697,14 @@ impl Configuracion {
                 ));
             }
         }
+        let p = &configuracion.colores_pestanas;
+        for texto in [&p.ajustes, &p.monitor, &p.avisos] {
+            if !texto.is_empty() && !crate::interfaz::es_color_valido(texto) {
+                return Err(format!(
+                    "Configuración inválida: el color de pestaña «{texto}» debe ser como #1a2b3c."
+                ));
+            }
+        }
         let p = &configuracion.prompt;
         for texto in p.piezas.iter().map(|p| &p.color).chain([&p.color_simbolo]) {
             if !crate::interfaz::es_color_valido(texto) {
@@ -826,6 +855,14 @@ mod pruebas {
         assert_eq!(c.colores.fondo, "#101418");
         assert!(Configuracion::desde_texto("[colores]\nfondo = \"rojo\"").is_err());
         assert!(Configuracion::desde_texto("[colores]\nansi = [\"#000000\"]").is_err());
+    }
+
+    #[test]
+    fn los_colores_de_pestana_se_validan_y_se_pueden_quitar() {
+        let c = Configuracion::desde_texto("[colores_pestanas]\nmonitor = \"\"").unwrap();
+        assert!(c.colores_pestanas.monitor.is_empty());
+        assert!(!c.colores_pestanas.ajustes.is_empty());
+        assert!(Configuracion::desde_texto("[colores_pestanas]\navisos = \"rojo\"").is_err());
     }
 
     #[test]
