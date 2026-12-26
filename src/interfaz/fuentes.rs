@@ -4,11 +4,14 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+use eframe::egui;
 use skrifa::raw::TableProvider;
 use skrifa::string::StringId;
 use skrifa::{FontRef, MetadataProvider};
 
 use crate::configuracion::Configuracion;
+
+const PESO_NEGRITA: f32 = 700.0;
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Fuente {
@@ -125,6 +128,43 @@ fn describir(ruta: &Path) -> Option<(Fuente, bool)> {
         },
         normal,
     ))
+}
+
+/// Familia de egui con la negrita de la terminal. Solo está si la fuente tiene una.
+pub const NEGRITA: &str = "negrita";
+
+/// La negrita de una fuente: ella misma con otro peso, si es variable, o el archivo de al lado.
+pub fn negrita_de(ruta: &Path, bytes: &[u8]) -> Option<egui::FontData> {
+    let peso = skrifa::Tag::new(b"wght");
+    let fuente = FontRef::from_index(bytes, 0).ok()?;
+    let ejes = fuente.axes();
+    if ejes
+        .iter()
+        .any(|e| e.tag() == peso && e.max_value() >= PESO_NEGRITA)
+    {
+        let mut datos = egui::FontData::from_owned(bytes.to_vec());
+        datos.tweak.coords = egui::epaint::text::VariationCoords::new([(b"wght", PESO_NEGRITA)]);
+        return Some(datos);
+    }
+    // Leer toda la carpeta del sistema tardaría: solo las que empiezan igual.
+    let inicio = |r: &Path| -> Option<String> {
+        let nombre = r.file_stem()?.to_string_lossy().to_lowercase();
+        Some(nombre.chars().take(6).collect())
+    };
+    let (nombre, prefijo) = (describir(ruta)?.0.nombre, inicio(ruta)?);
+    let mut vecinas = Vec::new();
+    archivos_de(ruta.parent()?, 0, &mut vecinas);
+    vecinas
+        .into_iter()
+        .filter(|r| inicio(r).as_ref() == Some(&prefijo))
+        .find_map(|r| {
+            let bytes = leer(&r).ok()?;
+            let atributos = FontRef::from_index(&bytes, 0).ok()?.attributes();
+            let sirve = atributos.weight == skrifa::attribute::Weight::BOLD
+                && atributos.style == skrifa::attribute::Style::Normal
+                && describir(&r)?.0.nombre == nombre;
+            sirve.then(|| egui::FontData::from_owned(bytes))
+        })
 }
 
 /// Fuentes que se ofrecen: las del usuario, las que acompañan a la `actual` y las monoespaciadas

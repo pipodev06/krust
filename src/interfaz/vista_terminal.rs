@@ -142,6 +142,13 @@ pub fn dibujar(
         .size()
         .x;
     let alto_celda = (apariencia.tamano_fuente * apariencia.interlineado).round();
+    let familia = egui::FontFamily::Name(super::fuentes::NEGRITA.into());
+    let fuente_negrita = ui.fonts_mut(|f| {
+        let hay = f.definitions().families.contains_key(&familia);
+        let id = FontId::new(apariencia.tamano_fuente, familia);
+        // Con otro ancho, el texto se saldría de sus celdas.
+        (hay && (f.glyph_width(&id, 'M') - f.glyph_width(&fuente, 'M')).abs() < 0.05).then_some(id)
+    });
 
     let (id, area) = ui.allocate_space(ui.available_size());
     // Con el que da egui, al cambiar de pestaña el foco pasaría al control que ocupe su lugar.
@@ -289,14 +296,17 @@ pub fn dibujar(
                 glifos::dibujar_icono(&pintor, lugar, primero, &fuente, color_texto);
             } else if !tramo.trim().is_empty() {
                 let posicion = Pos2::new(x, y);
+                let negrita = fuente_negrita
+                    .as_ref()
+                    .filter(|_| estilo.tiene(atributo::NEGRITA));
                 pintor.text(
                     posicion,
                     Align2::LEFT_TOP,
                     &tramo,
-                    fuente.clone(),
+                    negrita.unwrap_or(&fuente).clone(),
                     color_texto,
                 );
-                if estilo.tiene(atributo::NEGRITA) {
+                if estilo.tiene(atributo::NEGRITA) && negrita.is_none() {
                     // La fuente no tiene variante en negrita: se simula repitiendo el trazo.
                     let desplazada = posicion + Vec2::new(0.6, 0.0);
                     pintor.text(

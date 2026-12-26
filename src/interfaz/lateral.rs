@@ -40,6 +40,16 @@ enum Alcance {
     NoResponde,
 }
 
+impl Alcance {
+    fn texto(self) -> &'static str {
+        match self {
+            Self::Responde => "Responde",
+            Self::NoResponde => "No responde",
+            Self::Probando => "Comprobando",
+        }
+    }
+}
+
 /// Cada cuánto se vuelve a probar si los servidores responden.
 const REPRUEBA: Duration = Duration::from_secs(30);
 const ESPERA_CONEXION: Duration = Duration::from_secs(2);
@@ -1073,6 +1083,9 @@ impl Lateral {
         });
         if menu.is_none() && !resp.has_focus() {
             let mut partes = Vec::new();
+            if let Some(alcance) = alcance {
+                partes.push(alcance.texto().to_owned());
+            }
             if let Some(s) = servidor {
                 partes.push(s.destino.clone());
                 if !s.llave.is_empty() {
@@ -1145,15 +1158,26 @@ fn dibujar_perfil(
     );
     let mut derecha = rect.max.x - 6.0;
     if let Some(alcance) = alcance {
-        let (icono, color, texto) = match alcance {
-            Alcance::Responde => (iconos::CHECK_CIRCLE, paleta.exito, "Responde"),
-            Alcance::NoResponde => (iconos::X_CIRCLE, paleta.peligro, "No responde"),
-            Alcance::Probando => (iconos::CIRCLE_DASHED, paleta.texto_tenue, "Comprobando"),
+        let texto = alcance.texto();
+        let (icono, color) = match alcance {
+            Alcance::Responde => (iconos::CHECK_CIRCLE, paleta.exito),
+            Alcance::NoResponde => (iconos::X_CIRCLE, paleta.peligro),
+            Alcance::Probando => (iconos::CIRCLE_DASHED, paleta.texto_tenue),
         };
+        let ancho_de = |texto: String, tam| {
+            ui.painter()
+                .layout_no_wrap(texto, tema::letra(ui, tam), color)
+                .size()
+                .x
+        };
+        let completo = format!("{icono} {texto}");
+        let ocupa = 38.0 + ancho_de(perfil.nombre.clone(), 13.0) + ancho_de(completo.clone(), 11.0);
+        // Antes que cortar el nombre, queda solo el icono: su forma ya dice el estado.
+        let cabe = rect.min.x + ocupa <= derecha;
         let zona = ui.painter().text(
             egui::pos2(derecha, y),
             egui::Align2::RIGHT_CENTER,
-            format!("{icono} {texto}"),
+            if cabe { completo } else { icono.to_owned() },
             tema::letra(ui, 11.0),
             color,
         );

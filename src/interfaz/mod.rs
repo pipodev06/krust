@@ -3778,6 +3778,7 @@ fn cargar_fuente(ctx: &egui::Context, ruta: &str) -> Option<String> {
             return Some(error);
         }
     };
+    let negrita = fuentes::negrita_de(std::path::Path::new(ruta), &bytes);
     let mut fuentes = fuentes_base();
     fuentes.font_data.insert(
         "usuario".to_owned(),
@@ -3788,6 +3789,16 @@ fn cargar_fuente(ctx: &egui::Context, ruta: &str) -> Option<String> {
         .entry(egui::FontFamily::Monospace)
         .or_default()
         .insert(0, "usuario".to_owned());
+    if let Some(datos) = negrita {
+        let nombre = fuentes::NEGRITA.to_owned();
+        // Lo que no tenga la negrita sale con las mismas fuentes que el texto normal.
+        let mut familia = fuentes.families[&egui::FontFamily::Monospace].clone();
+        familia.insert(0, nombre.clone());
+        fuentes
+            .families
+            .insert(egui::FontFamily::Name(nombre.as_str().into()), familia);
+        fuentes.font_data.insert(nombre, std::sync::Arc::new(datos));
+    }
     ctx.set_fonts(fuentes);
     None
 }

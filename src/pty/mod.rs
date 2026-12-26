@@ -862,6 +862,12 @@ $linea = & $global:__krust_leer; \
 [Console]::Write([char]27 + ']133;C' + [char]27 + '\\'); \
 return $linea } }";
 
+/// PowerShell 7 lista las carpetas sobre un bloque azul: quedan en azul y sin fondo. Si el usuario
+/// eligió otro color, se respeta.
+const SCRIPT_CARPETAS: &str = "\
+if ((Test-Path Variable:PSStyle) -and $PSStyle.FileInfo.Directory -eq ([char]27 + '[44;1m')) { \
+$PSStyle.FileInfo.Directory = [char]27 + '[34;1m' }; ";
+
 /// Activa el aviso de carpeta actual en los shells que lo permiten sin tocar archivos del usuario.
 fn integrar_shell(comando: &mut CommandBuilder, nombre: &str, integracion: Integracion) {
     match nombre {
@@ -872,6 +878,7 @@ fn integrar_shell(comando: &mut CommandBuilder, nombre: &str, integracion: Integ
                 SCRIPT_SIN_STARSHIP
             });
             if integracion.avisar {
+                guion.push_str(SCRIPT_CARPETAS);
                 guion.push_str(SCRIPT_POWERSHELL);
             }
             comando.args(["-NoLogo", "-NoExit", "-Command", &guion]);
