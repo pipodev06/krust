@@ -77,6 +77,7 @@ pub fn lo_pide(salida: &str) -> bool {
     FRASES.iter().any(|f| salida.contains(f))
 }
 
+#[cfg(all(windows, target_pointer_width = "64"))]
 pub use sistema::elevar;
 
 #[cfg(all(windows, target_pointer_width = "64"))]
