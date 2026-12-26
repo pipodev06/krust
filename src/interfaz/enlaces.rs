@@ -416,6 +416,28 @@ pub struct Editor {
     argumentos: &'static str,
 }
 
+impl Editor {
+    /// Como se guarda en Ajustes.
+    pub fn comando(&self) -> String {
+        let programa = self.programa.file_name().unwrap_or_default();
+        format!("{} {}", programa.to_string_lossy(), self.argumentos)
+    }
+
+    /// El comando guardado abre este editor, sin nada que el usuario haya agregado.
+    pub fn es_el_de(&self, comando: &str) -> bool {
+        let limpio = comando.trim().replace(":{columna}", "");
+        let Some((programa, argumentos)) = limpio.split_once(' ') else {
+            return false;
+        };
+        let mismo = Path::new(programa).file_stem().is_some_and(|n| {
+            self.programa
+                .file_stem()
+                .is_some_and(|suyo| suyo.eq_ignore_ascii_case(n))
+        });
+        mismo && argumentos.trim() == self.argumentos
+    }
+}
+
 /// Editores con ventana propia que están en el PATH.
 pub fn editores_instalados() -> Vec<Editor> {
     const CONOCIDOS: [(&str, &str, &str); 6] = [

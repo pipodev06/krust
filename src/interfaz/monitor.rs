@@ -1,7 +1,7 @@
 //! Pestaña con lo que gastan los programas. Solo mide mientras está a la vista.
 
 use std::cmp::Ordering;
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
@@ -11,22 +11,19 @@ use super::botones::Boton;
 use super::consulta::Consulta;
 use super::dialogo::Dialogo;
 use super::tema::{self, Paleta};
-use crate::monitor::{self, Muestra, Uso};
+use crate::monitor::{self, Fallo, Medido, Muestra, Uso};
 
 const CADA: Duration = Duration::from_secs(2);
 /// La primera cifra de procesador necesita dos muestras: la segunda llega antes.
 const PRIMERA: Duration = Duration::from_millis(500);
 /// Pasado este tiempo sin mirar, se empieza de nuevo.
 const VIEJA: Duration = Duration::from_secs(10);
-/// Medidas que guardan las gráficas: dos minutos.
-const PUNTOS: usize = 60;
-/// Con menos alto, la tabla necesita el lugar de las gráficas.
-const ALTO_CON_GRAFICAS: f32 = 360.0;
+/// Con menos alto, la tabla necesita el lugar de los tacómetros.
+const ALTO_CON_TACOMETROS: f32 = 360.0;
 
-/// Una medida de las gráficas, en porcentaje del equipo: de todo y de lo que abrió Krust.
+/// La última medida, en porcentaje del equipo: de todo y de lo que abrió Krust.
 #[derive(Clone, Copy)]
 struct Punto {
-    cuando: Instant,
     cpu: [f32; 2],
     memoria: [f32; 2],
 }
@@ -48,7 +45,7 @@ pub struct Monitor {
     anterior: Option<Muestra>,
     pedido: Option<Instant>,
     usos: Vec<Uso>,
-    historia: VecDeque<Punto>,
+    ahora: Option<Punto>,
     columna: Columna,
     descendente: bool,
     solo_krust: bool,
@@ -57,9 +54,10 @@ pub struct Monitor {
     elegido: Option<(u32, u64)>,
     orden: Option<Consulta<Orden>>,
     por_detener: Option<Uso>,
-    /// Su dato es el error; si se detuvo, no trae nada.
-    deteniendo: Option<Consulta<String>>,
-    error: Option<String>,
+    /// Su dato es el fallo; si se detuvo, no trae nada.
+    deteniendo: Option<Consulta<(Medido, Fallo)>>,
+    /// El proceso que no se pudo detener y por qué.
+    error: Option<(Medido, Fallo)>,
 }
 
 impl Default for Monitor {
@@ -69,7 +67,7 @@ impl Default for Monitor {
             anterior: None,
             pedido: None,
             usos: Vec::new(),
-            historia: VecDeque::new(),
+            ahora: None,
             columna: Columna::Cpu,
             descendente: true,
             solo_krust: false,
@@ -96,8 +94,8 @@ impl Monitor {
         ui.painter().rect_filled(zona, 0.0, ui.visuals().panel_fill);
         let marco = egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 12));
         marco.show(ui, |ui| {
-            let con_graficas = zona.height() >= ALTO_CON_GRAFICAS && !self.historia.is_empty();
-            self.cabecera(ui, paleta, con_graficas);
+            let con_tacometros = zona.height() >= ALTO_CON_TACOMETROS && self.ahora.is_some();
+            self.cabecera(ui, paleta, con_tacometros);
             ui.add_space(8.0);
             if self.usos.is_empty() {
                 ui.weak("Midiendo…");
@@ -134,7 +132,7 @@ impl Monitor {
         if self.anterior.as_ref().is_some_and(|m| m.edad() > VIEJA) {
             self.anterior = None;
             self.usos.clear();
-            self.historia.clear();
+            self.ahora = None;
         }
         let espera = if self.usos.is_empty() { PRIMERA } else { CADA };
         let pasado = self.pedido.map_or(espera, |p| p.elapsed());
@@ -145,7 +143,7 @@ impl Monitor {
         ctx.request_repaint_after(espera.saturating_sub(pasado).max(PRIMERA / 5));
     }
 
-    /// Agrega la última medida a las gráficas.
+    /// Guarda la última medida para los tacómetros.
     fn recordar(&mut self, memoria: Option<(u64, u64)>, terminales: &[(u32, String)]) {
         let duenos = monitor::duenos(&self.usos, terminales);
         let de_krust = || {
@@ -157,56 +155,45 @@ impl Monitor {
         let (usada, total) = memoria.unwrap_or_default();
         let parte = |b: u64| (b as f64 / total.max(1) as f64 * 100.0).min(100.0) as f32;
         let punto = Punto {
-            cuando: Instant::now(),
             cpu: [
                 suma(self.usos.iter().map(|u| u.cpu).sum()),
                 suma(de_krust().map(|u| u.cpu).sum()),
             ],
             memoria: [parte(usada), parte(bytes)],
         };
-        if self.historia.len() == PUNTOS {
-            self.historia.pop_front();
-        }
-        self.historia.push_back(punto);
+        self.ahora = Some(punto);
     }
 
-    /// Procesador y memoria de los últimos dos minutos, una al lado de la otra.
-    fn graficas(&self, ui: &mut egui::Ui, paleta: &Paleta) {
+    /// Procesador y memoria del equipo, uno al lado del otro.
+    fn tacometros(&self, ui: &mut egui::Ui, paleta: &Paleta) {
+        let Some(ahora) = &self.ahora else {
+            return;
+        };
         let memoria = self.anterior.as_ref().and_then(|m| m.memoria);
-        let total = memoria.map_or(0, |(_, total)| total);
-        let en_porcentaje = |v: f32| format!("{v:.0} %");
-        let en_memoria = |v: f32| en_bytes((f64::from(v) / 100.0 * total as f64) as u64);
         ui.columns(2, |columnas| {
-            let cpu = |p: &Punto| p.cpu;
-            grafica(
-                &mut columnas[0],
-                paleta,
-                "Procesador",
-                &self.historia,
-                cpu,
-                en_porcentaje,
-            );
-            if total > 0 {
-                let titulo = format!("Memoria ({})", en_bytes(total));
-                let memoria = |p: &Punto| p.memoria;
-                grafica(
-                    &mut columnas[1],
-                    paleta,
-                    &titulo,
-                    &self.historia,
-                    memoria,
-                    en_memoria,
-                );
+            let [equipo, krust] = ahora.cpu;
+            let detalle = [format!("Krust {krust:.0} %")];
+            let cpu = &mut columnas[0];
+            tacometro(cpu, paleta, "Procesador", equipo, [60.0, 85.0], &detalle);
+            if let Some((usada, total)) = memoria {
+                let [equipo, krust] = ahora.memoria;
+                let krust = (f64::from(krust) / 100.0 * total as f64) as u64;
+                let detalle = [
+                    format!("{} de {}", en_bytes(usada), en_bytes(total)),
+                    format!("Krust {}", en_bytes(krust)),
+                ];
+                let memoria = &mut columnas[1];
+                tacometro(memoria, paleta, "Memoria", equipo, [75.0, 90.0], &detalle);
             }
         });
     }
 
-    fn cabecera(&mut self, ui: &mut egui::Ui, paleta: &Paleta, con_graficas: bool) {
+    fn cabecera(&mut self, ui: &mut egui::Ui, paleta: &Paleta, con_tacometros: bool) {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("Monitor").size(18.0));
             ui.add_space(16.0);
-            // Con gráficas, ellas llevan estos datos.
-            if !con_graficas {
+            // Con los tacómetros, ellos llevan estos datos.
+            if !con_tacometros {
                 let cpu: f32 = self.usos.iter().map(|u| u.cpu).sum();
                 let cpu = format!("{:.0} %", cpu.min(100.0));
                 dato(ui, paleta, "Procesador", &cpu);
@@ -221,8 +208,8 @@ impl Monitor {
             }
         });
         ui.add_space(6.0);
-        if con_graficas {
-            self.graficas(ui, paleta);
+        if con_tacometros {
+            self.tacometros(ui, paleta);
             ui.add_space(8.0);
         }
         ui.horizontal(|ui| {
@@ -234,10 +221,42 @@ impl Monitor {
                     .hint_text("Buscar programa o PID")
                     .desired_width(200.0),
             );
-            if let Some(error) = &self.error {
-                ui.colored_label(paleta.peligro, error);
+        });
+        self.fallo_al_detener(ui, paleta);
+    }
+
+    /// Por qué no se detuvo el último, y el botón para intentarlo como administrador.
+    fn fallo_al_detener(&mut self, ui: &mut egui::Ui, paleta: &Paleta) {
+        if self.deteniendo.is_some() {
+            ui.weak("Deteniendo…");
+            return;
+        }
+        let Some((proceso, fallo)) = &self.error else {
+            return;
+        };
+        let mut reintentar = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(paleta.peligro, &fallo.texto);
+            if cfg!(windows) && fallo.por_permiso {
+                let icono = egui_phosphor::regular::SHIELD;
+                reintentar = Boton::nuevo(icono, "Detener como administrador")
+                    .ayuda("Windows pedirá permiso solo para detener este programa")
+                    .mostrar(ui)
+                    .clicked();
             }
         });
+        if reintentar {
+            let proceso = proceso.clone();
+            self.detener(ui.ctx(), proceso, true);
+        }
+    }
+
+    fn detener(&mut self, ctx: &egui::Context, proceso: Medido, como_administrador: bool) {
+        self.error = None;
+        self.deteniendo = Some(Consulta::nueva(ctx, move || {
+            let fallo = monitor::detener(&proceso, como_administrador).err()?;
+            Some((proceso, fallo))
+        }));
     }
 
     fn filas<'a>(
@@ -506,9 +525,7 @@ impl Monitor {
         });
         if decision == Some(true) {
             let proceso = uso.proceso.clone();
-            self.deteniendo = Some(Consulta::nueva(ctx, move || {
-                monitor::detener(&proceso).err()
-            }));
+            self.detener(ctx, proceso, false);
             self.elegido = None;
         }
         if decision.is_some() {
@@ -521,69 +538,87 @@ fn clave(uso: &Uso) -> (u32, u64) {
     (uso.proceso.pid, uso.proceso.inicio)
 }
 
-/// Tarjeta con dos líneas de 0 a 100 %: todo el equipo, en gris, y lo de Krust, en color. Al pasar
-/// el puntero muestra los valores de ese momento.
-fn grafica(
+/// Medio círculo con sus zonas verde, ámbar y roja, como el de un auto. `limites` es dónde empiezan
+/// las dos últimas. El estado también va escrito: el color solo no basta.
+fn tacometro(
     ui: &mut egui::Ui,
     paleta: &Paleta,
     titulo: &str,
-    historia: &VecDeque<Punto>,
-    valor: impl Fn(&Punto) -> [f32; 2],
-    escribir: impl Fn(f32) -> String,
+    valor: f32,
+    limites: [f32; 2],
+    detalle: &[String],
 ) {
-    const ALTO: f32 = 56.0;
-    let colores = [paleta.texto_tenue, paleta.primario];
+    use egui_phosphor::regular as iconos;
+    const RADIO: f32 = 46.0;
+    const GRUESO: f32 = 10.0;
+    let valor = valor.clamp(0.0, 100.0);
+    let zonas = [
+        (0.0, limites[0], paleta.exito),
+        (limites[0], limites[1], paleta.advertencia),
+        (limites[1], 100.0, paleta.peligro),
+    ];
+    let (color, estado) = if valor >= limites[1] {
+        (paleta.peligro, format!("{} Saturado", iconos::WARNING))
+    } else if valor >= limites[0] {
+        (paleta.advertencia, format!("{} Alto", iconos::TREND_UP))
+    } else {
+        (paleta.exito, format!("{} Normal", iconos::CHECK_CIRCLE))
+    };
     let marco = egui::Frame::new()
         .stroke(egui::Stroke::new(1.0, paleta.borde))
         .corner_radius(6)
         .inner_margin(egui::Margin::symmetric(12, 8));
+    // Las dos tarjetas, del mismo alto aunque una tenga una línea más.
+    let alto =
+        4.0 * ui.text_style_height(&egui::TextStyle::Body) + 3.0 * ui.spacing().item_spacing.y;
     marco.show(ui, |ui| {
-        let ultima = historia.back().map(&valor).unwrap_or_default();
+        ui.set_min_height(alto);
         ui.horizontal(|ui| {
-            ui.colored_label(paleta.texto_tenue, titulo);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // De derecha a izquierda.
-                for (n, nombre) in [(1, "Krust"), (0, "Equipo")] {
-                    ui.label(format!("{nombre} {}", escribir(ultima[n])));
-                    let tam = egui::vec2(8.0, 8.0);
-                    let (marca, _) = ui.allocate_exact_size(tam, egui::Sense::hover());
-                    ui.painter().circle_filled(marca.center(), 4.0, colores[n]);
+            let tam = egui::vec2(2.0 * RADIO + GRUESO, RADIO + GRUESO + 20.0);
+            let (zona, _) = ui.allocate_exact_size(tam, egui::Sense::hover());
+            let centro = egui::pos2(zona.center().x, zona.min.y + GRUESO / 2.0 + RADIO);
+            // De izquierda a derecha, por arriba.
+            let en = |v: f32, radio: f32| {
+                let angulo = std::f32::consts::PI * (1.0 + v / 100.0);
+                centro + radio * egui::Vec2::angled(angulo)
+            };
+            let arco = |desde: f32, hasta: f32, color: egui::Color32| {
+                let pasos = ((hasta - desde) / 2.5).ceil().max(1.0);
+                let puntos = (0..=pasos as usize)
+                    .map(|n| en(desde + (hasta - desde) * n as f32 / pasos, RADIO))
+                    .collect();
+                ui.painter().line(puntos, egui::Stroke::new(GRUESO, color));
+            };
+            for (desde, hasta, color) in zonas {
+                // Una separación entre zonas, para distinguirlas sin el color.
+                let hasta = if hasta < 100.0 { hasta - 1.5 } else { hasta };
+                arco(desde, hasta, color.gamma_multiply(0.28));
+                if valor > desde {
+                    arco(desde, hasta.min(valor), color);
+                }
+            }
+            let aguja = egui::Stroke::new(2.5, paleta.texto);
+            ui.painter()
+                .line_segment([centro, en(valor, RADIO - GRUESO)], aguja);
+            ui.painter().circle_filled(centro, 4.0, paleta.texto);
+            ui.painter().text(
+                egui::pos2(centro.x, zona.max.y),
+                egui::Align2::CENTER_BOTTOM,
+                format!("{valor:.0} %"),
+                tema::letra(ui, 16.0),
+                paleta.texto,
+            );
+            ui.add_space(8.0);
+            ui.vertical(|ui| {
+                ui.label(titulo);
+                ui.colored_label(color, estado);
+                ui.spacing_mut().item_spacing.y = 1.0;
+                for linea in detalle {
+                    ui.add(egui::Label::new(egui::RichText::new(linea).weak()).truncate());
                 }
             });
-        });
-        let tam = egui::vec2(ui.available_width(), ALTO);
-        let (zona, resp) = ui.allocate_exact_size(tam, egui::Sense::hover());
-        let pintor = ui.painter_at(zona.expand(1.0));
-        for y in [zona.min.y, zona.center().y, zona.max.y] {
-            pintor.hline(zona.x_range(), y, egui::Stroke::new(1.0, paleta.borde));
-        }
-        // La última medida va a la derecha; lo que falta por medir queda vacío a la izquierda.
-        let paso = zona.width() / (PUNTOS - 1) as f32;
-        let x = |n: usize| zona.max.x - (historia.len() - 1 - n) as f32 * paso;
-        let y = |v: f32| zona.max.y - v / 100.0 * zona.height();
-        for (serie, color) in colores.into_iter().enumerate() {
-            let puntos = historia.iter().enumerate();
-            let linea: Vec<egui::Pos2> = puntos
-                .map(|(n, p)| egui::pos2(x(n), y(valor(p)[serie])))
-                .collect();
-            pintor.line(linea, egui::Stroke::new(2.0, color));
-        }
-        let Some(puntero) = resp.hover_pos().filter(|_| !historia.is_empty()) else {
-            return;
-        };
-        let atras = ((zona.max.x - puntero.x) / paso).round().max(0.0) as usize;
-        let n = (historia.len() - 1).saturating_sub(atras);
-        let punto = historia[n];
-        let guia = egui::Stroke::new(1.0, paleta.texto_tenue);
-        pintor.vline(x(n), zona.y_range(), guia);
-        let [equipo, krust] = valor(&punto);
-        for (v, color) in [(equipo, colores[0]), (krust, colores[1])] {
-            pintor.circle_filled(egui::pos2(x(n), y(v)), 4.0, color);
-        }
-        resp.on_hover_ui_at_pointer(|ui| {
-            ui.label(format!("Hace {} s", punto.cuando.elapsed().as_secs()));
-            ui.label(format!("Equipo {}", escribir(equipo)));
-            ui.label(format!("Krust {}", escribir(krust)));
+            // La tarjeta ocupa todo su lado.
+            ui.allocate_space(egui::vec2(ui.available_width(), 0.0));
         });
     });
 }
@@ -594,7 +629,7 @@ fn dato(ui: &mut egui::Ui, paleta: &Paleta, nombre: &str, valor: &str) {
     ui.add_space(12.0);
 }
 
-fn en_bytes(bytes: u64) -> String {
+pub fn en_bytes(bytes: u64) -> String {
     let mb = bytes as f64 / f64::from(1 << 20);
     match mb.total_cmp(&1024.0) {
         Ordering::Less => format!("{mb:.1} MB"),

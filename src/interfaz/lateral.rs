@@ -12,15 +12,15 @@ use unicode_width::UnicodeWidthChar;
 
 use super::agentes::{Agente, Cuenta};
 use super::arbol_git::{self, recortado};
-use super::botones::Boton;
+use super::botones::{self, Boton};
 use super::consulta::Consulta;
 use super::enlaces::{self, Destino, Editor};
 use super::explorador::Explorador;
 use super::git;
 use super::servidores;
 use super::tema::{self, Paleta};
-use crate::configuracion::servidores::Servidor;
-use crate::configuracion::{Conexion, Configuracion, Perfil, ssh};
+use crate::configuracion::servidores::{Servidor, nombre_de_llave};
+use crate::configuracion::{AbrirPerfiles, Conexion, Configuracion, Perfil, ssh};
 use crate::terminal::grilla::Grilla;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -164,6 +164,10 @@ pub struct Lateral {
     diferencia: Option<Diferencia>,
     /// Llevar el teclado a los botones de las vistas.
     pub tomar_teclado: bool,
+    /// Se acaba de elegir una fila: el teclado es para ella.
+    pub fila_elegida: bool,
+    /// Nombre del perfil con el menú abierto, y si lo detectó Krust en el equipo.
+    menu_de: Option<(String, bool)>,
     /// En las diferencias, el texto largo sigue en la línea siguiente.
     ajustar_lineas: bool,
     revision: Option<Revision>,
@@ -210,6 +214,8 @@ impl Lateral {
             detalle: None,
             diferencia: None,
             tomar_teclado: false,
+            fila_elegida: false,
+            menu_de: None,
             ajustar_lineas: true,
             revision: None,
             ramas: HashMap::new(),
@@ -233,8 +239,8 @@ impl Lateral {
         }
     }
 
-    /// Dibuja el contenido del panel; devuelve lo que el usuario eligió. De los perfiles, `propios`
-    /// son los servidores que se agregaron en Krust.
+    /// Dibuja el contenido del panel; devuelve lo que el usuario eligió. La `configuracion`
+    /// dice qué se puede hacer con cada perfil.
     pub fn mostrar(
         &mut self,
         ui: &mut egui::Ui,
@@ -242,7 +248,7 @@ impl Lateral {
         filas: &[FilaSesion],
         otras: &[FilaSesion],
         enfocado: Option<(&mut Agente, String)>,
-        (perfiles, propios): (&[Perfil], &[Servidor]),
+        (perfiles, configuracion): (&[Perfil], &Configuracion),
     ) -> Option<Salida> {
         let mut salida = None;
         ui.add_space(6.0);
@@ -274,7 +280,7 @@ impl Lateral {
                     }
                 }
                 Vista::Perfiles => {
-                    if let Some(s) = self.perfiles(ui, paleta, perfiles, propios) {
+                    if let Some(s) = self.perfiles(ui, paleta, perfiles, configuracion) {
                         salida = Some(s);
                     }
                 }
@@ -574,24 +580,30 @@ impl Lateral {
         let git = Arc::clone(&self.git);
         let actual = git.lock().ok()?;
         let Some(resultado) = actual.as_ref() else {
-            ui.weak(if self.git_consultado.is_some() {
-                "Consultando git…"
-            } else {
-                "Elige una terminal para ver su repositorio."
-            });
+            tema::nota_centrada(
+                ui,
+                if self.git_consultado.is_some() {
+                    "Consultando git…"
+                } else {
+                    "Elige una terminal para ver su repositorio."
+                },
+            );
             return None;
         };
         let estado = match resultado {
             git::Resultado::SinGit => {
-                ui.weak("No se encontró el programa git en el PATH.");
+                tema::nota_centrada(ui, "No se encontró el programa git en el PATH.");
                 return None;
             }
             git::Resultado::SinRepositorio => {
-                ui.weak("La carpeta de este panel no es un repositorio git.");
+                tema::nota_centrada(ui, "Esta carpeta no es un repositorio git.");
                 return None;
             }
             git::Resultado::CarpetaDeRed => {
-                ui.weak("Por seguridad no se consultan carpetas de red. Asígnale una letra de unidad para ver su estado.");
+                tema::nota_centrada(
+                    ui,
+                    "Por seguridad no se consultan carpetas de red. Asígnale una letra de unidad para ver su estado.",
+                );
                 return None;
             }
             git::Resultado::SinConfianza(raiz) => {
@@ -773,9 +785,12 @@ impl Lateral {
             .chain(otras.iter().map(|f| (f, true)))
             .collect();
         if agentes.is_empty() {
-            ui.label("No hay agentes en marcha.");
+            ui.vertical_centered(|ui| ui.label("No hay agentes en marcha."));
             ui.add_space(4.0);
-            ui.weak("Abre Claude, Codex, OpenCode u otro en una terminal y aparecerá aquí.");
+            tema::nota_centrada(
+                ui,
+                "Abre Claude, Codex, OpenCode u otro en una terminal y aparecerá aquí.",
+            );
             return None;
         }
         agentes.sort_by_key(|(f, _)| f.urgencia());
@@ -969,29 +984,26 @@ impl Lateral {
         ui: &mut egui::Ui,
         paleta: &Paleta,
         perfiles: &[Perfil],
-        propios: &[Servidor],
+        configuracion: &Configuracion,
     ) -> Option<Salida> {
         let mut salida = None;
         let ctx = ui.ctx().clone();
-        ui.menu_button(
-            format!("{}  Agregar conexión", egui_phosphor::regular::PLUS),
-            |ui| {
-                use servidores::Orden;
-                for (texto, orden) in [
-                    ("Servidor SSH", Orden::Nuevo),
-                    ("Telnet", Orden::NuevoTelnet),
-                    ("Puerto serie", Orden::NuevoSerie),
-                ] {
-                    if ui.button(texto).clicked() {
-                        salida = Some(Salida::Servidor(orden, None));
-                    }
-                }
+        let doble = configuracion.abrir_perfiles == AbrirPerfiles::DobleClic;
+        ui.vertical_centered(|ui| {
+            if let Some(orden) = menu_agregar_conexion(ui) {
+                salida = Some(Salida::Servidor(orden, None));
+            }
+        });
+        ui.add_space(4.0);
+        tema::nota_centrada(
+            ui,
+            if doble {
+                "Doble clic para abrir, clic derecho para más opciones."
+            } else {
+                "Clic para abrir, clic derecho para más opciones."
             },
         );
-        ui.add_space(2.0);
-        ui.weak("Clic en un perfil para abrirlo en una pestaña nueva.");
         for nombre in ["Terminales", "Servidores SSH", "Telnet y serie"] {
-            let ssh_grupo = nombre == "Servidores SSH";
             let grupo: Vec<&Perfil> = perfiles
                 .iter()
                 .filter(|p| nombre == nombre_de_grupo(p))
@@ -1000,82 +1012,219 @@ impl Lateral {
                 continue;
             }
             ui.add_space(8.0);
-            ui.weak(nombre);
-            for perfil in grupo {
-                if ssh_grupo {
-                    self.sondear(&ctx, perfil);
+            tema::nota_centrada(ui, nombre);
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for perfil in grupo {
+                    let elegida = self.fila_de_perfil(ui, paleta, perfil, configuracion, doble);
+                    salida = elegida.or(salida.take());
                 }
-                ui.horizontal(|ui| {
-                    if ssh_grupo {
-                        let estado = self
-                            .alcance
-                            .lock()
-                            .ok()
-                            .and_then(|e| e.get(&perfil.nombre).copied());
-                        let (color, ayuda) = match estado {
-                            Some(Alcance::Responde) => (paleta.exito, "Responde"),
-                            Some(Alcance::NoResponde) => (paleta.peligro, "No responde"),
-                            _ => (paleta.texto_tenue, "Comprobando…"),
-                        };
-                        let (rect, resp) =
-                            ui.allocate_exact_size(egui::vec2(10.0, 18.0), egui::Sense::hover());
-                        ui.painter().circle_filled(rect.center(), 4.0, color);
-                        resp.on_hover_text(ayuda);
-                    }
-                    let texto = format!("{}  {}", super::icono_de(perfil), perfil.nombre);
-                    let fila = ui.selectable_label(false, texto);
-                    if fila.clicked() {
-                        salida = Some(Salida::NuevaPestana(perfil.clone()));
-                    }
-                    // Los de `~/.ssh/config` se editan en su archivo.
-                    let servidor = propios
-                        .iter()
-                        .find(|s| ssh_grupo && s.nombre == perfil.nombre);
-                    if servidor.is_none() && perfil.conexion == Conexion::Programa {
-                        return;
-                    }
-                    let mut elegida = None;
-                    fila.context_menu(|ui| elegida = menu_de_servidor(ui, servidor));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.menu_button(egui_phosphor::regular::DOTS_THREE, |ui| {
-                            elegida = elegida.or(menu_de_servidor(ui, servidor));
-                        });
-                    });
-                    if let Some(orden) = elegida {
-                        salida = Some(Salida::Servidor(orden, Some(perfil.clone())));
-                    }
-                });
-            }
+            });
         }
         if perfiles.iter().any(Perfil::es_ssh) {
             ctx.request_repaint_after(REPRUEBA);
         }
         salida
     }
+
+    fn fila_de_perfil(
+        &mut self,
+        ui: &mut egui::Ui,
+        paleta: &Paleta,
+        perfil: &Perfil,
+        configuracion: &Configuracion,
+        doble: bool,
+    ) -> Option<Salida> {
+        let mut salida = None;
+        let alcance = perfil.es_ssh().then(|| {
+            self.sondear(ui.ctx(), perfil);
+            let estados = self.alcance.lock().ok();
+            let estado = estados.and_then(|e| e.get(&perfil.nombre).copied());
+            estado.unwrap_or(Alcance::Probando)
+        });
+        // Los de `~/.ssh/config` se editan en su archivo.
+        let mut servidores = configuracion.servidores.iter();
+        let servidor = servidores.find(|s| perfil.es_ssh() && s.nombre == perfil.nombre);
+        let resp = dibujar_perfil(ui, paleta, perfil, alcance);
+        let intro = resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if doble && resp.clicked() && !intro {
+            resp.request_focus();
+            self.fila_elegida = true;
+        }
+        if resp.double_clicked() || intro || (!doble && resp.clicked()) {
+            salida = Some(Salida::NuevaPestana(perfil.clone()));
+        }
+        let menu = botones::menu_de_fila(ui, &resp, 30.0).show(|ui| {
+            if ui.button("Abrir").clicked() {
+                salida = Some(Salida::NuevaPestana(perfil.clone()));
+            }
+            let propio = configuracion.perfiles.iter().any(|p| p == perfil);
+            let orden = if perfil.conexion != Conexion::Programa || servidor.is_some() {
+                menu_de_servidor(ui, servidor)
+            } else if perfil.es_ssh() {
+                menu_de_ssh(ui, propio)
+            } else {
+                let del_equipo = self.es_del_equipo(perfil, configuracion);
+                menu_de_terminal(ui, propio && !del_equipo)
+            };
+            if let Some(orden) = orden {
+                salida = Some(Salida::Servidor(orden, Some(perfil.clone())));
+            }
+        });
+        if menu.is_none() && !resp.has_focus() {
+            let mut partes = Vec::new();
+            if let Some(s) = servidor {
+                partes.push(s.destino.clone());
+                if !s.llave.is_empty() {
+                    partes.push(format!("Llave {}", nombre_de_llave(&s.llave)));
+                }
+            }
+            partes.push("Clic derecho: más opciones".to_owned());
+            resp.on_hover_text(partes.join("\n"));
+        }
+        salida
+    }
+
+    /// Lo detectó Krust y no lo agregó el usuario. Consulta el disco: se recuerda mientras el menú
+    /// sea del mismo perfil.
+    fn es_del_equipo(&mut self, perfil: &Perfil, configuracion: &Configuracion) -> bool {
+        if let Some((nombre, del_equipo)) = &self.menu_de
+            && *nombre == perfil.nombre
+        {
+            return *del_equipo;
+        }
+        let detectados = configuracion.perfiles_del_equipo();
+        let del_equipo = detectados.iter().any(|p| p.nombre == perfil.nombre);
+        self.menu_de = Some((perfil.nombre.clone(), del_equipo));
+        del_equipo
+    }
+}
+
+/// «Agregar conexión», con los tipos que hay.
+pub fn menu_agregar_conexion(ui: &mut egui::Ui) -> Option<servidores::Orden> {
+    use servidores::Orden;
+    let mut elegida = None;
+    Boton::nuevo(egui_phosphor::regular::PLUS, "Agregar conexión").menu(ui, |ui| {
+        for (texto, orden) in [
+            ("Servidor SSH", Orden::Nuevo),
+            ("Telnet", Orden::NuevoTelnet),
+            ("Puerto serie", Orden::NuevoSerie),
+        ] {
+            if ui.button(texto).clicked() {
+                elegida = Some(orden);
+            }
+        }
+    });
+    elegida
+}
+
+/// Fila de un perfil. La de un servidor dice si responde, con una forma y no solo con un color.
+fn dibujar_perfil(
+    ui: &mut egui::Ui,
+    paleta: &Paleta,
+    perfil: &Perfil,
+    alcance: Option<Alcance>,
+) -> egui::Response {
+    use egui_phosphor::regular as iconos;
+    let tam = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+    let (_, rect) = ui.allocate_space(tam);
+    // Con el nombre y no con la posición: si la lista cambia, el menú abierto sigue en el suyo.
+    let id = ui.scope_id().with(("perfil", &perfil.nombre));
+    let resp = ui.interact(rect, id, egui::Sense::click());
+    if resp.hovered() || resp.has_focus() || resp.context_menu_opened() {
+        ui.painter().rect_filled(rect, 4.0, paleta.superficie_2);
+    }
+    tema::marcar_foco(ui, &resp);
+    let y = rect.center().y;
+    ui.painter().text(
+        egui::pos2(rect.min.x + 14.0, y),
+        egui::Align2::CENTER_CENTER,
+        super::icono_de(perfil),
+        tema::letra(ui, 15.0),
+        paleta.texto_tenue,
+    );
+    let mut derecha = rect.max.x - 6.0;
+    if let Some(alcance) = alcance {
+        let (icono, color, texto) = match alcance {
+            Alcance::Responde => (iconos::CHECK_CIRCLE, paleta.exito, "Responde"),
+            Alcance::NoResponde => (iconos::X_CIRCLE, paleta.peligro, "No responde"),
+            Alcance::Probando => (iconos::CIRCLE_DASHED, paleta.texto_tenue, "Comprobando"),
+        };
+        let zona = ui.painter().text(
+            egui::pos2(derecha, y),
+            egui::Align2::RIGHT_CENTER,
+            format!("{icono} {texto}"),
+            tema::letra(ui, 11.0),
+            color,
+        );
+        derecha = zona.min.x - 8.0;
+    }
+    let x = rect.min.x + 30.0;
+    let nombre = recortado(ui, &perfil.nombre, 13.0, paleta.texto, derecha - x);
+    let donde = egui::pos2(x, y - nombre.size().y / 2.0);
+    ui.painter().galley(donde, nombre, paleta.texto);
+    resp
+}
+
+/// Los botones de un menú. Devuelve la orden del que se pulsó.
+fn opciones_de_menu(
+    ui: &mut egui::Ui,
+    opciones: &[(&str, servidores::Orden)],
+) -> Option<servidores::Orden> {
+    let pulsada =
+        |(texto, orden): &(&str, servidores::Orden)| ui.button(*texto).clicked().then_some(*orden);
+    // Sin parar en la primera: hay que dibujar todas.
+    opciones.iter().map(pulsada).fold(None, Option::or)
 }
 
 /// Opciones de una conexión guardada. Sin `servidor` es telnet o un puerto serie.
 fn menu_de_servidor(ui: &mut egui::Ui, servidor: Option<&Servidor>) -> Option<servidores::Orden> {
     use servidores::Orden;
-    let con_llave = servidor.is_some_and(|s| !s.llave.is_empty());
-    let opciones = [
-        ("Editar", Orden::Editar, true),
-        ("Duplicar", Orden::Duplicar, true),
-        ("Probar acceso", Orden::Probar, servidor.is_some()),
-        ("Instalar la llave", Orden::Instalar, con_llave),
-        ("Cambiar clave de la llave", Orden::Clave, con_llave),
-    ];
-    let mut elegida = None;
-    for (texto, orden, _) in opciones.into_iter().filter(|(.., puede)| *puede) {
-        if ui.button(texto).clicked() {
-            elegida = Some(orden);
+    let mut opciones = vec![("Editar", Orden::Editar), ("Duplicar", Orden::Duplicar)];
+    let mut instalar = String::new();
+    if let Some(servidor) = servidor {
+        opciones.push(("Probar acceso", Orden::Probar));
+        if !servidor.llave.is_empty() {
+            instalar = format!("Instalar la llave {}", nombre_de_llave(&servidor.llave));
+            opciones.push((&instalar, Orden::Instalar));
+            opciones.push(("Cambiar clave de la llave", Orden::Clave));
         }
     }
+    let elegida = opciones_de_menu(ui, &opciones);
+    drop(instalar);
     ui.separator();
-    if ui.button("Quitar").clicked() {
-        elegida = Some(Orden::Quitar);
+    elegida.or(opciones_de_menu(ui, &[("Quitar", Orden::Quitar)]))
+}
+
+/// Opciones de un perfil que abre `ssh` y no es un servidor de Krust: `propio`, del usuario; si no,
+/// de `~/.ssh/config`.
+fn menu_de_ssh(ui: &mut egui::Ui, propio: bool) -> Option<servidores::Orden> {
+    use servidores::Orden;
+    if !propio {
+        return opciones_de_menu(ui, &[("Abrir ~/.ssh/config", Orden::ConfigSsh)]);
     }
-    elegida
+    let elegida = opciones_de_menu(
+        ui,
+        &[
+            ("Convertir en servidor SSH", Orden::Convertir),
+            ("Editar en Ajustes", Orden::EnAjustes),
+        ],
+    );
+    ui.separator();
+    elegida.or(opciones_de_menu(ui, &[("Quitar", Orden::Quitar)]))
+}
+
+/// Opciones de una terminal de este equipo. Las que detectó Krust no se quitan: se ocultan.
+fn menu_de_terminal(ui: &mut egui::Ui, propia: bool) -> Option<servidores::Orden> {
+    use servidores::Orden;
+    let elegida = opciones_de_menu(ui, &[("Editar en Ajustes", Orden::EnAjustes)]);
+    ui.separator();
+    let quitar = if propia {
+        ("Quitar", Orden::Quitar)
+    } else {
+        ("Ocultar", Orden::Ocultar)
+    };
+    elegida.or(opciones_de_menu(ui, &[quitar]))
 }
 
 /// Archivos cambiados. Devuelve el que se eligió.

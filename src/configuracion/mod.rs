@@ -75,6 +75,16 @@ impl Perfil {
         }
     }
 
+    /// Una sesión abierta con `otro` es de este perfil. El color o la carpeta pudieron cambiar después.
+    pub fn abre_lo_mismo(&self, otro: &Perfil) -> bool {
+        self.nombre == otro.nombre
+            && self.conexion == otro.conexion
+            && self.programa == otro.programa
+            && self.argumentos == otro.argumentos
+            && self.destino == otro.destino
+            && self.puerto == otro.puerto
+    }
+
     /// Los perfiles que lanzan `ssh` ofrecen reconectar cuando la conexión se cae.
     pub fn es_ssh(&self) -> bool {
         self.conexion == Conexion::Programa
@@ -128,6 +138,11 @@ fn perfiles_ssh(existentes: &[Perfil]) -> Vec<Perfil> {
         .map(|host| Perfil::detectado(&format!("SSH · {host}"), "ssh", &[&host]))
         .filter(|p| !existentes.iter().any(|e| e.nombre == p.nombre))
         .collect()
+}
+
+/// La primera terminal de este equipo.
+fn primera_local(perfiles: Vec<Perfil>) -> Option<Perfil> {
+    perfiles.into_iter().find(|p| !p.es_remoto())
 }
 
 /// Orden que instala PowerShell 7 en Windows.
@@ -197,6 +212,15 @@ pub enum Botones {
     IconoYTexto,
     Icono,
     Texto,
+}
+
+/// Cómo se abre un perfil de la lista del panel lateral.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum AbrirPerfiles {
+    #[default]
+    UnClic,
+    DobleClic,
 }
 
 /// Tamaño de botones, filas y textos de la interfaz. No cambia la terminal.
@@ -281,6 +305,7 @@ pub struct Configuracion {
     pub misma_carpeta: bool,
     /// Muestra el panel lateral (sesiones y archivos) al iniciar.
     pub panel_lateral: bool,
+    pub abrir_perfiles: AbrirPerfiles,
     /// Al cambiar el ancho de la ventana, vuelve a repartir las líneas largas.
     pub reflujo_lineas: bool,
     /// Agrega al menú de perfiles los hosts de `~/.ssh/config`.
@@ -330,6 +355,7 @@ impl Default for Configuracion {
             restaurar_sesion: true,
             misma_carpeta: false,
             panel_lateral: false,
+            abrir_perfiles: AbrirPerfiles::default(),
             reflujo_lineas: true,
             ssh_desde_config: true,
             servidores: Vec::new(),
@@ -405,6 +431,9 @@ misma_carpeta = false
 
 # Mostrar al iniciar el panel lateral (sesiones y archivos); Ctrl+Mayús+B lo alterna
 panel_lateral = false
+
+# Los perfiles de ese panel se abren con \"un-clic\" o con \"doble-clic\"
+abrir_perfiles = \"un-clic\"
 
 # Al cambiar el ancho de la ventana, las líneas largas se vuelven a repartir
 reflujo_lineas = true
@@ -583,6 +612,9 @@ impl Configuracion {
         let mut conocidos = self.perfiles_conocidos().into_iter();
         conocidos
             .find(|p| p.nombre == self.perfil_predeterminado)
+            // Mejor una terminal de este equipo: la otra se conectaría sola al abrir Krust.
+            .or_else(|| primera_local(self.perfiles_disponibles()))
+            .or_else(|| primera_local(self.perfiles_conocidos()))
             .or_else(|| self.perfiles_disponibles().into_iter().next())
             .unwrap_or_default()
     }

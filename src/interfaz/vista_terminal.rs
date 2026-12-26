@@ -143,7 +143,9 @@ pub fn dibujar(
         .x;
     let alto_celda = (apariencia.tamano_fuente * apariencia.interlineado).round();
 
-    let (area, respuesta) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+    let (id, area) = ui.allocate_space(ui.available_size());
+    // Con el que da egui, al cambiar de pestaña el foco pasaría al control que ocupe su lugar.
+    let respuesta = ui.interact(area, id.with("terminal"), Sense::click_and_drag());
     let pintor = ui.painter_at(area);
     pintor.rect_filled(area, 0.0, paleta.fondo);
 

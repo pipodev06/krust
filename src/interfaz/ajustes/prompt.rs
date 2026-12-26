@@ -7,7 +7,7 @@ use super::{
     ACTIVAR_FUERA, Ajustes, DESACTIVAR_FUERA, advertencia, estilo_de_starship, guia_de_starship,
     orden_copiable, rgb_de,
 };
-use crate::configuracion::prompt::{self, EstiloPrompt, Prompt};
+use crate::configuracion::prompt::{self, Dato, EstiloPrompt, Prompt};
 use crate::interfaz::botones::Boton;
 use crate::interfaz::{enlaces, glifos, tema};
 
@@ -33,7 +33,10 @@ fn trozos_de_ejemplo(prompt: &Prompt) -> Vec<Trozo> {
     for pieza in prompt.visibles() {
         let color = color_de(&pieza.color);
         let letra = color_de(prompt::contraste(&pieza.color));
-        let ejemplo = pieza.dato.ejemplo();
+        let ejemplo = match pieza.dato {
+            Dato::Lenguajes if prompt.nombre_del_lenguaje => "\u{f1617} rust v1.92",
+            dato => dato.ejemplo(),
+        };
         match prompt.estilo {
             EstiloPrompt::Simple => trozos.push((format!("{ejemplo} "), color, None)),
             EstiloPrompt::Capsulas => trozos.extend([
@@ -148,6 +151,10 @@ impl Ajustes {
                     ui.checkbox(
                         &mut prompt.linea_en_blanco,
                         "Dejar una línea en blanco antes de cada prompt",
+                    );
+                    ui.checkbox(
+                        &mut prompt.nombre_del_lenguaje,
+                        "Escribir también el nombre del lenguaje",
                     );
                 });
                 ui.end_row();

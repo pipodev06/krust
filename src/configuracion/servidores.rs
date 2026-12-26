@@ -26,7 +26,73 @@ pub struct Servidor {
     pub color: String,
 }
 
+/// Nombre del archivo de una llave: `ssh_ubuntu`.
+pub fn nombre_de_llave(ruta: &str) -> String {
+    Path::new(ruta)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
 impl Servidor {
+    /// El servidor al que entra un perfil con el programa `ssh`, y los argumentos que no se pueden
+    /// guardar en un servidor.
+    pub fn desde_perfil(perfil: &Perfil) -> (Self, Vec<String>) {
+        /// Opciones de `ssh` que llevan un valor.
+        const CON_VALOR: &str = "BbcDEeFIiJLlmOoPpQRSWw";
+        let mut servidor = Self {
+            nombre: perfil.nombre.clone(),
+            color: perfil.color.clone(),
+            ..Self::default()
+        };
+        let (mut usuario, mut sobran) = (String::new(), Vec::new());
+        let mut argumentos = perfil.argumentos.iter();
+        while let Some(argumento) = argumentos.next() {
+            let Some(opcion) = argumento.strip_prefix('-').and_then(|a| a.chars().next()) else {
+                if servidor.destino.is_empty() {
+                    servidor.poner_destino(argumento);
+                } else {
+                    // Una orden para el servidor.
+                    sobran.push(argumento.clone());
+                }
+                continue;
+            };
+            // El valor va pegado (`-p22`) o en el argumento siguiente.
+            let pegado = argumento.get(2..).unwrap_or_default();
+            let valor = if !CON_VALOR.contains(opcion) {
+                None
+            } else if pegado.is_empty() {
+                argumentos.next().cloned()
+            } else {
+                Some(pegado.to_owned())
+            };
+            let entendido = match (opcion, valor.as_deref()) {
+                ('p', Some(v)) => v.parse().map(|p| servidor.puerto = p).is_ok(),
+                ('i', Some(v)) if servidor.llave.is_empty() => {
+                    servidor.llave = v.to_owned();
+                    true
+                }
+                ('l', Some(v)) => {
+                    usuario = v.to_owned();
+                    true
+                }
+                // Las pone Krust.
+                ('o', Some("IdentitiesOnly=yes" | "AddKeysToAgent=yes")) => true,
+                _ => false,
+            };
+            if !entendido {
+                sobran.push(argumento.clone());
+                if pegado.is_empty() {
+                    sobran.extend(valor);
+                }
+            }
+        }
+        if !usuario.is_empty() && !servidor.destino.is_empty() && !servidor.destino.contains('@') {
+            servidor.destino = format!("{usuario}@{}", servidor.destino);
+        }
+        (servidor, sobran)
+    }
+
     /// Qué le falta o está mal en el destino. Uno que empiece con `-` sería una opción de `ssh`.
     pub fn error_de_destino(&self) -> Option<&'static str> {
         let destino = self.destino.as_str();
@@ -111,7 +177,9 @@ impl Servidor {
         let mut perfil = self.perfil();
         // Hace falta una terminal aunque se mande una orden.
         perfil.argumentos.insert(0, "-t".to_owned());
-        perfil.argumentos.push(orden_de_instalacion(tipo, datos));
+        let llave = nombre_de_llave(&self.llave);
+        let orden = orden_de_instalacion(tipo, datos, &llave, &nombre_del_equipo());
+        perfil.argumentos.push(orden);
         Ok(perfil)
     }
 
@@ -172,17 +240,47 @@ fn llave_publica(texto: &str) -> Option<(&str, &str)> {
     (tipo_valido && datos_validos && !tipo.starts_with('-')).then_some((tipo, datos))
 }
 
-/// Va dentro de `sh` porque el shell del usuario puede ser otro, como fish.
-fn orden_de_instalacion(tipo: &str, datos: &str) -> String {
+/// Cómo se llama este equipo; vacío si no se sabe.
+fn nombre_del_equipo() -> String {
+    ["COMPUTERNAME", "HOSTNAME"]
+        .iter()
+        .find_map(|v| std::env::var(v).ok())
+        .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
+        .unwrap_or_default()
+}
+
+/// Deja lo que se puede escribir en una orden sin que el shell lo interprete.
+fn sin_signos(texto: &str) -> String {
+    texto
+        .trim()
+        .chars()
+        .take(40)
+        .map(|c| match c {
+            c if c.is_ascii_alphanumeric() || "._-".contains(c) => c,
+            _ => '_',
+        })
+        .collect()
+}
+
+/// Va dentro de `sh` porque el shell del usuario puede ser otro, como fish. La línea que agrega
+/// termina con el nombre de la llave y el de este equipo, para reconocerla después en el servidor.
+fn orden_de_instalacion(tipo: &str, datos: &str, llave: &str, equipo: &str) -> String {
+    let llave = sin_signos(llave);
+    let mut comentario = format!("krust:{llave}");
+    if !equipo.trim().is_empty() {
+        comentario = format!("{comentario}@{}", sin_signos(equipo));
+    }
     format!(
         "exec sh -c '\
-         if ( umask 077; f=\"$HOME/.ssh/authorized_keys\"; \
-         mkdir -p \"$HOME/.ssh\" && touch \"$f\" && \
-         {{ grep -qF \"{datos}\" \"$f\" || \
-         {{ [ -z \"$(tail -c1 \"$f\")\" ] || echo >> \"$f\"; \
-         echo \"{tipo} {datos} krust\" >> \"$f\"; }}; }} ); \
-         then echo \"Llave instalada: la próxima vez entras sin contraseña.\"; \
-         else echo \"No se pudo instalar la llave.\"; fi; \
+         ( umask 077; f=\"$HOME/.ssh/authorized_keys\"; \
+         mkdir -p \"$HOME/.ssh\" && touch \"$f\" || exit 1; \
+         grep -qF \"{datos}\" \"$f\" && exit 3; \
+         [ -z \"$(tail -c1 \"$f\")\" ] || echo >> \"$f\"; \
+         echo \"{tipo} {datos} {comentario}\" >> \"$f\" ); \
+         case $? in \
+         0) echo \"Llave {llave} instalada. Si tiene clave, se pedirá al entrar.\";; \
+         3) echo \"La llave {llave} ya estaba instalada.\";; \
+         *) echo \"No se pudo instalar la llave {llave}.\";; esac; \
          exec \"${{SHELL:-/bin/sh}}\" -l'"
     )
 }
@@ -324,5 +422,40 @@ mod pruebas {
         );
         assert_eq!(llave_publica(&format!("$(reboot) {datos}")), None);
         assert_eq!(llave_publica("ssh-ed25519"), None);
+    }
+
+    #[test]
+    fn un_perfil_de_ssh_se_convierte_y_dice_lo_que_no_pasa() {
+        let perfil = |argumentos: &[&str]| Perfil {
+            nombre: "Casa".into(),
+            programa: "ssh".into(),
+            argumentos: argumentos.iter().map(|a| (*a).to_owned()).collect(),
+            ..Perfil::default()
+        };
+        let (s, sobran) = Servidor::desde_perfil(&perfil(&["-p", "2222", "-i", "C:/k", "ana@srv"]));
+        assert_eq!((s.destino.as_str(), s.puerto), ("ana@srv", 2222));
+        assert_eq!((s.llave.as_str(), sobran.len()), ("C:/k", 0));
+
+        let (s, sobran) =
+            Servidor::desde_perfil(&perfil(&["-t", "-L", "80:a:80", "-lana", "srv", "tmux"]));
+        assert_eq!(s.destino, "ana@srv");
+        assert_eq!(sobran, ["-t", "-L", "80:a:80", "tmux"]);
+
+        // Lo que escribe Krust vuelve igual.
+        let (otra, sobran) = Servidor::desde_perfil(
+            &Servidor {
+                llave: "k".into(),
+                ..s
+            }
+            .perfil(),
+        );
+        assert_eq!((otra.llave.as_str(), sobran.len()), ("k", 0));
+    }
+
+    #[test]
+    fn el_nombre_de_la_llave_no_puede_cambiar_la_orden() {
+        let orden = orden_de_instalacion("ssh-ed25519", "AAAA", "a'; reboot #\"$(x)", "mi pc\n");
+        assert!(orden.contains("krust:a___reboot_____x_@mi_pc"), "{orden}");
+        assert_eq!(orden.matches('\'').count(), 2);
     }
 }

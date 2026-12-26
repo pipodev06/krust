@@ -132,7 +132,7 @@ Maqueta HTML aprobada el 2026-12-10 (ventana principal oscura y clara, paneles d
 - [x] Reajuste de líneas al cambiar el ancho (reflujo): las filas partidas por ancho se marcan y se recomponen; opción `reflujo_lineas`.
 - [x] Optimización: el redibujo se limita a ~30 cuadros/s durante ráfagas de salida (CPU bajo carga de 34 % a 12 % de un núcleo; reposo 0 %).
 - [x] Panel lateral (Ctrl+Mayús+B): sesiones de todas las pestañas con estado (trabajando, listo, aviso), detección de Claude Code y de preguntas de permiso, y archivos mencionados en la salida del panel con foco.
-- [x] Vista «Perfiles» del panel lateral: abre pestañas con un clic y muestra si cada servidor SSH responde (conexión TCP cada 30 s).
+- [x] Vista «Perfiles» del panel lateral: abre pestañas con un clic o con doble clic (`abrir_perfiles`), con sus opciones en el clic derecho, y muestra si cada servidor SSH responde (conexión TCP cada 30 s).
 - [x] Copiar, enlaces y archivos del panel lateral unen las filas partidas por el ancho; la confirmación al cerrar detecta programas en marcha dentro del shell (claude, node, etc.) y los nombra.
 - [x] Colores propios en Ajustes (fondo, texto, acento y 16 ANSI) y clic derecho que copia la selección o pega.
 - [x] Los perfiles SSH automáticos siguen las líneas `Include` de `~/.ssh/config` (comodines `*` y `?` en el nombre del archivo, hasta 5 niveles).
@@ -183,7 +183,7 @@ Requisito descubierto: ConPTY consulta la posición del cursor (`ESC[6n`) y no c
 - [x] En Windows, si Krust hereda el bloqueo de enlaces simbólicos del instalador 0.1.0, se reabre solo desde el Explorador. No lo hace si se abrió con una carpeta o un perfil.
 - [x] Diálogos propios (`dialogo.rs`): la confirmación de cierre y la del pegado pertenecen a su pestaña y no impiden pasar a otra. `cerrar_sin_preguntar` lista los programas que no la piden.
 - [x] Pestañas: menú con clic derecho (renombrar, duplicar, mover, cerrar), el nombre se escribe en la propia pestaña y Ctrl+Mayús+T reabre las últimas 10 cerradas en la ventana, sin sus programas.
-- [x] Monitor (Ctrl+Mayús+M o el pulso de la barra superior): CPU y memoria de todo el equipo o solo de lo que corre en Krust, por terminal. Se mide cada 2 s y únicamente con su pestaña a la vista. Busca por nombre o por el inicio del PID. «Detener» pide confirmación y rechaza los procesos del sistema y el propio Krust. Dos gráficas muestran los últimos dos minutos de procesador y memoria, del equipo y de Krust.
+- [x] Monitor (Ctrl+Mayús+M o el pulso de la barra superior): CPU y memoria de todo el equipo o solo de lo que corre en Krust, por terminal. Se mide cada 2 s y únicamente con su pestaña a la vista. Busca por nombre o por el inicio del PID. «Detener» pide confirmación y rechaza los procesos del sistema y el propio Krust; si Windows niega el permiso, ofrece «Detener como administrador», que lo pide solo para ese proceso. Dos tacómetros muestran el procesador y la memoria del equipo con zonas de color y el estado escrito, y lo que gasta Krust.
 - [x] Explorador en «Archivos» del panel lateral, en lugar de la lista de rutas de la salida (que se siguen abriendo con Ctrl+clic): árbol de la carpeta de la terminal con foco. Solo mira: abre en el visor, copia la ruta o abre una terminal ahí.
 - [x] Diferencias: «Ajustar líneas» (Alt+Z) parte el texto largo. «Ver archivo» lo abre en Krust y «Abrir con», en un editor instalado (Zed, VS Code, Cursor…), en la línea del primer cambio. Si Windows no avisa de que se soltó el botón del ratón, Krust lo comprueba y termina el arrastre.
 - [x] Pestaña «Avisos», desde la campana o la paleta de comandos: la lista y, al lado, el detalle del elegido. Con un panel ampliado, los avisos de los ocultos también se anotan.
@@ -194,3 +194,8 @@ Requisito descubierto: ConPTY consulta la posición del cursor (`ESC[6n`) y no c
 - [x] «Deshacer» en Ajustes vuelve atrás cambio por cambio, y sigue disponible al cerrar y abrir la pestaña mientras nada más cambie la configuración.
 - [x] «Agregar conexión» en el panel lateral reúne SSH, telnet y puerto serie. En telnet, Retroceso envía Ctrl+H (`retroceso_ctrl_h`).
 - [x] Explorador: ruta clicable, doble clic para entrar y «Ir aquí en esta terminal», que solo escribe la orden con PowerShell o cmd y el prompt vacío: a un agente u otro programa le llegaría como texto.
+- [x] Interfaz a gusto: botones con ícono y texto, solo ícono o solo texto (`botones`), tres tamaños (`tamano_interfaz`) y ocho colores de acento, que se ajustan hasta leerse bien en cada tema. Ctrl+Mayús+L lleva el teclado al panel lateral: flechas, Intro, y la tecla Menú o Mayús+F10 para las opciones.
+- [x] Al quitar un perfil o servidor con sesiones abiertas, se puede elegir cerrarlas también, en todas las ventanas. Un perfil propio que abre `ssh` se convierte en servidor y antes se muestra lo que no se conserva.
+- [x] Instalar una llave dice cuál es, no la repite si ya estaba y le pone el comentario `krust:<llave>@<equipo>`, para reconocerla en el servidor.
+- [x] Explorador, en Windows: «Este equipo» con los discos y su espacio libre (de los de red y extraíbles solo la letra, sin consultarlos). Los archivos ocultos del sistema se muestran solo si se pide.
+- [x] El editor se elige de una lista de los instalados; «Otro…» deja escribir el comando.

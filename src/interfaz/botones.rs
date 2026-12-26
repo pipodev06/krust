@@ -117,6 +117,21 @@ impl<'a> Boton<'a> {
     }
 }
 
+/// Menú de una fila: con clic derecho o, si tiene el teclado, con la tecla Menú o Mayús+F10. Sale
+/// bajo la fila y no en el puntero, como el de las pestañas.
+pub fn menu_de_fila<'a>(ui: &egui::Ui, fila: &'a egui::Response, sangria: f32) -> egui::Popup<'a> {
+    let con_teclado = fila.has_focus()
+        && ui.input_mut(|i| {
+            i.consume_key(egui::Modifiers::NONE, egui::Key::Menu)
+                || i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10)
+        });
+    if con_teclado {
+        egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(fila));
+    }
+    let donde = fila.rect.left_bottom() + egui::vec2(sangria, 0.0);
+    egui::Popup::context_menu(fila).at_position(donde)
+}
+
 /// Cuántos de estos botones, empezando por el primero, pueden llevar texto si a su lado deben
 /// quedar libres `reservado` px. Los demás van solo con su ícono.
 pub fn cuantos_con_texto(ui: &egui::Ui, botones: &[&Boton], reservado: f32) -> usize {

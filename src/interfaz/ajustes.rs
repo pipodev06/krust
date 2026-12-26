@@ -13,14 +13,15 @@ mod prompt;
 
 use super::atajos;
 use super::botones::Boton;
+use super::consulta::Consulta;
 use super::enlaces;
 use super::fuentes::{self, Fuente};
 use super::tema;
 use super::vista_terminal::indexado;
 use crate::actualizaciones::{self, Estado, Version};
 use crate::configuracion::{
-    AnchoPestanas, Botones, Colores, Conexion, Configuracion, INSTALAR_POWERSHELL, PERSONALIZADO,
-    Perfil, TamanoInterfaz, Tema, falta_powershell_7,
+    AbrirPerfiles, AnchoPestanas, Botones, Colores, Conexion, Configuracion, INSTALAR_POWERSHELL,
+    PERSONALIZADO, Perfil, TamanoInterfaz, Tema, falta_powershell_7,
 };
 use crate::terminal::grilla::FormaCursor;
 
@@ -43,6 +44,8 @@ pub enum Resultado {
     Actualizar,
     /// Mostrar una notificación de prueba.
     ProbarAviso,
+    /// Abrir el diálogo de una conexión nueva.
+    Conexion(super::servidores::Orden),
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -110,6 +113,9 @@ pub struct Ajustes {
     del_equipo: Vec<Perfil>,
     predeterminado: String,
     revision: Vec<Revision>,
+    /// Editores que hay en el equipo, y si se eligió escribir el comando de otro.
+    editores: Option<Consulta<Vec<enlaces::Editor>>>,
+    otro_editor: bool,
     /// Puertos serie de este equipo, si ya se buscaron.
     puertos: Option<Vec<String>>,
     /// Identidad de cada perfil, para que al moverlo siga abierto el mismo.
@@ -117,6 +123,8 @@ pub struct Ajustes {
     /// Los que se mostraron como propios: a medio escribir, su nombre puede ser el de uno del equipo.
     propios: HashSet<u64>,
     siguiente_clave: u64,
+    /// Perfil que se pidió ver desde el panel lateral.
+    por_ver: Option<String>,
     /// Perfil recién añadido, que se muestra abierto.
     recien_creado: Option<u64>,
     /// Acción cuyo atajo se está grabando, y por qué no valió lo último que se pulsó.
@@ -181,6 +189,45 @@ fn muestra_de_color(ui: &mut egui::Ui, color: egui::Color32, elegido: bool, nomb
         );
     }
     resp.on_hover_text(nombre).clicked()
+}
+
+/// Lista de editores. `true` si hay que escribir el comando: se eligió «Otro…» o el guardado no es de
+/// ninguno de la lista.
+fn elegir_editor(
+    ui: &mut egui::Ui,
+    comando: &mut String,
+    otro: &mut bool,
+    editores: &[enlaces::Editor],
+) -> bool {
+    const DEL_SISTEMA: &str = "El programa del sistema";
+    const OTRO: &str = "Otro…";
+    let actual = editores.iter().find(|e| e.es_el_de(comando));
+    let texto = if *otro {
+        OTRO
+    } else if comando.trim().is_empty() {
+        DEL_SISTEMA
+    } else {
+        actual.map_or(OTRO, |e| e.nombre)
+    };
+    let mut elegido = texto;
+    egui::ComboBox::from_id_salt("editor")
+        .width(ANCHO)
+        .selected_text(texto)
+        .show_ui(ui, |ui| {
+            let nombres = editores.iter().map(|e| e.nombre);
+            for nombre in [DEL_SISTEMA].into_iter().chain(nombres).chain([OTRO]) {
+                ui.selectable_value(&mut elegido, nombre, nombre);
+            }
+        });
+    if elegido != texto {
+        *otro = elegido == OTRO;
+        if let Some(editor) = editores.iter().find(|e| e.nombre == elegido) {
+            *comando = editor.comando();
+        } else if elegido == DEL_SISTEMA {
+            comando.clear();
+        }
+    }
+    elegido == OTRO
 }
 
 /// Lo que se guarda de un borrador: sin los argumentos que aún están en blanco.
@@ -393,7 +440,6 @@ fn campos_de(
 
 fn elegir_conexion(ui: &mut egui::Ui, clave: u64, perfil: &mut Perfil) {
     let tipos = [
-        (Conexion::Programa, "Programa"),
         (Conexion::Telnet, "Telnet"),
         (Conexion::Serie, "Puerto serie"),
     ];
@@ -627,6 +673,13 @@ impl Ajustes {
         self.recalcular();
     }
 
+    /// Va a ese perfil y lo despliega.
+    pub fn ver_perfil(&mut self, nombre: &str) {
+        self.seccion = Seccion::Perfiles;
+        self.grabando = None;
+        self.por_ver = Some(nombre.to_owned());
+    }
+
     fn recalcular(&mut self) {
         self.del_equipo = self.borrador.perfiles_del_equipo();
         self.disponibles = self.borrador.perfiles_disponibles();
@@ -720,7 +773,11 @@ impl Ajustes {
                                 resultado = Some(Resultado::ProbarAviso);
                             }
                         }
-                        Seccion::Perfiles => self.perfiles(ui),
+                        Seccion::Perfiles => {
+                            if let Some(orden) = self.perfiles(ui) {
+                                resultado = Some(Resultado::Conexion(orden));
+                            }
+                        }
                         Seccion::Atajos => self.atajos(ui),
                         Seccion::Avanzado => {
                             if let Some(r) = self.avanzado(ui) {
@@ -1365,6 +1422,18 @@ impl Ajustes {
                 });
                 ui.end_row();
 
+                ui.label("Abrir perfiles con");
+                ui.horizontal(|ui| {
+                    for (valor, nombre) in [
+                        (AbrirPerfiles::UnClic, "Un clic"),
+                        (AbrirPerfiles::DobleClic, "Doble clic"),
+                    ] {
+                        ui.selectable_value(&mut b.abrir_perfiles, valor, nombre)
+                            .on_hover_text("En la lista del panel lateral");
+                    }
+                });
+                ui.end_row();
+
                 ui.label("Al cerrar");
                 ui.vertical(|ui| {
                     ui.checkbox(
@@ -1433,26 +1502,39 @@ impl Ajustes {
 
                 ui.label("Editor");
                 ui.vertical(|ui| {
+                    let editores = self
+                        .editores
+                        .get_or_insert_with(|| {
+                            Consulta::nueva(ui.ctx(), || Some(enlaces::editores_instalados()))
+                        })
+                        .revisar()
+                        .and_then(Option::as_deref)
+                        .unwrap_or_default();
+                    if !elegir_editor(ui, &mut b.editor, &mut self.otro_editor, editores) {
+                        return;
+                    }
                     ui.add(
                         egui::TextEdit::singleline(&mut b.editor)
-                            .hint_text("Vacío: el programa asociado del sistema")
+                            .hint_text("code.cmd -g {archivo}:{linea}:{columna}")
                             .desired_width(ANCHO),
                     );
                     let partes =
                         enlaces::argumentos_de_editor(&b.editor, Path::new("archivo"), None, None);
-                    if partes.first().is_some_and(|p| !existe_programa(p)) {
+                    if !b.editor.trim().is_empty()
+                        && partes.first().is_some_and(|p| !existe_programa(p))
+                    {
                         advertencia(
                             ui,
                             "No se encuentra este programa. Si su ruta tiene espacios, ponla entre comillas.",
                         );
                     }
-                    ui.weak("Por ejemplo: code.cmd -g {archivo}:{linea}:{columna}");
                 });
                 ui.end_row();
             });
         self.restablecer(ui, |b, d| {
             b.restaurar_sesion = d.restaurar_sesion;
             b.panel_lateral = d.panel_lateral;
+            b.abrir_perfiles = d.abrir_perfiles;
             b.confirmar_cierre = d.confirmar_cierre;
             b.cerrar_sin_preguntar = d.cerrar_sin_preguntar;
             b.permitir_osc52 = d.permitir_osc52;
@@ -1466,7 +1548,7 @@ impl Ajustes {
         probar
     }
 
-    fn perfiles(&mut self, ui: &mut egui::Ui) {
+    fn perfiles(&mut self, ui: &mut egui::Ui) -> Option<super::servidores::Orden> {
         let total = self.borrador.perfiles.len();
         while self.claves.len() < total {
             self.claves.push(self.siguiente_clave);
@@ -1482,9 +1564,12 @@ impl Ajustes {
             self.perfil_del_equipo(ui, &detectado);
         }
         ui.add_space(16.0);
-        self.perfiles_propios(ui);
+        let conexion = self.perfiles_propios(ui);
         ui.add_space(8.0);
         ui.weak("Los nueve primeros se abren con Ctrl+Mayús+1 a 9, si no cambiaste esos atajos.");
+        ui.weak("Los servidores SSH se editan en el panel lateral, vista Perfiles.");
+        self.por_ver = None;
+        conexion
     }
 
     /// El perfil `i` lo agregó el usuario, y no es el cambio de uno del equipo.
@@ -1527,11 +1612,15 @@ impl Ajustes {
             titulo = format!("{}  {titulo}", egui_phosphor::regular::WARNING);
         }
         let clave = ui.scope_id().with(("perfil_del_equipo", nombre));
-        let estado = egui::collapsing_header::CollapsingState::load_with_default_open(
+        let mut estado = egui::collapsing_header::CollapsingState::load_with_default_open(
             ui.ctx(),
             clave,
             false,
         );
+        if self.por_ver.as_deref() == Some(nombre) {
+            estado.set_open(true);
+            ui.scroll_to_cursor(Some(egui::Align::Min));
+        }
         let mut desplegar = false;
         let mut cabecera = estado.show_header(ui, |ui| {
             if ui
@@ -1596,7 +1685,7 @@ impl Ajustes {
     /// Agrega un perfil propio, abierto y con un nombre libre.
     fn agregar_perfil(&mut self, mut perfil: Perfil) {
         let base = match perfil.nombre.as_str() {
-            "" => "Nuevo perfil".to_owned(),
+            "" => "Nueva terminal".to_owned(),
             nombre => format!("{nombre} (copia)"),
         };
         let libre = |n: &String| !self.disponibles.iter().any(|p| p.nombre == *n);
@@ -1611,7 +1700,7 @@ impl Ajustes {
         self.recalcular();
     }
 
-    fn perfiles_propios(&mut self, ui: &mut egui::Ui) {
+    fn perfiles_propios(&mut self, ui: &mut egui::Ui) -> Option<super::servidores::Orden> {
         ui.heading("Tuyos");
         ui.add_space(4.0);
         let indices: Vec<usize> = (0..self.claves.len())
@@ -1654,8 +1743,13 @@ impl Ajustes {
                 titulo = format!("{}  {titulo}", egui_phosphor::regular::WARNING);
             }
             let id = egui::Id::unique(("perfil_ajustes", clave));
+            let por_ver = self.por_ver.as_ref() == Some(&perfil.nombre);
+            if por_ver {
+                ui.scroll_to_cursor(Some(egui::Align::Min));
+            }
             egui::CollapsingHeader::new(titulo)
                 .id_salt(id)
+                .open(por_ver.then_some(true))
                 .default_open(self.recien_creado == Some(clave))
                 .show(ui, |ui| {
                     egui::Grid::new(id.with("campos"))
@@ -1676,9 +1770,11 @@ impl Ajustes {
                             });
                             ui.end_row();
 
-                            ui.label("Tipo");
-                            elegir_conexion(ui, clave, perfil);
-                            ui.end_row();
+                            if perfil.conexion != Conexion::Programa {
+                                ui.label("Tipo");
+                                elegir_conexion(ui, clave, perfil);
+                                ui.end_row();
+                            }
 
                             campos_de(ui, id, perfil, &revision, &mut self.puertos);
                         });
@@ -1716,15 +1812,27 @@ impl Ajustes {
         if let Some(i) = quitar {
             let quitado = self.borrador.perfiles.remove(i);
             self.claves.remove(i);
-            self.por_decir = Some(format!("Perfil «{}» quitado.", quitado.nombre));
+            let abiertas = match super::panel::sesiones_de(&quitado) {
+                0 => String::new(),
+                n => format!(" {}", super::siguen_abiertas(n)),
+            };
+            self.por_decir = Some(format!("Perfil «{}» quitado.{abiertas}", quitado.nombre));
         }
         ui.add_space(8.0);
-        if ui.button("Añadir perfil").clicked() {
-            duplicar = Some(Perfil::default());
-        }
+        let mut conexion = None;
+        ui.horizontal(|ui| {
+            let terminal = Boton::nuevo(iconos::TERMINAL_WINDOW, "Añadir terminal")
+                .ayuda("Un programa que se abre en una pestaña")
+                .mostrar(ui);
+            if terminal.clicked() {
+                duplicar = Some(Perfil::default());
+            }
+            conexion = super::lateral::menu_agregar_conexion(ui);
+        });
         if let Some(perfil) = duplicar {
             self.agregar_perfil(perfil);
         }
+        conexion
     }
 
     fn atajos(&mut self, ui: &mut egui::Ui) {
@@ -1996,16 +2104,20 @@ mod pruebas {
         ajustes.tomar(&configuracion);
         ajustes.seccion = Seccion::Perfiles;
         for _ in 0..3 {
-            ctx.run_ui(egui::RawInput::default(), |ui| ajustes.perfiles(ui))
-                .textures_delta
-                .clear();
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                ajustes.perfiles(ui);
+            })
+            .textures_delta
+            .clear();
         }
         assert_eq!(ajustes.borrador.perfiles, configuracion.perfiles);
         // Desde el panel lateral se quitan perfiles: las claves no deben quedar de más.
         ajustes.tomar(&Configuracion::default());
-        ctx.run_ui(egui::RawInput::default(), |ui| ajustes.perfiles(ui))
-            .textures_delta
-            .clear();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            ajustes.perfiles(ui);
+        })
+        .textures_delta
+        .clear();
         assert!(ajustes.claves.is_empty() && ajustes.propios.is_empty());
     }
 

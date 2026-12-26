@@ -13,6 +13,7 @@ mod comandos;
 mod comparar;
 mod consulta;
 mod dialogo;
+mod discos;
 mod disposicion;
 mod enlaces;
 mod entrada;
@@ -599,7 +600,15 @@ impl AplicacionKrust {
         else {
             return;
         };
-        let perfiles = self.configuracion.perfiles_conocidos();
+        let mut perfiles = self.configuracion.perfiles_conocidos();
+        // Uno que ya se quitó de la lista sigue abierto aquí.
+        for id in self.pestanas[indice].nodo.hojas() {
+            if let Some(panel) = self.paneles.get(&id)
+                && !perfiles.iter().any(|p| p.nombre == panel.perfil.nombre)
+            {
+                perfiles.push(panel.perfil.clone());
+            }
+        }
         let pestana = self.recuperar_pestana(ctx, &guardada, &perfiles);
         self.pestanas.insert(indice + 1, pestana);
         self.activa = indice + 1;
@@ -1624,11 +1633,54 @@ impl AplicacionKrust {
             }
             Orden::NuevoTelnet => Some(nueva(Conexion::Telnet)),
             Orden::NuevoSerie => Some(nueva(Conexion::Serie)),
+            Orden::Quitar => {
+                self.dialogo_servidor =
+                    elegido.map(|perfil| Dialogo::quitar(perfil, servidor.is_some()));
+                return;
+            }
+            Orden::Convertir => {
+                ocupados.retain(|n| n != nombre);
+                self.dialogo_servidor = elegido.map(|p| Dialogo::convertir(p, ocupados));
+                return;
+            }
+            Orden::EnAjustes => {
+                self.abrir_ajustes();
+                self.ajustes.ver_perfil(nombre);
+                return;
+            }
+            Orden::Ocultar => {
+                let guardado = self.cambiar_servidores(ctx, |c| {
+                    if !c.perfiles_ocultos.iter().any(|p| p == nombre) {
+                        c.perfiles_ocultos.push(nombre.to_owned());
+                    }
+                });
+                if guardado {
+                    let texto =
+                        format!("«{nombre}» oculto. Se vuelve a mostrar en Ajustes, Perfiles.");
+                    self.mostrar_nota(ctx, &texto);
+                }
+                return;
+            }
+            Orden::ConfigSsh => {
+                if let Some(casa) = std::env::home_dir() {
+                    let ruta = casa.join(".ssh").join("config");
+                    // Sin extensión, Windows no sabe con qué abrirlo: el visor sí, y tiene «Abrir con».
+                    if self.configuracion.editor.trim().is_empty() {
+                        self.ver_archivo(ctx, ruta, None);
+                    } else {
+                        self.abrir_fuera(&Destino::Archivo {
+                            ruta,
+                            linea: None,
+                            columna: None,
+                        });
+                    }
+                }
+                return;
+            }
             _ => elegido.filter(|p| p.conexion != Conexion::Programa),
         };
         if let Some(mut perfil) = conexion {
             self.dialogo_servidor = Some(match orden {
-                Orden::Quitar => Dialogo::QuitarConexion(Box::new(perfil)),
                 Orden::Editar => {
                     ocupados.retain(|n| n != nombre);
                     Dialogo::conexion(Some(perfil.clone()), perfil, ocupados)
@@ -1646,7 +1698,6 @@ impl AplicacionKrust {
             return;
         };
         match orden {
-            Orden::Nuevo | Orden::NuevoTelnet | Orden::NuevoSerie => {}
             Orden::Editar => {
                 ocupados.retain(|n| n != nombre);
                 let original = Some(nombre.to_owned());
@@ -1656,7 +1707,6 @@ impl AplicacionKrust {
                 servidor.nombre = format!("{nombre} (copia)");
                 self.dialogo_servidor = Some(Dialogo::editar(None, servidor, ocupados));
             }
-            Orden::Quitar => self.dialogo_servidor = Some(Dialogo::Quitar(nombre.to_owned())),
             Orden::Probar => {
                 self.mostrar_nota(ctx, &format!("Probando {nombre}…"));
                 self.prueba_ssh = Some(Consulta::nueva(ctx, move || Some(servidor.probar())));
@@ -1672,12 +1722,28 @@ impl AplicacionKrust {
                 self.agregar_pestana(ctx, perfil, None);
                 self.mostrar_nota(ctx, "Al terminar, la pestaña se cierra sola.");
             }
+            // Ya se atendieron arriba.
+            Orden::Nuevo
+            | Orden::NuevoTelnet
+            | Orden::NuevoSerie
+            | Orden::Quitar
+            | Orden::Convertir
+            | Orden::EnAjustes
+            | Orden::Ocultar
+            | Orden::ConfigSsh => {}
         }
     }
 
     fn instalar_llave(&mut self, ctx: &egui::Context, servidor: &Servidor) {
         match servidor.perfil_de_instalacion() {
-            Ok(perfil) => self.agregar_pestana(ctx, perfil, None),
+            Ok(perfil) => {
+                self.agregar_pestana(ctx, perfil, None);
+                // Es una sesión del servidor: se cuenta al quitarlo.
+                let nuevo = self.pestanas[self.activa].enfocado;
+                if let Some(panel) = self.paneles.get(&nuevo) {
+                    panel.contar_como(servidor.perfil());
+                }
+            }
             Err(error) => self.aviso = Some(error),
         }
     }
@@ -1697,6 +1763,7 @@ impl AplicacionKrust {
                 original,
                 servidor,
                 instalar,
+                reemplaza,
             } => {
                 let nuevo = servidor.clone();
                 let guardado = self.cambiar_servidores(ctx, |c| {
@@ -1705,6 +1772,12 @@ impl AplicacionKrust {
                         c.perfil_predeterminado.clone_from(&nuevo.nombre);
                     }
                     let lugar = c.servidores.iter().position(|s| s.nombre == anterior);
+                    if let Some(perfil) = &reemplaza {
+                        c.perfiles.retain(|p| p != perfil);
+                        if c.perfil_predeterminado == perfil.nombre {
+                            c.perfil_predeterminado.clone_from(&nuevo.nombre);
+                        }
+                    }
                     match lugar.filter(|_| original.is_some()) {
                         Some(lugar) => c.servidores[lugar] = nuevo,
                         None => c.servidores.push(nuevo),
@@ -1731,15 +1804,27 @@ impl AplicacionKrust {
                     }
                 });
             }
-            servidores::Resultado::QuitarConexion(perfil) => {
-                self.cambiar_servidores(ctx, |c| {
-                    if let Some(lugar) = c.perfiles.iter().position(|p| *p == *perfil) {
+            servidores::Resultado::Quitar(que) => {
+                let perfil = &que.perfil;
+                let abiertas = panel::sesiones_de(perfil);
+                let guardado = self.cambiar_servidores(ctx, |c| {
+                    if que.es_servidor {
+                        c.servidores.retain(|s| s.nombre != perfil.nombre);
+                    } else if let Some(lugar) = c.perfiles.iter().position(|p| p == perfil) {
                         c.perfiles.remove(lugar);
                     }
                 });
-            }
-            servidores::Resultado::Quitar(nombre) => {
-                self.cambiar_servidores(ctx, |c| c.servidores.retain(|s| s.nombre != nombre));
+                if guardado && que.cerrar_sesiones {
+                    panel::pedir_cierre_de(perfil);
+                    let ventanas: Vec<_> = ctx.input(|i| i.raw.viewports.keys().copied().collect());
+                    for ventana in ventanas {
+                        ctx.request_repaint_of(ventana);
+                    }
+                } else if guardado && abiertas > 0 {
+                    let texto =
+                        format!("«{}» quitado. {}", perfil.nombre, siguen_abiertas(abiertas));
+                    self.mostrar_nota(ctx, &texto);
+                }
             }
         }
         self.dialogo_servidor = None;
@@ -2265,13 +2350,19 @@ impl AplicacionKrust {
                     p.agente.as_mut().map(|a| (a, carpeta))
                 });
                 let otras = &self.agentes_de_otras;
-                let propios = &self.configuracion.servidores;
-                salida =
-                    self.lateral
-                        .mostrar(ui, paleta, &filas, otras, agente, (&perfiles, propios));
+                let configuracion = &self.configuracion;
+                salida = self.lateral.mostrar(
+                    ui,
+                    paleta,
+                    &filas,
+                    otras,
+                    agente,
+                    (&perfiles, configuracion),
+                );
             });
         // Los estados cambian con el tiempo (silencio, permisos): se vuelve a mirar cada segundo.
         ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        self.teclado_en_lateral |= std::mem::take(&mut self.lateral.fila_elegida);
         self.teclado_en_lateral &= salida.is_none();
         self.atender_lateral(&ctx, salida);
     }
@@ -2980,6 +3071,7 @@ impl AplicacionKrust {
                 }
                 self.ajustes.recargar(&self.configuracion, aviso);
             }
+            Some(ajustes::Resultado::Conexion(orden)) => self.atender_servidor(&ctx, orden, None),
             Some(ajustes::Resultado::ProbarAviso) => {
                 let panel = self.paneles.keys().next().copied().unwrap_or(SIN_PANEL);
                 let texto = "Los avisos funcionan. Haz clic para ir a una terminal.";
@@ -3185,6 +3277,26 @@ impl AplicacionKrust {
 }
 
 impl AplicacionKrust {
+    /// Cierra las terminales del perfil que se quitó, si así se eligió.
+    fn cerrar_las_pedidas(&mut self, ctx: &egui::Context) {
+        let pedidas: Vec<usize> = self
+            .paneles
+            .iter()
+            .filter_map(|(id, panel)| panel.debe_cerrarse().then_some(*id))
+            .collect();
+        if pedidas.is_empty() {
+            return;
+        }
+        let mut hojas = self.pestanas.iter().flat_map(|p| p.nodo.hojas());
+        if hojas.all(|id| pedidas.contains(&id)) {
+            // Sin ninguna pestaña, la ventana se cerraría.
+            self.nueva_pestana(ctx);
+        }
+        for id in pedidas {
+            self.quitar_panel(ctx, id);
+        }
+    }
+
     /// Lo que hay que hacer aunque la ventana no se vea: leer los shells y avisar de los agentes.
     /// `ventana` es la propia, que puede no ser la que se está dibujando.
     fn atender(&mut self, ctx: &egui::Context, ventana: egui::ViewportId) {
@@ -3209,6 +3321,7 @@ impl AplicacionKrust {
         for id in terminados {
             self.cerrar_panel(ctx, id);
         }
+        self.cerrar_las_pedidas(ctx);
         for panel in self.paneles.values_mut() {
             panel.revisar_comando_inicial(ctx);
         }
@@ -3419,6 +3532,14 @@ impl AplicacionKrust {
         {
             self.terminar_ajustes(&ctx);
         }
+    }
+}
+
+/// Lo que se dice al quitar un perfil que tiene terminales abiertas.
+fn siguen_abiertas(sesiones: usize) -> String {
+    match sesiones {
+        1 => "Sigue abierta 1 sesión.".to_owned(),
+        n => format!("Siguen abiertas {n} sesiones."),
     }
 }
 

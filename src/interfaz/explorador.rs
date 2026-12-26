@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 
 use super::arbol_git::recortado;
+use super::botones::{self, Boton};
 use super::consulta::Consulta;
+use super::discos::{self, Disco, Tipo};
 use super::enlaces::{self, Destino};
 use super::lateral::Salida;
 use super::tema::{self, Paleta};
@@ -17,7 +19,8 @@ use super::tema::{self, Paleta};
 const REFRESCO: Duration = Duration::from_secs(3);
 /// Elementos de una carpeta que se listan.
 const MAXIMO: usize = 2000;
-const ANCHO_OPCIONES: f32 = 24.0;
+/// Desde cuándo se dice que una carpeta tarda, como la de un disco desconectado.
+const TARDA: Duration = Duration::from_secs(4);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Entrada {
@@ -40,6 +43,12 @@ pub struct Explorador {
     leidas: HashMap<PathBuf, Contenido>,
     consulta: Option<Consulta<HashMap<PathBuf, Contenido>>>,
     consultado: Option<Instant>,
+    /// En vez de una carpeta, se muestran los discos.
+    en_equipo: bool,
+    discos: Option<Vec<Disco>>,
+    consulta_de_discos: Option<Consulta<Vec<Disco>>>,
+    /// Mostrar también lo que Windows marca como oculto y del sistema.
+    con_sistema: bool,
 }
 
 impl Default for Explorador {
@@ -52,6 +61,10 @@ impl Default for Explorador {
             leidas: HashMap::new(),
             consulta: None,
             consultado: None,
+            en_equipo: false,
+            discos: None,
+            consulta_de_discos: None,
+            con_sistema: false,
         }
     }
 }
@@ -68,7 +81,10 @@ impl Explorador {
 
     fn ir_a(&mut self, carpeta: PathBuf) {
         self.raiz = carpeta;
+        self.en_equipo = false;
         self.consultado = None;
+        // Si la anterior no responde, no hace falta esperarla.
+        self.consulta = None;
     }
 
     fn leer(&mut self, ctx: &egui::Context) {
@@ -83,9 +99,10 @@ impl Explorador {
             let mut carpetas = vec![raiz.clone()];
             let abiertas = self.abiertas.iter();
             carpetas.extend(abiertas.filter(|a| self.a_la_vista(a)).cloned());
+            let con_sistema = self.con_sistema;
             self.consulta = Some(Consulta::nueva(ctx, move || {
                 let leer = |c: PathBuf| {
-                    let contenido = contenido_de(&c);
+                    let contenido = contenido_de(&c, con_sistema);
                     (c, contenido)
                 };
                 Some(carpetas.into_iter().map(leer).collect())
@@ -105,7 +122,11 @@ impl Explorador {
 
     pub fn mostrar(&mut self, ui: &mut egui::Ui, paleta: &Paleta) -> Option<Salida> {
         if self.raiz.as_os_str().is_empty() {
-            ui.weak("Esta terminal no tiene una carpeta de este equipo.");
+            tema::nota_centrada(ui, "Esta terminal no tiene una carpeta de este equipo.");
+            return None;
+        }
+        if self.en_equipo {
+            self.equipo(ui, paleta);
             return None;
         }
         self.leer(ui.ctx());
@@ -116,44 +137,104 @@ impl Explorador {
         salida
     }
 
+    /// Los discos, para entrar en uno.
+    fn equipo(&mut self, ui: &mut egui::Ui, paleta: &Paleta) {
+        if let Some(discos) = self.consulta_de_discos.as_mut().and_then(Consulta::tomar) {
+            self.consulta_de_discos = None;
+            self.discos = Some(discos.unwrap_or_default());
+        }
+        let titulo = format!("{}  Este equipo", egui_phosphor::regular::DESKTOP);
+        ui.label(titulo);
+        let mut destino = None;
+        self.boton_de_volver(ui, &mut destino);
+        ui.add_space(4.0);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        match &self.discos {
+            None => tema::nota_centrada(ui, "Buscando discos…"),
+            Some(discos) => {
+                for disco in discos {
+                    if fila_de_disco(ui, paleta, disco).clicked() {
+                        destino = Some(disco.ruta.clone());
+                    }
+                }
+            }
+        }
+        if let Some(destino) = destino {
+            self.ir_a(destino);
+        }
+    }
+
+    fn ver_equipo(&mut self, ctx: &egui::Context) {
+        self.en_equipo = true;
+        self.consulta_de_discos = Some(Consulta::nueva(ctx, || Some(discos::listar())));
+    }
+
+    /// Vuelve a la carpeta de la terminal, si se está mirando otra.
+    fn boton_de_volver(&self, ui: &mut egui::Ui, destino: &mut Option<PathBuf>) {
+        if self.raiz == self.de_la_terminal && !self.en_equipo {
+            return;
+        }
+        let texto = format!(
+            "{}  Volver a {}",
+            egui_phosphor::regular::ARROW_U_UP_LEFT,
+            nombre_de(&self.de_la_terminal)
+        );
+        let volver = ui.add(egui::Button::new(texto).truncate());
+        if volver.on_hover_text("La carpeta de la terminal").clicked() {
+            *destino = Some(self.de_la_terminal.clone());
+        }
+    }
+
     /// La ruta, con cada carpeta para subir hasta ella, y las opciones de la que se muestra.
     fn cabecera(&mut self, ui: &mut egui::Ui, paleta: &Paleta) -> Option<Salida> {
         let mut salida = None;
         let mut destino = None;
+        let mut a_equipo = false;
+        let sistema = self.con_sistema;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             let superior = self.raiz.parent().map(Path::to_owned);
-            let subir = egui::Button::new(egui_phosphor::regular::ARROW_UP).frame(false);
-            let subir = ui.add_enabled(superior.is_some(), subir);
-            if subir.on_hover_text("Carpeta superior").clicked() {
+            let subir = Boton::nuevo(egui_phosphor::regular::ARROW_UP, "Carpeta superior")
+                .angosto(true)
+                .puede(superior.is_some() || discos::HAY_VARIOS);
+            if subir.mostrar(ui).clicked() {
+                a_equipo = superior.is_none();
                 destino = superior;
+            }
+            let equipo = Boton::nuevo(egui_phosphor::regular::DESKTOP, "Este equipo")
+                .ayuda("Cambiar de disco")
+                .angosto(true);
+            if discos::HAY_VARIOS && equipo.mostrar(ui).clicked() {
+                a_equipo = true;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let raiz = self.raiz.clone();
-                ui.menu_button(egui_phosphor::regular::DOTS_THREE, |ui| {
-                    self.opciones(ui, &raiz, None, &mut salida);
-                })
-                .response
-                .on_hover_text("Opciones de esta carpeta");
+                Boton::nuevo(egui_phosphor::regular::DOTS_THREE, "Opciones")
+                    .ayuda("Lo que se puede hacer con esta carpeta")
+                    .angosto(true)
+                    .menu(ui, |ui| {
+                        self.opciones(ui, &raiz, None, &mut salida);
+                        if cfg!(windows) {
+                            ui.separator();
+                            ui.checkbox(&mut self.con_sistema, "Mostrar archivos del sistema");
+                        }
+                    });
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.add_space(4.0);
                     self.tramos(ui, paleta, &mut destino);
                 });
             });
         });
-        if self.raiz != self.de_la_terminal {
-            let texto = format!(
-                "{}  Volver a {}",
-                egui_phosphor::regular::ARROW_U_UP_LEFT,
-                nombre_de(&self.de_la_terminal)
-            );
-            let volver = ui.add(egui::Button::new(texto).truncate());
-            if volver.on_hover_text("La carpeta de la terminal").clicked() {
-                destino = Some(self.de_la_terminal.clone());
-            }
-        }
+        self.boton_de_volver(ui, &mut destino);
         if let Some(destino) = destino {
             self.ir_a(destino);
+        }
+        if a_equipo {
+            self.ver_equipo(ui.ctx());
+        }
+        if sistema != self.con_sistema {
+            self.consulta = None;
+            self.consultado = None;
         }
         ui.add_space(4.0);
         salida
@@ -251,7 +332,13 @@ impl Explorador {
             });
         };
         let (entradas, fuera) = match self.leidas.get(carpeta) {
-            None => return nota(ui, "Leyendo…"),
+            None if self.consultado.is_some_and(|c| c.elapsed() > TARDA) => {
+                return nota(ui, "Tarda en responder. ¿Está conectado?");
+            }
+            None => {
+                ui.ctx().request_repaint_after(TARDA);
+                return nota(ui, "Leyendo…");
+            }
             Some(None) => return nota(ui, "No se pudo leer."),
             Some(Some((entradas, _))) if entradas.is_empty() => return nota(ui, "Vacía"),
             Some(Some((entradas, fuera))) => (Arc::clone(entradas), *fuera),
@@ -286,15 +373,10 @@ impl Explorador {
             } else {
                 (carpeta, Some(entrada.ruta.as_path()))
             };
-            // Bajo la fila y no en el puntero, como el de las pestañas.
-            let donde = resp.rect.left_bottom() + egui::vec2(sangria(nivel) + 34.0, 0.0);
-            let clic_derecho = egui::Popup::context_menu(&resp).at_position(donde);
-            let boton = boton_de_opciones(ui, paleta, &resp);
-            for menu in [clic_derecho, egui::Popup::menu(&boton)] {
-                let elegida = menu.show(|ui| self.opciones(ui, de_quien, archivo, salida));
-                if elegida.is_some_and(|e| e.inner) {
-                    self.ir_a(entrada.ruta.clone());
-                }
+            let menu = botones::menu_de_fila(ui, &resp, sangria(nivel) + 34.0);
+            let elegida = menu.show(|ui| self.opciones(ui, de_quien, archivo, salida));
+            if elegida.is_some_and(|e| e.inner) {
+                self.ir_a(entrada.ruta.clone());
             }
         }
         if fuera > 0 {
@@ -305,29 +387,6 @@ impl Explorador {
 
 fn sangria(nivel: usize) -> f32 {
     4.0 + nivel as f32 * 14.0
-}
-
-/// «⋯» a la derecha de la fila: se ve al pasar el mouse o con su menú abierto.
-fn boton_de_opciones(ui: &egui::Ui, paleta: &Paleta, fila: &egui::Response) -> egui::Response {
-    let zona = fila.rect.with_min_x(fila.rect.max.x - ANCHO_OPCIONES);
-    let boton = ui.interact(zona, fila.id.with("opciones"), egui::Sense::CLICK);
-    let abierto = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&boton));
-    if fila.contains_pointer() || abierto {
-        let ui = ui.painter();
-        ui.rect_filled(zona, 4.0, paleta.superficie_2);
-        ui.text(
-            zona.center(),
-            egui::Align2::CENTER_CENTER,
-            egui_phosphor::regular::DOTS_THREE,
-            egui::FontId::proportional(15.0),
-            if boton.hovered() || abierto {
-                paleta.texto
-            } else {
-                paleta.texto_tenue
-            },
-        );
-    }
-    boton
 }
 
 /// Nombre de la carpeta, o la unidad si es la raíz del disco.
@@ -349,13 +408,14 @@ fn fila(
     let (_, rect) = ui.allocate_space(tam);
     // Con la ruta y no con la posición: si aparece otro archivo, el menú abierto sigue en el suyo.
     let id = ui.scope_id().with(&entrada.ruta);
-    let resp = ui.interact(rect, id, egui::Sense::CLICK);
+    let resp = ui.interact(rect, id, egui::Sense::click());
     if !ui.is_rect_visible(rect) {
         return resp;
     }
     if resp.contains_pointer() || resp.context_menu_opened() {
         ui.painter().rect_filled(rect, 4.0, paleta.superficie_2);
     }
+    tema::marcar_foco(ui, &resp);
     let x = rect.min.x + sangria(nivel);
     let icono = |x: f32, icono: &str, tam: f32, color| {
         let donde = egui::pos2(x, rect.center().y);
@@ -403,17 +463,63 @@ fn fila(
     }
 }
 
+fn fila_de_disco(ui: &mut egui::Ui, paleta: &Paleta, disco: &Disco) -> egui::Response {
+    use egui_phosphor::regular as iconos;
+    let tam = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+    let (rect, resp) = ui.allocate_exact_size(tam, egui::Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, 4.0, paleta.superficie_2);
+    }
+    tema::marcar_foco(ui, &resp);
+    let (icono, tipo) = match disco.tipo {
+        Tipo::Fijo => (iconos::HARD_DRIVE, String::new()),
+        Tipo::Extraible => (iconos::USB, "Extraíble".to_owned()),
+        Tipo::Red => (iconos::NETWORK, "De red".to_owned()),
+        Tipo::Optico => (iconos::DISC, "CD o DVD".to_owned()),
+    };
+    let detalle = disco
+        .libre
+        .map_or(tipo, |l| format!("{} libres", super::monitor::en_bytes(l)));
+    let y = rect.center().y;
+    ui.painter().text(
+        egui::pos2(rect.min.x + 14.0, y),
+        egui::Align2::CENTER_CENTER,
+        icono,
+        tema::letra(ui, 16.0),
+        paleta.primario,
+    );
+    let detalle = ui.painter().text(
+        egui::pos2(rect.max.x - 6.0, y),
+        egui::Align2::RIGHT_CENTER,
+        detalle,
+        tema::letra(ui, 11.0),
+        paleta.texto_tenue,
+    );
+    let x = rect.min.x + 30.0;
+    let titulo = recortado(
+        ui,
+        &disco.titulo(),
+        13.0,
+        paleta.texto,
+        detalle.min.x - 8.0 - x,
+    );
+    let donde = egui::pos2(x, y - titulo.size().y / 2.0);
+    ui.painter().galley(donde, titulo, paleta.texto);
+    resp.on_hover_text(disco.titulo())
+}
+
 /// Primero las carpetas, y cada grupo por nombre sin distinguir mayúsculas.
 ///
 /// Windows envía las credenciales del usuario con solo consultar una ruta de otro equipo, así que un
 /// enlace que lleve a la red se lista como un archivo, sin tocar su destino.
-fn contenido_de(carpeta: &Path) -> Contenido {
+fn contenido_de(carpeta: &Path, con_sistema: bool) -> Contenido {
     if enlaces::es_de_red(carpeta) {
         return None;
     }
     let mut entradas: Vec<Entrada> = std::fs::read_dir(carpeta)
         .ok()?
         .flatten()
+        .filter(|e| con_sistema || !discos::es_del_sistema(e))
         .map(|e| {
             let ruta = e.path();
             Entrada {

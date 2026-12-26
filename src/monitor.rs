@@ -116,19 +116,41 @@ pub fn es_intocable(proceso: &Medido) -> bool {
     proceso.pid <= 4 || proceso.pid == std::process::id() || DEL_SISTEMA.contains(&nombre)
 }
 
-/// Termina el proceso, si sigue siendo el mismo que se midió.
-pub fn detener(proceso: &Medido) -> Result<(), String> {
-    if es_intocable(proceso) {
-        return Err(format!("{} es del sistema.", proceso.nombre));
+/// Por qué no se detuvo un proceso.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Fallo {
+    pub texto: String,
+    /// El sistema negó el permiso: se puede intentar como administrador.
+    pub por_permiso: bool,
+}
+
+impl Fallo {
+    fn nuevo(texto: String) -> Self {
+        Self {
+            texto,
+            por_permiso: false,
+        }
     }
-    sistema::detener(proceso)
+}
+
+/// Termina el proceso, si sigue siendo el mismo que se midió. `como_administrador` pide el permiso
+/// de Windows solo para esto: Krust sigue sin él.
+pub fn detener(proceso: &Medido, como_administrador: bool) -> Result<(), Fallo> {
+    if es_intocable(proceso) {
+        return Err(Fallo::nuevo(format!("{} es del sistema.", proceso.nombre)));
+    }
+    if como_administrador {
+        sistema::detener_como_administrador(proceso)
+    } else {
+        sistema::detener(proceso)
+    }
 }
 
 #[cfg(all(windows, target_pointer_width = "64"))]
 mod sistema {
     use std::time::Duration;
 
-    use super::Medido;
+    use super::{Fallo, Medido};
 
     #[link(name = "ntdll")]
     unsafe extern "system" {
@@ -163,6 +185,9 @@ mod sistema {
             usuario: *mut u64,
         ) -> i32;
         fn TerminateProcess(proceso: isize, codigo: u32) -> i32;
+        fn WaitForSingleObject(objeto: isize, espera: u32) -> u32;
+        fn GetExitCodeProcess(proceso: isize, codigo: *mut u32) -> i32;
+        fn GetSystemDirectoryW(carpeta: *mut u16, largo: u32) -> u32;
         fn CloseHandle(objeto: isize) -> i32;
     }
 
@@ -242,32 +267,175 @@ mod sistema {
         leida.then(|| (memoria.total.saturating_sub(memoria.libre), memoria.total))
     }
 
-    pub fn detener(proceso: &Medido) -> Result<(), String> {
-        const TERMINAR_Y_CONSULTAR: u32 = 0x1 | 0x1000;
-        // SAFETY: las cuatro fechas son variables propias; el proceso se comprueba antes de usarlo y
-        // se cierra una vez.
-        unsafe {
-            let abierto = OpenProcess(TERMINAR_Y_CONSULTAR, 0, proceso.pid);
-            if abierto == 0 {
-                return Err(format!(
-                    "Windows no permite detener {}. Puede que ya terminara o que haga falta ser \
-                     administrador.",
-                    proceso.nombre
-                ));
-            }
-            let (mut inicio, mut fin, mut nucleo, mut usuario) = (0, 0, 0, 0);
-            let leido =
-                GetProcessTimes(abierto, &mut inicio, &mut fin, &mut nucleo, &mut usuario) != 0;
-            let resultado = if !leido || inicio != proceso.inicio {
-                Err(format!("{} ya había terminado.", proceso.nombre))
-            } else if TerminateProcess(abierto, 1) == 0 {
-                Err(format!("Windows no permite detener {}.", proceso.nombre))
-            } else {
-                Ok(())
-            };
-            CloseHandle(abierto);
-            resultado
+    /// Un proceso abierto. Mientras lo esté, Windows no da su PID a otro.
+    struct Abierto(isize);
+
+    impl Drop for Abierto {
+        fn drop(&mut self) {
+            // SAFETY: el identificador es válido y solo se cierra aquí.
+            unsafe { CloseHandle(self.0) };
         }
+    }
+
+    impl Abierto {
+        fn nuevo(proceso: &Medido, permiso: u32) -> Result<Self, Fallo> {
+            // SAFETY: no recibe punteros; el resultado se comprueba antes de usarlo.
+            let abierto = unsafe { OpenProcess(permiso, 0, proceso.pid) };
+            if abierto == 0 {
+                return Err(match std::io::Error::last_os_error().raw_os_error() {
+                    Some(ACCESO_DENEGADO) => sin_permiso(proceso),
+                    _ => ya_termino(proceso),
+                });
+            }
+            let abierto = Self(abierto);
+            let (mut inicio, mut fin, mut nucleo, mut usuario) = (0, 0, 0, 0);
+            // SAFETY: el proceso está abierto y las cuatro fechas son variables propias.
+            let leido = unsafe {
+                GetProcessTimes(abierto.0, &mut inicio, &mut fin, &mut nucleo, &mut usuario)
+            };
+            if leido != 0 && inicio == proceso.inicio {
+                Ok(abierto)
+            } else {
+                Err(ya_termino(proceso))
+            }
+        }
+    }
+
+    const ACCESO_DENEGADO: i32 = 5;
+    const CONSULTAR: u32 = 0x1000;
+
+    fn sin_permiso(proceso: &Medido) -> Fallo {
+        Fallo {
+            texto: format!("Windows no permite detener {}.", proceso.nombre),
+            por_permiso: true,
+        }
+    }
+
+    fn ya_termino(proceso: &Medido) -> Fallo {
+        Fallo::nuevo(format!("{} ya había terminado.", proceso.nombre))
+    }
+
+    pub fn detener(proceso: &Medido) -> Result<(), Fallo> {
+        const TERMINAR: u32 = 0x1;
+        let abierto = Abierto::nuevo(proceso, TERMINAR | CONSULTAR)?;
+        // SAFETY: el proceso está abierto con permiso para terminarlo.
+        if unsafe { TerminateProcess(abierto.0, 1) } != 0 {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        Err(match error.raw_os_error() {
+            Some(ACCESO_DENEGADO) => sin_permiso(proceso),
+            _ => Fallo::nuevo(format!("No se pudo detener {}: {error}", proceso.nombre)),
+        })
+    }
+
+    /// `SHELLEXECUTEINFOW`.
+    #[repr(C)]
+    struct Lanzamiento {
+        tamano: u32,
+        opciones: u32,
+        ventana: isize,
+        verbo: *const u16,
+        programa: *const u16,
+        argumentos: *const u16,
+        carpeta: *const u16,
+        mostrar: i32,
+        _instancia: isize,
+        _lista: isize,
+        _clase: isize,
+        _registro: isize,
+        _tecla: u32,
+        _icono: isize,
+        proceso: isize,
+    }
+
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteExW(lanzamiento: *mut Lanzamiento) -> i32;
+    }
+
+    #[link(name = "ole32")]
+    unsafe extern "system" {
+        fn CoInitializeEx(reservado: *const u8, modo: u32) -> i32;
+        fn CoUninitialize();
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetForegroundWindow() -> isize;
+    }
+
+    /// Lo termina `taskkill`, el de Windows, con el permiso que el usuario acepte en su aviso.
+    pub fn detener_como_administrador(proceso: &Medido) -> Result<(), Fallo> {
+        const CANCELADO: i32 = 1223;
+        // Deja el proceso abierto, espera a que el lanzamiento acabe y no muestra errores.
+        const OPCIONES: u32 = 0x40 | 0x100 | 0x400;
+        const HILO_PROPIO: u32 = 0x2;
+
+        // Se mantiene abierto: durante el aviso de Windows, el PID no puede pasar a otro programa.
+        let _abierto = Abierto::nuevo(proceso, CONSULTAR)?;
+        let mut carpeta = [0u16; 260];
+        // SAFETY: `carpeta` tiene el largo que se indica. Se pregunta a Windows y no a una variable
+        // de entorno, que otro programa pudo cambiar.
+        let largo = unsafe { GetSystemDirectoryW(carpeta.as_mut_ptr(), carpeta.len() as u32) };
+        let largo = largo as usize;
+        if largo == 0 || largo >= carpeta.len() {
+            return Err(Fallo::nuevo("No se encontró la carpeta de Windows.".into()));
+        }
+        let con_cero = |texto: &str| texto.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let mut programa = carpeta[..largo].to_vec();
+        programa.extend(con_cero("\\taskkill.exe"));
+        let verbo = con_cero("runas");
+        let argumentos = con_cero(&format!("/F /PID {}", proceso.pid));
+        // SAFETY: los textos terminan en cero y viven hasta el final; la estructura tiene la forma y
+        // el tamaño que espera Windows; COM se cierra solo si se abrió aquí, y el proceso lanzado se
+        // comprueba y se cierra una vez.
+        unsafe {
+            let mut lanzamiento = Lanzamiento {
+                tamano: size_of::<Lanzamiento>() as u32,
+                opciones: OPCIONES,
+                ventana: GetForegroundWindow(),
+                verbo: verbo.as_ptr(),
+                programa: programa.as_ptr(),
+                argumentos: argumentos.as_ptr(),
+                carpeta: std::ptr::null(),
+                mostrar: 0,
+                _instancia: 0,
+                _lista: 0,
+                _clase: 0,
+                _registro: 0,
+                _tecla: 0,
+                _icono: 0,
+                proceso: 0,
+            };
+            let com = CoInitializeEx(std::ptr::null(), HILO_PROPIO) >= 0;
+            let lanzado = ShellExecuteExW(&mut lanzamiento) != 0;
+            let error = std::io::Error::last_os_error();
+            if com {
+                CoUninitialize();
+            }
+            if !lanzado || lanzamiento.proceso == 0 {
+                return Err(Fallo {
+                    texto: match error.raw_os_error() {
+                        Some(CANCELADO) => "No se dio el permiso de administrador.".to_owned(),
+                        _ => format!("No se pudo pedir el permiso de administrador: {error}"),
+                    },
+                    por_permiso: true,
+                });
+            }
+            let mut codigo = 1;
+            WaitForSingleObject(lanzamiento.proceso, 15_000);
+            GetExitCodeProcess(lanzamiento.proceso, &mut codigo);
+            CloseHandle(lanzamiento.proceso);
+            if codigo == 0 {
+                return Ok(());
+            }
+        }
+        Err(Fallo::nuevo(format!(
+            "Ni como administrador se pudo detener {}. Puede protegerlo otro programa, como el \
+             antivirus.",
+            proceso.nombre
+        )))
     }
 }
 
@@ -276,7 +444,7 @@ mod sistema {
     use std::process::Command;
     use std::time::Duration;
 
-    use super::Medido;
+    use super::{Fallo, Medido};
 
     #[cfg(target_os = "linux")]
     pub fn procesos() -> Vec<Medido> {
@@ -370,19 +538,30 @@ mod sistema {
         None
     }
 
-    pub fn detener(proceso: &Medido) -> Result<(), String> {
+    pub fn detener(proceso: &Medido) -> Result<(), Fallo> {
         let sigue = procesos().iter().any(|p| {
             p.pid == proceso.pid && p.inicio == proceso.inicio && p.nombre == proceso.nombre
         });
         if !sigue {
-            return Err(format!("{} ya había terminado.", proceso.nombre));
+            return Err(Fallo::nuevo(format!(
+                "{} ya había terminado.",
+                proceso.nombre
+            )));
         }
         // Con TERM el programa puede cerrar bien.
         let orden = Command::new("kill").arg(proceso.pid.to_string()).output();
         match orden {
             Ok(salida) if salida.status.success() => Ok(()),
-            _ => Err(format!("El sistema no permite detener {}.", proceso.nombre)),
+            _ => Err(Fallo::nuevo(format!(
+                "El sistema no permite detener {}.",
+                proceso.nombre
+            ))),
         }
+    }
+
+    /// Solo se ofrece en Windows.
+    pub fn detener_como_administrador(proceso: &Medido) -> Result<(), Fallo> {
+        detener(proceso)
     }
 }
 
@@ -431,6 +610,30 @@ mod pruebas {
         let propio = propio.expect("este proceso está en la lista");
         assert!(propio.cpu > 0.0 && propio.proceso.memoria > 1 << 20);
         assert!(!propio.proceso.nombre.is_empty());
-        assert!(detener(&propio.proceso).is_err());
+        assert!(detener(&propio.proceso, false).is_err());
+    }
+
+    #[test]
+    fn detiene_el_proceso_medido_y_no_otro_con_su_pid() {
+        let mut hijo = std::process::Command::new(if cfg!(windows) { "ping" } else { "sleep" })
+            .args(if cfg!(windows) {
+                &["-n", "60", "127.0.0.1"][..]
+            } else {
+                &["60"][..]
+            })
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let medidos = Muestra::tomar().procesos;
+        let medido = medidos.iter().find(|p| p.pid == hijo.id()).unwrap();
+        let otro = Medido {
+            inicio: medido.inicio + 1,
+            ..medido.clone()
+        };
+        let fallo = detener(&otro, false).unwrap_err();
+        assert!(!fallo.por_permiso);
+        assert!(hijo.try_wait().unwrap().is_none());
+        assert_eq!(detener(medido, false), Ok(()));
+        assert!(!hijo.wait().unwrap().success());
     }
 }

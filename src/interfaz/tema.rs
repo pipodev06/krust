@@ -476,8 +476,16 @@ pub fn alto_de_fila(ui: &egui::Ui) -> f32 {
     ui.spacing().interact_size.y - 4.0
 }
 
+/// Texto atenuado en el centro, como el de una vista sin nada que mostrar.
+pub fn nota_centrada(ui: &mut egui::Ui, texto: &str) {
+    ui.vertical_centered(|ui| ui.weak(texto));
+}
+
 /// Borde del control que tiene el teclado, en los dibujados a mano.
 pub fn marcar_foco(ui: &egui::Ui, resp: &egui::Response) {
+    if resp.gained_focus() {
+        resp.scroll_to_me(None);
+    }
     if resp.has_focus() {
         let trazo = Stroke::new(2.0, ui.visuals().hyperlink_color);
         let dentro = egui::StrokeKind::Inside;

@@ -27,14 +27,30 @@ pub enum Orden {
     /// Poner o cambiar la clave de su llave.
     Clave,
     Quitar,
+    /// Pasar un perfil que abre `ssh` a servidor, con llave y prueba de acceso.
+    Convertir,
+    /// Editarlo en Ajustes.
+    EnAjustes,
+    /// Que no salga en los menús.
+    Ocultar,
+    /// Abrir `~/.ssh/config`.
+    ConfigSsh,
 }
 
 pub enum Dialogo {
     Editar(Box<Edicion>),
     /// Telnet o puerto serie, que se guardan como perfiles.
     Conexion(Box<EdicionDeConexion>),
-    Quitar(String),
-    QuitarConexion(Box<Perfil>),
+    Quitar(Box<Quitar>),
+}
+
+/// Lo que se va a quitar de la lista, y si se cierran también sus sesiones.
+#[derive(Clone, Default)]
+pub struct Quitar {
+    pub perfil: Perfil,
+    /// Está en los servidores y no en los perfiles.
+    pub es_servidor: bool,
+    pub cerrar_sesiones: bool,
 }
 
 pub struct Edicion {
@@ -48,6 +64,9 @@ pub struct Edicion {
     /// Nombres de los demás perfiles.
     ocupados: Vec<String>,
     error: Option<String>,
+    /// Perfil que pasa a ser este servidor, y sus argumentos que no se conservan.
+    reemplaza: Option<Perfil>,
+    sobran: Vec<String>,
 }
 
 pub struct EdicionDeConexion {
@@ -65,13 +84,13 @@ pub enum Resultado {
         original: Option<String>,
         servidor: Servidor,
         instalar: bool,
+        reemplaza: Option<Perfil>,
     },
     GuardarConexion {
         original: Option<Perfil>,
         perfil: Perfil,
     },
-    Quitar(String),
-    QuitarConexion(Box<Perfil>),
+    Quitar(Box<Quitar>),
 }
 
 impl Dialogo {
@@ -94,6 +113,33 @@ impl Dialogo {
             servidor,
             ocupados,
             error: None,
+            reemplaza: None,
+            sobran: Vec::new(),
+        }))
+    }
+
+    /// Para guardar como servidor lo que hoy abre ese perfil.
+    pub fn convertir(perfil: Perfil, ocupados: Vec<String>) -> Self {
+        let (servidor, sobran) = Servidor::desde_perfil(&perfil);
+        Self::Editar(Box::new(Edicion {
+            original: None,
+            destino: servidor.destino.clone(),
+            con_llave: !servidor.llave.is_empty(),
+            instalar: false,
+            llaves: servidores::llaves_del_equipo(),
+            servidor,
+            ocupados,
+            error: None,
+            reemplaza: Some(perfil),
+            sobran,
+        }))
+    }
+
+    pub fn quitar(perfil: Perfil, es_servidor: bool) -> Self {
+        Self::Quitar(Box::new(Quitar {
+            perfil,
+            es_servidor,
+            cerrar_sesiones: false,
         }))
     }
 
@@ -101,22 +147,17 @@ impl Dialogo {
         match self {
             Self::Editar(edicion) => edicion.mostrar(ctx, zona),
             Self::Conexion(edicion) => edicion.mostrar(ctx, zona),
-            Self::Quitar(nombre) => match confirmar_quitar(ctx, zona, nombre) {
+            Self::Quitar(que) => match confirmar_quitar(ctx, zona, que) {
                 None => Resultado::Abierto,
                 Some(false) => Resultado::Cerrar,
-                Some(true) => Resultado::Quitar(std::mem::take(nombre)),
-            },
-            Self::QuitarConexion(perfil) => match confirmar_quitar(ctx, zona, &perfil.nombre) {
-                None => Resultado::Abierto,
-                Some(false) => Resultado::Cerrar,
-                Some(true) => Resultado::QuitarConexion(std::mem::take(perfil)),
+                Some(true) => Resultado::Quitar(std::mem::take(que)),
             },
         }
     }
 }
 
-fn confirmar_quitar(ctx: &egui::Context, zona: egui::Rect, nombre: &str) -> Option<bool> {
-    let titulo = format!("¿Quitar «{nombre}»?");
+fn confirmar_quitar(ctx: &egui::Context, zona: egui::Rect, que: &mut Quitar) -> Option<bool> {
+    let titulo = format!("¿Quitar «{}»?", que.perfil.nombre);
     let dialogo = dialogo::Dialogo {
         titulo: &titulo,
         aceptar: "Quitar",
@@ -124,7 +165,18 @@ fn confirmar_quitar(ctx: &egui::Context, zona: egui::Rect, nombre: &str) -> Opti
         ..Default::default()
     };
     dialogo.mostrar(ctx, zona, |ui| {
-        ui.label("Sale de la lista. En el otro equipo no cambia nada.");
+        ui.label(if que.perfil.es_remoto() {
+            "Sale de la lista. En el otro equipo no cambia nada."
+        } else {
+            "Sale de la lista. El programa no se desinstala."
+        });
+        let texto = match super::panel::sesiones_de(&que.perfil) {
+            0 => return,
+            1 => "Cerrar también su sesión abierta".to_owned(),
+            n => format!("Cerrar también sus {n} sesiones abiertas"),
+        };
+        ui.add_space(4.0);
+        ui.checkbox(&mut que.cerrar_sesiones, texto);
     })
 }
 
@@ -218,7 +270,9 @@ impl Edicion {
         let nuevo = self.original.is_none();
         let instalar = self.con_llave && self.instalar;
         let dialogo = dialogo::Dialogo {
-            titulo: if nuevo {
+            titulo: if self.reemplaza.is_some() {
+                "Convertir en servidor SSH"
+            } else if nuevo {
                 "Nuevo servidor SSH"
             } else {
                 "Editar servidor SSH"
@@ -239,6 +293,15 @@ impl Edicion {
                 .num_columns(2)
                 .spacing([16.0, 10.0])
                 .show(ui, |ui| self.campos(ui, error_de_destino, repetido));
+            if !self.sobran.is_empty() {
+                ui.add_space(4.0);
+                let texto = format!("No se conservará: {}", self.sobran.join(" "));
+                ui.colored_label(ui.visuals().warn_fg_color, texto);
+            }
+            if let Some(perfil) = self.reemplaza.as_ref().filter(|p| !p.directorio.is_empty()) {
+                let texto = format!("No se conservará su carpeta: {}", perfil.directorio);
+                ui.colored_label(ui.visuals().warn_fg_color, texto);
+            }
             if let Some(error) = &self.error {
                 ui.add_space(4.0);
                 ui.colored_label(ui.visuals().error_fg_color, error.as_str());
@@ -264,6 +327,7 @@ impl Edicion {
             original: self.original.clone(),
             servidor: leido,
             instalar,
+            reemplaza: self.reemplaza.clone(),
         }
     }
 
@@ -320,6 +384,7 @@ impl Edicion {
                 return;
             }
             self.elegir_llave(ui);
+            ui.weak("Al servidor solo se copia la parte pública (.pub).");
             ui.checkbox(&mut self.instalar, "Instalarla ahora en el servidor");
             if self.instalar {
                 ui.weak("Pide la contraseña una última vez. Para Linux y macOS.");

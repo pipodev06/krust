@@ -35,17 +35,28 @@ pub enum Dato {
 /// Módulo de Starship e icono. Los iconos de Starship son emojis de color y Krust no los tiene.
 type Modulo = (&'static str, &'static str);
 
-/// Lenguajes que se anuncian con su versión en la carpeta de un proyecto suyo.
+/// Lenguajes que se anuncian con su versión en la carpeta de un proyecto suyo. Los íconos son los que
+/// se distinguen con letra pequeña.
 const LENGUAJES: [Modulo; 8] = [
     ("rust", "\u{f1617}"),
-    ("nodejs", "\u{e718}"),
+    ("nodejs", "\u{e60c}"),
     ("python", "\u{e235}"),
-    ("golang", "\u{e627}"),
+    ("golang", "\u{f07d3}"),
     ("java", "\u{e738}"),
     ("php", "\u{e608}"),
-    ("dotnet", "\u{e77f}"),
+    ("dotnet", "\u{f0aae}"),
     ("ruby", "\u{e791}"),
 ];
+
+/// Cómo se escribe el nombre de uno de `LENGUAJES`.
+fn nombre_de_lenguaje(modulo: &str) -> &str {
+    match modulo {
+        "nodejs" => "node",
+        "golang" => "go",
+        "dotnet" => ".net",
+        otro => otro,
+    }
+}
 
 impl Dato {
     pub const TODOS: [Dato; 9] = [
@@ -144,6 +155,8 @@ pub struct Prompt {
     pub linea_en_blanco: bool,
     /// El comando se escribe debajo de los datos.
     pub dos_lineas: bool,
+    /// Junto al ícono del lenguaje va su nombre: «node v24.1.0».
+    pub nombre_del_lenguaje: bool,
     /// Lo que va antes del comando.
     pub simbolo: String,
     pub color_simbolo: String,
@@ -158,6 +171,7 @@ impl Default for Prompt {
             estilo: EstiloPrompt::Simple,
             linea_en_blanco: false,
             dos_lineas: false,
+            nombre_del_lenguaje: false,
             simbolo: "❯".to_owned(),
             color_simbolo: "#4cc38a".to_owned(),
             piezas: Dato::TODOS
@@ -286,7 +300,12 @@ impl Prompt {
                 formato.push_str(&format!("${modulo}"));
                 let mut opciones = tabla([("format", Value::from(self.formato_de(pieza, texto)))]);
                 if !icono.is_empty() {
-                    opciones.extend(tabla([("symbol", format!("{icono} ").into())]));
+                    let mut simbolo = format!("{icono} ");
+                    if self.nombre_del_lenguaje && pieza.dato == Dato::Lenguajes {
+                        simbolo.push_str(nombre_de_lenguaje(modulo));
+                        simbolo.push(' ');
+                    }
+                    opciones.extend(tabla([("symbol", simbolo.into())]));
                 }
                 match pieza.dato {
                     Dato::Usuario => opciones.extend(tabla([("show_always", true.into())])),

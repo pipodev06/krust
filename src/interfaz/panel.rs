@@ -2,7 +2,8 @@
 
 use eframe::egui;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use super::agentes::{self, Agente, Cuenta};
@@ -107,6 +108,51 @@ pub struct PegadoEnDuda {
     pub se_ejecuta: bool,
 }
 
+/// Una terminal abierta, en la ventana que sea.
+struct Abierta {
+    perfil: Mutex<Perfil>,
+    cerrar: AtomicBool,
+}
+
+impl Abierta {
+    fn es_de(&self, perfil: &Perfil) -> bool {
+        let suyo = self.perfil.lock().unwrap_or_else(PoisonError::into_inner);
+        perfil.abre_lo_mismo(&suyo)
+    }
+}
+
+/// Las de todas las ventanas. Una que ya se cerró queda vacía hasta que se abre otra.
+static ABIERTAS: Mutex<Vec<Weak<Abierta>>> = Mutex::new(Vec::new());
+
+fn anotar_abierta(perfil: &Perfil) -> Arc<Abierta> {
+    let abierta = Arc::new(Abierta {
+        perfil: Mutex::new(perfil.clone()),
+        cerrar: AtomicBool::new(false),
+    });
+    let mut abiertas = ABIERTAS.lock().unwrap_or_else(PoisonError::into_inner);
+    abiertas.retain(|a| a.strong_count() > 0);
+    abiertas.push(Arc::downgrade(&abierta));
+    abierta
+}
+
+fn abiertas_de(perfil: &Perfil) -> Vec<Arc<Abierta>> {
+    let abiertas = ABIERTAS.lock().unwrap_or_else(PoisonError::into_inner);
+    let vivas = abiertas.iter().filter_map(Weak::upgrade);
+    vivas.filter(|a| a.es_de(perfil)).collect()
+}
+
+/// Terminales abiertas con ese perfil, en todas las ventanas.
+pub fn sesiones_de(perfil: &Perfil) -> usize {
+    abiertas_de(perfil).len()
+}
+
+/// Pide a todas las ventanas que cierren las suyas.
+pub fn pedir_cierre_de(perfil: &Perfil) {
+    for abierta in abiertas_de(perfil) {
+        abierta.cerrar.store(true, Ordering::Relaxed);
+    }
+}
+
 pub struct Panel {
     pub grilla: Grilla,
     emulador: Emulador,
@@ -149,6 +195,7 @@ pub struct Panel {
     tamano_pendiente: Option<((usize, usize), Instant)>,
     /// Ya recibió su primer tamaño real.
     medido: bool,
+    abierta: Arc<Abierta>,
 }
 
 /// Tiempo en el que un programa que termina con error se considera que falló al abrirse.
@@ -220,6 +267,20 @@ impl Panel {
     /// Los atajos cambiaron en Ajustes.
     pub fn actualizar_atajos(&mut self, configuracion: &Configuracion) {
         self.como_cerrar = como_cerrar(configuracion);
+    }
+
+    /// Se quitó su perfil y se eligió cerrar también sus sesiones.
+    pub fn debe_cerrarse(&self) -> bool {
+        self.abierta.cerrar.load(Ordering::Relaxed)
+    }
+
+    /// Al contar o cerrar las sesiones de un perfil, esta es de `perfil` y no del que la abrió.
+    pub fn contar_como(&self, perfil: Perfil) {
+        *self
+            .abierta
+            .perfil
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = perfil;
     }
 
     /// Si se le puede pedir al shell que cambie de carpeta, o por qué no. Solo con el prompt vacío:
@@ -307,6 +368,7 @@ impl Panel {
         aviso: Option<String>,
     ) -> Self {
         Self {
+            abierta: anotar_abierta(&perfil),
             grilla: Grilla::con_limite(
                 COLUMNAS_INICIALES,
                 FILAS_INICIALES,
