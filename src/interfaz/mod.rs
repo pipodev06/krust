@@ -3570,11 +3570,10 @@ fn campo_de_nombre(ui: &mut egui::Ui, zona: egui::Rect, r: &mut Renombrado) -> O
     let mut hijo = ui.new_child(egui::UiBuilder::new().max_rect(zona));
     let campo = hijo.add_sized(
         zona.size(),
-        egui::TextEdit::singleline(&mut r.texto)
+        tema::campo(&mut r.texto)
             .id(id)
             .font(egui::FontId::proportional(13.0))
             .margin(egui::Margin::symmetric(4, 2))
-            .align(egui::Align2::LEFT_CENTER)
             .char_limit(60)
             .hint_text("Título automático"),
     );

@@ -476,6 +476,11 @@ pub fn alto_de_fila(ui: &egui::Ui) -> f32 {
     ui.spacing().interact_size.y - 4.0
 }
 
+/// Campo de texto de una línea. Por defecto, egui pega el texto arriba en lugar de centrarlo.
+pub fn campo(texto: &mut String) -> egui::TextEdit<'_> {
+    egui::TextEdit::singleline(texto).align(egui::Align2::LEFT_CENTER)
+}
+
 /// Texto atenuado en el centro, como el de una vista sin nada que mostrar.
 pub fn nota_centrada(ui: &mut egui::Ui, texto: &str) {
     ui.vertical_centered(|ui| ui.weak(texto));

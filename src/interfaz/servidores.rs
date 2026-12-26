@@ -242,7 +242,7 @@ impl EdicionDeConexion {
 
 fn campo_de_nombre(ui: &mut egui::Ui, nombre: &mut String, ancho: f32, repetido: bool) {
     ui.add(
-        egui::TextEdit::singleline(nombre)
+        tema::campo(nombre)
             .hint_text("El del destino, si lo dejas vacío")
             .desired_width(ancho),
     );
@@ -335,7 +335,7 @@ impl Edicion {
         ui.label("Servidor");
         ui.vertical(|ui| {
             let campo = ui.add(
-                egui::TextEdit::singleline(&mut self.destino)
+                tema::campo(&mut self.destino)
                     .hint_text("usuario@192.168.1.10")
                     .desired_width(ANCHO),
             );

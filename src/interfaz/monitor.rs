@@ -234,7 +234,7 @@ impl Monitor {
             ui.selectable_value(&mut self.solo_krust, true, "Solo en Krust");
             ui.add_space(8.0);
             ui.add(
-                egui::TextEdit::singleline(&mut self.filtro)
+                tema::campo(&mut self.filtro)
                     .hint_text("Buscar programa o PID")
                     .desired_width(200.0),
             );

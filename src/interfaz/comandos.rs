@@ -3,6 +3,7 @@
 use eframe::egui;
 
 use super::atajos::Orden;
+use super::tema;
 
 /// Lo que se ejecuta al elegir una entrada.
 #[derive(Clone)]
@@ -107,7 +108,7 @@ impl Paleta {
             .default_width(520.0)
             .show(ctx, |ui| {
                 let campo = ui.add(
-                    egui::TextEdit::singleline(&mut self.filtro)
+                    tema::campo(&mut self.filtro)
                         .hint_text("Escribe un comando…")
                         .desired_width(f32::INFINITY),
                 );

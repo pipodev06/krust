@@ -162,7 +162,7 @@ impl Ajustes {
                 ui.label("Símbolo");
                 ui.horizontal(|ui| {
                     ui.add(
-                        egui::TextEdit::singleline(&mut prompt.simbolo)
+                        tema::campo(&mut prompt.simbolo)
                             .font(egui::TextStyle::Monospace)
                             .char_limit(prompt::LARGO_DEL_SIMBOLO)
                             .desired_width(70.0),

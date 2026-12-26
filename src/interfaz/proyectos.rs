@@ -3,6 +3,7 @@
 use eframe::egui;
 
 use super::dialogo;
+use super::tema;
 use crate::proyectos::{self, Proyecto, limpiar_nombre, mismo_nombre};
 use crate::sesion::PestanaGuardada;
 
@@ -107,7 +108,7 @@ impl Dialogo {
         };
         let decision = dialogo.mostrar(ctx, zona, |ui| {
             let campo = ui.add(
-                egui::TextEdit::singleline(nombre)
+                tema::campo(nombre)
                     .hint_text("Nombre")
                     .desired_width(f32::INFINITY),
             );
@@ -124,7 +125,7 @@ impl Dialogo {
                         ui.label(&panel.descripcion);
                         if panel.admite_comando {
                             ui.add(
-                                egui::TextEdit::singleline(&mut panel.comando)
+                                tema::campo(&mut panel.comando)
                                     .hint_text("pnpm dev")
                                     .font(egui::TextStyle::Monospace)
                                     .desired_width(f32::INFINITY),

@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 
-use super::tema::Paleta;
+use super::tema::{self, Paleta};
 use super::vista_terminal::Resaltado;
 use crate::terminal::grilla::{Coincidencia, Grilla};
 
@@ -128,7 +128,7 @@ impl Busqueda {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         let campo = ui.add(
-                            egui::TextEdit::singleline(&mut self.consulta)
+                            tema::campo(&mut self.consulta)
                                 .hint_text("Buscar…")
                                 .desired_width(180.0),
                         );

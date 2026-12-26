@@ -457,7 +457,7 @@ fn campos_de_programa(ui: &mut egui::Ui, perfil: &mut Perfil, revision: &Revisio
     ui.label("Programa");
     ui.vertical(|ui| {
         ui.add(
-            egui::TextEdit::singleline(&mut perfil.programa)
+            tema::campo(&mut perfil.programa)
                 .hint_text("pwsh.exe, ssh, C:/ruta/shell.exe…")
                 .desired_width(ANCHO),
         );
@@ -489,7 +489,7 @@ fn campos_de_programa(ui: &mut egui::Ui, perfil: &mut Perfil, revision: &Revisio
     ui.label("Carpeta inicial");
     ui.vertical(|ui| {
         ui.add(
-            egui::TextEdit::singleline(&mut perfil.directorio)
+            tema::campo(&mut perfil.directorio)
                 .hint_text("Vacío: carpeta personal")
                 .desired_width(ANCHO),
         );
@@ -505,7 +505,7 @@ pub fn campos_de_telnet(ui: &mut egui::Ui, perfil: &mut Perfil, en_dialogo: bool
     ui.label("Servidor");
     ui.vertical(|ui| {
         let campo = ui.add(
-            egui::TextEdit::singleline(&mut perfil.destino)
+            tema::campo(&mut perfil.destino)
                 .hint_text("192.168.1.1")
                 .desired_width(ANCHO),
         );
@@ -562,7 +562,7 @@ pub fn campos_de_serie(
     ui.vertical(|ui| {
         ui.horizontal(|ui| {
             ui.add(
-                egui::TextEdit::singleline(&mut perfil.destino)
+                tema::campo(&mut perfil.destino)
                     .hint_text(if cfg!(windows) {
                         "COM3"
                     } else {
@@ -1137,7 +1137,7 @@ impl Ajustes {
             });
             ui.horizontal(|ui| {
                 let campo = ui.add(
-                    egui::TextEdit::singleline(&mut self.otra_fuente)
+                    tema::campo(&mut self.otra_fuente)
                         .hint_text("Arrastra aquí un .ttf u .otf, o escribe su ruta")
                         .desired_width(ANCHO),
                 );
@@ -1342,7 +1342,7 @@ impl Ajustes {
                 ui.label("Otro shell");
                 ui.vertical(|ui| {
                     ui.add(
-                        egui::TextEdit::singleline(&mut self.borrador.shell)
+                        tema::campo(&mut self.borrador.shell)
                             .hint_text("Vacío: ninguno")
                             .desired_width(ANCHO),
                     );
@@ -1457,7 +1457,7 @@ impl Ajustes {
                         ui.horizontal(|ui| {
                             ui.label("Sin preguntar por");
                             ui.add(
-                                egui::TextEdit::singleline(&mut b.cerrar_sin_preguntar)
+                                tema::campo(&mut b.cerrar_sin_preguntar)
                                     .hint_text("msedge, node")
                                     .desired_width(220.0),
                             )
@@ -1527,7 +1527,7 @@ impl Ajustes {
                         return;
                     }
                     ui.add(
-                        egui::TextEdit::singleline(&mut b.editor)
+                        tema::campo(&mut b.editor)
                             .hint_text("code.cmd -g {archivo}:{linea}:{columna}")
                             .desired_width(ANCHO),
                     );
@@ -1772,8 +1772,7 @@ impl Ajustes {
                             ui.label("Nombre");
                             ui.vertical(|ui| {
                                 let anterior = perfil.nombre.clone();
-                                let campo = egui::TextEdit::singleline(&mut perfil.nombre)
-                                    .desired_width(ANCHO);
+                                let campo = tema::campo(&mut perfil.nombre).desired_width(ANCHO);
                                 if ui.add(campo).changed() {
                                     renombrado = Some((anterior, perfil.nombre.clone()));
                                 }
