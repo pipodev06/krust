@@ -207,7 +207,7 @@ impl Monitor {
 
     fn cabecera(&mut self, ui: &mut egui::Ui, paleta: &Paleta, diseno: Option<Indicadores>) {
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Monitor").size(18.0));
+            ui.label(egui::RichText::new("Monitor").heading());
             ui.add_space(16.0);
             // Con los indicadores, ellos llevan estos datos.
             if diseno.is_none() {
@@ -362,7 +362,8 @@ impl Monitor {
                 egui::pos2(cabecera.min.x + hasta, cabecera.max.y),
             );
             let id = ui.scope_id().with(("columna", texto));
-            let resp = ui.interact(rect, id, egui::Sense::CLICK);
+            let resp = ui.interact(rect, id, egui::Sense::click());
+            tema::marcar_foco(ui, &resp);
             let activa = self.columna == columna;
             let color = if activa || resp.hovered() {
                 paleta.texto
@@ -511,7 +512,7 @@ impl Monitor {
                         Some(Some((_, argumentos))) => argumentos.join(" "),
                     };
                     let texto = egui::RichText::new(texto)
-                        .size(12.0)
+                        .size(12.0 * tema::escala(ui))
                         .color(paleta.texto_tenue);
                     ui.add(egui::Label::new(texto).truncate());
                 });

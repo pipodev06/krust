@@ -149,7 +149,7 @@ const TIEMPO_DE_LECTURA: Duration = Duration::from_millis(12);
 
 /// Lo que ocupan los botones a la derecha de las pestañas, con algo de barra libre para arrastrar
 /// la ventana.
-const ANCHO_DE_BOTONES: f32 = 402.0;
+const ANCHO_DE_BOTONES: f32 = 406.0;
 
 /// Cada cuánto se vuelven a consultar los perfiles que se muestran.
 const VIGENCIA_DE_PERFILES: Duration = Duration::from_secs(5);
@@ -2621,27 +2621,47 @@ impl AplicacionKrust {
                                 Actividad::Lista => Some(paleta.exito),
                                 Actividad::Campana => Some(paleta.advertencia),
                             };
-                            let mut suyos = sin_ver.iter().filter(|(id, _)| hojas.contains(id));
-                            if let Some(primero) = suyos.next() {
-                                let de_riesgo = primero.1 || suyos.any(|(_, riesgo)| *riesgo);
-                                let color = if de_riesgo {
-                                    paleta.advertencia
-                                } else {
-                                    punto.unwrap_or(paleta.primario)
-                                };
+                            let mut estado = match mayor {
+                                Actividad::Ninguna => None,
+                                Actividad::Trabajando => Some("Trabajando"),
+                                Actividad::Lista => Some("Listo"),
+                                Actividad::Campana => Some("Pidió atención"),
+                            };
+                            let icono = |icono: &str, color| {
                                 ui.painter().text(
                                     egui::pos2(rect.max.x - 35.0, rect.center().y),
                                     egui::Align2::CENTER_CENTER,
-                                    egui_phosphor::regular::BELL,
+                                    icono,
                                     tema::letra(ui, 13.0),
                                     color,
                                 );
-                            } else if let Some(color_punto) = punto {
-                                ui.painter().circle_filled(
-                                    egui::pos2(rect.max.x - 36.0, rect.center().y),
-                                    3.0,
-                                    color_punto,
-                                );
+                            };
+                            let mut suyos = sin_ver.iter().filter(|(id, _)| hojas.contains(id));
+                            if let Some(primero) = suyos.next() {
+                                let de_riesgo = primero.1 || suyos.any(|(_, riesgo)| *riesgo);
+                                if de_riesgo {
+                                    estado = Some("Aviso de riesgo sin ver");
+                                    icono(egui_phosphor::regular::WARNING, paleta.advertencia);
+                                } else {
+                                    estado = Some("Aviso sin ver");
+                                    let color = punto.unwrap_or(paleta.primario);
+                                    icono(egui_phosphor::regular::BELL, color);
+                                }
+                            } else if let Some(color) = punto {
+                                // Cada estado con su forma, para no depender del color.
+                                let centro = egui::pos2(rect.max.x - 36.0, rect.center().y);
+                                match mayor {
+                                    Actividad::Trabajando => {
+                                        let trazo = egui::Stroke::new(1.5, color);
+                                        ui.painter().circle_stroke(centro, 3.0, trazo);
+                                    }
+                                    Actividad::Campana => {
+                                        icono(egui_phosphor::regular::WARNING_CIRCLE, color);
+                                    }
+                                    _ => {
+                                        ui.painter().circle_filled(centro, 3.0, color);
+                                    }
+                                }
                             }
                             // Franja de color del perfil (por ejemplo rojo en producción).
                             let color_perfil = self
@@ -2693,8 +2713,10 @@ impl AplicacionKrust {
                                 } else {
                                     galeria
                                 };
-                                if cortado {
-                                    resp.clone().on_hover_text(titulo);
+                                let titulo = cortado.then_some(titulo.as_str());
+                                let ayuda: Vec<&str> = titulo.into_iter().chain(estado).collect();
+                                if !ayuda.is_empty() {
+                                    resp.clone().on_hover_text(ayuda.join("\n"));
                                 }
                                 ui.painter().with_clip_rect(zona_titulo).galley(
                                     egui::pos2(
@@ -2829,7 +2851,7 @@ impl AplicacionKrust {
                     accion = Some(Accion::Nueva);
                 }
                 let (rect, resp) =
-                    ui.allocate_exact_size(egui::vec2(20.0, alto), egui::Sense::CLICK);
+                    ui.allocate_exact_size(egui::vec2(24.0, alto), egui::Sense::CLICK);
                 if resp.hovered() {
                     ui.painter().rect_filled(rect, 4.0, paleta.superficie_2);
                 }
@@ -3046,7 +3068,6 @@ impl AplicacionKrust {
                         paleta.texto_tenue,
                     ),
                 };
-                ui.label(egui::RichText::new(texto).color(color));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if let Some(panel) = enfocado {
                         ui.label(
@@ -3097,6 +3118,11 @@ impl AplicacionKrust {
                             clic = Some(ClicEnEstado::Agentes);
                         }
                     }
+                    // Al final, para que un mensaje largo ocupe solo lo que sobra.
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let texto = egui::RichText::new(texto).color(color);
+                        ui.add(egui::Label::new(texto).truncate());
+                    });
                 });
             });
         });
@@ -3280,7 +3306,7 @@ impl AplicacionKrust {
                     "ampliar_panel",
                     "Panel ampliado",
                 ),
-                egui::FontId::proportional(12.0),
+                tema::letra(ui, 12.0),
                 paleta.texto,
             );
             let tam = galeria.size() + egui::vec2(16.0, 8.0);
@@ -3610,7 +3636,7 @@ fn campo_de_nombre(ui: &mut egui::Ui, zona: egui::Rect, r: &mut Renombrado) -> O
         zona.size(),
         tema::campo(&mut r.texto)
             .id(id)
-            .font(egui::FontId::proportional(13.0))
+            .font(tema::letra(ui, 13.0))
             .margin(egui::Margin::symmetric(4, 2))
             .char_limit(60)
             .hint_text("Título automático"),
@@ -3655,8 +3681,9 @@ enum ClicEnEstado {
 fn texto_pulsable(ui: &mut egui::Ui, texto: String, color: egui::Color32, ayuda: &str) -> bool {
     ui.add_space(8.0);
     ui.add(
-        egui::Label::new(egui::RichText::new(texto).color(color))
-            .selectable(false)
+        egui::Button::new(egui::RichText::new(texto).color(color))
+            .frame(false)
+            .min_size(egui::vec2(0.0, 24.0))
             .sense(egui::Sense::CLICK),
     )
     .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -3695,7 +3722,7 @@ fn mostrar_destino(
     ));
     let galeria = pintor.layout_no_wrap(
         texto.to_owned(),
-        egui::FontId::proportional(13.0),
+        egui::TextStyle::Body.resolve(&ctx.global_style()),
         paleta.texto,
     );
     let tam = galeria.size() + egui::vec2(20.0, 12.0);

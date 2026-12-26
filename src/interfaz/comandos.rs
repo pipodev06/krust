@@ -100,12 +100,15 @@ impl Paleta {
         if intro && let Some(&i) = visibles.get(self.seleccion) {
             elegida = Some(i);
         }
+        // Deja sitio para el marco en una ventana angosta.
+        let ancho = (ctx.content_rect().width() - 48.0).min(520.0);
         egui::Window::new("paleta_de_comandos")
             .title_bar(false)
             .resizable(false)
             .collapsible(false)
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 48.0))
-            .default_width(520.0)
+            .default_width(ancho)
+            .max_width(ancho)
             .show(ctx, |ui| {
                 let campo = ui.add(
                     tema::campo(&mut self.filtro)

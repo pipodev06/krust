@@ -144,7 +144,7 @@ impl ListaDeAvisos {
         let marco = egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 12));
         marco.show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Avisos").size(18.0));
+                ui.label(egui::RichText::new("Avisos").heading());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if !pasados.is_empty()
                         && Boton::nuevo(iconos::TRASH, "Vaciar").mostrar(ui).clicked()
@@ -194,7 +194,10 @@ impl ListaDeAvisos {
                 let detalle = egui::ScrollArea::vertical().auto_shrink([false, false]);
                 detalle.id_salt(("detalle", elegido.id)).show(ui, |ui| {
                     ui.add(
-                        egui::Label::new(egui::RichText::new(&elegido.titulo).size(15.0)).wrap(),
+                        egui::Label::new(
+                            egui::RichText::new(&elegido.titulo).size(15.0 * tema::escala(ui)),
+                        )
+                        .wrap(),
                     );
                     let hace = arbol_git::hace(elegido.cuando.elapsed().as_secs());
                     ui.weak(if elegido.terminal.is_empty() {
@@ -237,7 +240,9 @@ impl ListaDeAvisos {
             ui.spacing_mut().item_spacing.y = 6.0;
             ui.add(egui::Label::new(&aviso.texto).wrap());
             if let Some(riesgo) = &aviso.riesgo {
-                let orden = egui::RichText::new(&riesgo.detalle).monospace().size(12.0);
+                let orden = egui::RichText::new(&riesgo.detalle)
+                    .monospace()
+                    .size(12.0 * tema::escala(ui));
                 ui.add(egui::Label::new(orden).wrap());
                 let vivo = self.vivos.get(&riesgo.pid);
                 let (estado, color) = match vivo {
@@ -246,7 +251,9 @@ impl ListaDeAvisos {
                     None => ("Comprobando…", paleta.texto_tenue),
                 };
                 let texto = format!("{estado} · {} · PID {}", riesgo.programa, riesgo.pid);
-                let texto = egui::RichText::new(texto).size(12.0).color(color);
+                let texto = egui::RichText::new(texto)
+                    .size(12.0 * tema::escala(ui))
+                    .color(color);
                 ui.add(egui::Label::new(texto).wrap());
             }
             ui.horizontal(|ui| {

@@ -1339,7 +1339,7 @@ fn fila_de_archivo(
             egui::pos2(x + 5.0, rect.center().y),
             egui::Align2::CENTER_CENTER,
             letra,
-            egui::FontId::monospace(12.0),
+            egui::FontId::monospace(12.0 * tema::escala(ui)),
             color,
         );
         x += 18.0;

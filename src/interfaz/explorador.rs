@@ -259,7 +259,7 @@ impl Explorador {
             superiores.push((carpeta.to_owned(), nombre));
         }
         for (carpeta, nombre) in superiores.into_iter().rev() {
-            let texto = egui::RichText::new(nombre).size(13.0);
+            let texto = egui::RichText::new(nombre).font(tema::letra(ui, 13.0));
             let boton = egui::Button::new(texto.color(paleta.texto_tenue)).frame(false);
             let resp = ui.add(boton).on_hover_text(carpeta.to_string_lossy());
             if resp.clicked() {
@@ -267,11 +267,11 @@ impl Explorador {
             }
             ui.label(
                 egui::RichText::new(egui_phosphor::regular::CARET_RIGHT)
-                    .size(9.0)
+                    .font(tema::letra(ui, 9.0))
                     .color(paleta.texto_tenue),
             );
         }
-        let actual = egui::RichText::new(nombre_de(&self.raiz)).size(13.0);
+        let actual = egui::RichText::new(nombre_de(&self.raiz)).font(tema::letra(ui, 13.0));
         ui.add(
             egui::Label::new(actual.color(paleta.texto))
                 .truncate()

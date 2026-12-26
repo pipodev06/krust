@@ -987,45 +987,6 @@ impl Ajustes {
                 });
                 ui.end_row();
 
-                ui.label("Fuente");
-                self.elegir_fuente(ui);
-                ui.end_row();
-
-                ui.label("Añadir fuente");
-                self.anadir_fuente(ui);
-                ui.end_row();
-
-                ui.label("Tamaño de fuente");
-                ui.add(
-                    egui::Slider::new(&mut self.borrador.tamano_fuente, 8.0..=48.0).step_by(1.0),
-                );
-                ui.end_row();
-
-                ui.label("Interlineado");
-                ui.add(egui::Slider::new(&mut self.borrador.interlineado, 1.0..=2.5).step_by(0.05));
-                ui.end_row();
-
-                ui.label("Margen");
-                ui.add(
-                    egui::Slider::new(&mut self.borrador.margen, 0.0..=64.0)
-                        .step_by(2.0)
-                        .suffix(" px"),
-                );
-                ui.end_row();
-
-                ui.label("Cursor");
-                ui.horizontal(|ui| {
-                    for (valor, nombre) in [
-                        (FormaCursor::Bloque, "Bloque"),
-                        (FormaCursor::Barra, "Barra"),
-                        (FormaCursor::Subrayado, "Subrayado"),
-                    ] {
-                        ui.selectable_value(&mut self.borrador.cursor_forma, valor, nombre);
-                    }
-                    ui.checkbox(&mut self.borrador.cursor_parpadeo, "Parpadeo");
-                });
-                ui.end_row();
-
                 ui.label("Ancho de pestañas");
                 ui.horizontal(|ui| {
                     ui.selectable_value(
@@ -1058,6 +1019,48 @@ impl Ajustes {
                     elegir_color(ui, campo, sin_color, "Sin color");
                     ui.end_row();
                 }
+
+                ui.strong("Terminal");
+                ui.end_row();
+
+                ui.label("Fuente");
+                self.elegir_fuente(ui);
+                ui.end_row();
+
+                ui.label("Añadir fuente");
+                self.anadir_fuente(ui);
+                ui.end_row();
+
+                ui.label("Tamaño de letra");
+                ui.add(
+                    egui::Slider::new(&mut self.borrador.tamano_fuente, 8.0..=48.0).step_by(1.0),
+                );
+                ui.end_row();
+
+                ui.label("Interlineado");
+                ui.add(egui::Slider::new(&mut self.borrador.interlineado, 1.0..=2.5).step_by(0.05));
+                ui.end_row();
+
+                ui.label("Margen");
+                ui.add(
+                    egui::Slider::new(&mut self.borrador.margen, 0.0..=64.0)
+                        .step_by(2.0)
+                        .suffix(" px"),
+                );
+                ui.end_row();
+
+                ui.label("Cursor");
+                ui.horizontal(|ui| {
+                    for (valor, nombre) in [
+                        (FormaCursor::Bloque, "Bloque"),
+                        (FormaCursor::Barra, "Barra"),
+                        (FormaCursor::Subrayado, "Subrayado"),
+                    ] {
+                        ui.selectable_value(&mut self.borrador.cursor_forma, valor, nombre);
+                    }
+                    ui.checkbox(&mut self.borrador.cursor_parpadeo, "Parpadeo");
+                });
+                ui.end_row();
             });
         ui.add_space(12.0);
         self.colores_propios(ui);
@@ -1221,17 +1224,26 @@ impl Ajustes {
         ui: &mut egui::Ui,
         copiar: impl FnOnce(&mut Configuracion, Configuracion),
     ) {
+        self.restablecer_con(ui, "Restablecer esta sección", copiar);
+    }
+
+    fn restablecer_con(
+        &mut self,
+        ui: &mut egui::Ui,
+        nombre: &str,
+        copiar: impl FnOnce(&mut Configuracion, Configuracion),
+    ) {
         let mut de_fabrica = self.borrador.clone();
         copiar(&mut de_fabrica, Configuracion::default());
         ui.add_space(12.0);
-        if Boton::nuevo(iconos::ARROW_COUNTER_CLOCKWISE, "Restablecer esta sección")
+        if Boton::nuevo(iconos::ARROW_COUNTER_CLOCKWISE, nombre)
             .puede(de_fabrica != self.borrador)
             .ayuda("Valores de fábrica. Se puede deshacer.")
             .mostrar(ui)
             .clicked()
         {
             self.borrador = de_fabrica;
-            self.por_decir = Some("Sección restablecida.".to_owned());
+            self.por_decir = Some("Opciones restablecidas.".to_owned());
         }
     }
 
@@ -1343,44 +1355,6 @@ impl Ajustes {
             .num_columns(2)
             .spacing([24.0, 12.0])
             .show(ui, |ui| {
-                ui.label("Perfil predeterminado");
-                egui::ComboBox::from_id_salt("perfil")
-                    .width(ANCHO)
-                    .selected_text(&self.predeterminado)
-                    .show_ui(ui, |ui| {
-                        for perfil in &self.disponibles {
-                            ui.selectable_value(
-                                &mut self.borrador.perfil_predeterminado,
-                                perfil.nombre.clone(),
-                                &perfil.nombre,
-                            );
-                        }
-                    });
-                ui.end_row();
-
-                ui.label("Otro shell");
-                ui.vertical(|ui| {
-                    ui.add(
-                        tema::campo(&mut self.borrador.shell)
-                            .hint_text("Vacío: ninguno")
-                            .desired_width(ANCHO),
-                    );
-                    let shell = self.borrador.shell.trim();
-                    if shell.is_empty() {
-                        ui.weak("Sale primero en los perfiles, como «Personalizado».");
-                    } else if !existe_programa(shell) {
-                        advertencia(ui, "No se encuentra este programa.");
-                    }
-                });
-                ui.end_row();
-
-                ui.label("Servidores SSH");
-                ui.checkbox(
-                    &mut self.borrador.ssh_desde_config,
-                    "Ofrecer los de ~/.ssh/config como perfiles",
-                );
-                ui.end_row();
-
                 ui.label("Pestañas nuevas");
                 ui.checkbox(
                     &mut self.borrador.misma_carpeta,
@@ -1412,9 +1386,7 @@ impl Ajustes {
                 ui.end_row();
             });
         ui.add_space(12.0);
-        ui.weak(
-            "El perfil, la integración y el historial se aplican a las pestañas y paneles nuevos.",
-        );
+        ui.weak("La integración y el historial se aplican a las pestañas y paneles nuevos.");
         if self.falta_powershell {
             ui.add_space(16.0);
             ui.heading("Se recomienda PowerShell 7");
@@ -1424,9 +1396,6 @@ impl Ajustes {
             orden_copiable(ui, INSTALAR_POWERSHELL);
         }
         self.restablecer(ui, |b, d| {
-            b.perfil_predeterminado = d.perfil_predeterminado;
-            b.shell = d.shell;
-            b.ssh_desde_config = d.ssh_desde_config;
             b.misma_carpeta = d.misma_carpeta;
             b.integracion_shell = d.integracion_shell;
             b.lineas_historial = d.lineas_historial;
@@ -1489,7 +1458,7 @@ impl Ajustes {
                 ui.label("Portapapeles");
                 ui.checkbox(
                     &mut b.permitir_osc52,
-                    "Dejar que copie el programa del panel con foco (OSC 52)",
+                    "Permitir que el programa del panel activo copie, también por SSH (OSC 52)",
                 );
                 ui.end_row();
 
@@ -1589,6 +1558,58 @@ impl Ajustes {
         }
         self.claves.truncate(total);
 
+        ui.heading("Perfiles");
+        ui.add_space(8.0);
+        egui::Grid::new("perfiles")
+            .num_columns(2)
+            .spacing([24.0, 12.0])
+            .show(ui, |ui| {
+                ui.label("Perfil predeterminado");
+                egui::ComboBox::from_id_salt("perfil")
+                    .width(ANCHO)
+                    .selected_text(&self.predeterminado)
+                    .show_ui(ui, |ui| {
+                        for perfil in &self.disponibles {
+                            ui.selectable_value(
+                                &mut self.borrador.perfil_predeterminado,
+                                perfil.nombre.clone(),
+                                &perfil.nombre,
+                            );
+                        }
+                    });
+                ui.end_row();
+
+                ui.label("Shell personalizado");
+                ui.vertical(|ui| {
+                    ui.add(
+                        tema::campo(&mut self.borrador.shell)
+                            .hint_text("Vacío: ninguno")
+                            .desired_width(ANCHO),
+                    );
+                    let shell = self.borrador.shell.trim();
+                    if shell.is_empty() {
+                        ui.weak(
+                            "Un programa tuyo: sale primero en los perfiles, como «Personalizado».",
+                        );
+                    } else if !existe_programa(shell) {
+                        advertencia(ui, "No se encuentra este programa.");
+                    }
+                });
+                ui.end_row();
+
+                ui.label("Servidores SSH");
+                ui.checkbox(
+                    &mut self.borrador.ssh_desde_config,
+                    "Ofrecer los de ~/.ssh/config como perfiles",
+                );
+                ui.end_row();
+            });
+        self.restablecer_con(ui, "Restablecer estas opciones", |b, d| {
+            b.perfil_predeterminado = d.perfil_predeterminado;
+            b.shell = d.shell;
+            b.ssh_desde_config = d.ssh_desde_config;
+        });
+        ui.add_space(16.0);
         ui.heading("De este equipo");
         ui.add_space(4.0);
         ui.weak("Se detectan solos. Sin marcar, no salen en los menús.");
@@ -1610,7 +1631,7 @@ impl Ajustes {
         let perfil = &self.borrador.perfiles[i];
         self.propios.contains(&self.claves[i])
             || perfil.conexion != Conexion::Programa
-            // Ese sigue a «Otro shell»: uno con su nombre es otro perfil.
+            // Ese sigue a «Shell personalizado»: uno con su nombre es otro perfil.
             || perfil.nombre == PERSONALIZADO
             || !self.del_equipo.iter().any(|d| d.nombre == perfil.nombre)
     }
@@ -1678,7 +1699,7 @@ impl Ajustes {
         let puertos = &mut self.puertos;
         cabecera.body(|ui| {
             if nombre == PERSONALIZADO {
-                ui.weak("Se cambia en Terminal, «Otro shell».");
+                ui.weak("Se cambia arriba, en «Shell personalizado».");
             } else {
                 egui::Grid::new(clave.with("campos"))
                     .num_columns(2)

@@ -593,7 +593,8 @@ pub fn aplicar(ctx: &egui::Context, configuracion: &Configuracion) {
 /// Ventana interior con la barra de título baja. La que cambia de título lleva su propio `id`.
 pub fn ventana(ctx: &egui::Context, titulo: &str) -> egui::Window<'static> {
     let marco = egui::Frame::window(&ctx.global_style()).inner_margin(Margin::symmetric(16, 4));
-    egui::Window::new(egui::RichText::new(titulo).size(14.0))
+    let texto = egui::TextStyle::Body.resolve(&ctx.global_style()).size;
+    egui::Window::new(egui::RichText::new(titulo).size(texto + 1.0))
         .title_frame(marco)
         .collapsible(false)
 }

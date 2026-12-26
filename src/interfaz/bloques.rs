@@ -214,7 +214,7 @@ fn botones(
         return None;
     }
 
-    let lado = fila.height().clamp(16.0, 24.0);
+    let lado = 24.0;
     let galeria = pintor.layout_no_wrap(
         detalle.join("  ·  "),
         FontId::proportional(12.0),
@@ -244,7 +244,7 @@ fn botones(
             )
             .on_hover_text(ayuda);
         let color = match (&pedido, respuesta.hovered()) {
-            (None, _) => paleta.borde,
+            (None, _) => paleta.texto_tenue.gamma_multiply(0.6),
             (Some(_), true) => paleta.primario,
             (Some(_), false) => paleta.texto,
         };

@@ -149,7 +149,9 @@ pub fn marco<R>(
                 .inner_margin(MARGEN)
                 .show(ui, |ui| {
                     ui.set_width(ancho.min(libre).max(120.0));
-                    let titulo = egui::RichText::new(titulo).size(15.0).color(paleta.texto);
+                    let titulo = egui::RichText::new(titulo)
+                        .size(15.0 * tema::escala(ui))
+                        .color(paleta.texto);
                     ui.add(egui::Label::new(titulo.strong()).wrap());
                     contenido(ui)
                 })
