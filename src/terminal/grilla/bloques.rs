@@ -355,6 +355,17 @@ impl Grilla {
         true
     }
 
+    /// El final de la salida del último comando que terminó.
+    pub fn texto_de_la_ultima_salida(&self) -> Option<String> {
+        const MAX_FILAS: usize = 60;
+        // Tras el que terminó puede estar ya la marca del siguiente prompt.
+        let terminado = self.marcas.iter().rposition(|m| m.codigo.is_some())?;
+        let salida = self.salida_de(terminado)?;
+        let fin = salida.end - 1 - self.descartadas;
+        let inicio = (salida.start - self.descartadas).max(fin.saturating_sub(MAX_FILAS));
+        self.texto_entre(((0, inicio), (self.columnas.saturating_sub(1), fin)))
+    }
+
     /// Selecciona la salida del último comando que tuvo alguna; devuelve si encontró una.
     pub fn seleccionar_ultima_salida(&mut self) -> bool {
         !self.en_alterna()

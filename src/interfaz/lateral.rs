@@ -140,6 +140,8 @@ pub enum Salida {
     AbrirEn(Editor, PathBuf, Option<u32>),
     MostrarEnCarpeta(PathBuf),
     NuevaPestana(Perfil),
+    /// En una ventana aparte, con permisos.
+    ComoAdministrador(Perfil),
     /// Llevar la terminal con foco a esa carpeta.
     IrACarpeta(PathBuf),
     /// Una terminal nueva en esa carpeta.
@@ -1073,6 +1075,13 @@ impl Lateral {
         let menu = botones::menu_de_fila(ui, &resp, 30.0).show(|ui| {
             if ui.button("Abrir").clicked() {
                 salida = Some(Salida::NuevaPestana(perfil.clone()));
+            }
+            let local = perfil.conexion == Conexion::Programa && !perfil.es_remoto();
+            if local
+                && crate::administrador::se_ofrece()
+                && ui.button("Abrir como administrador").clicked()
+            {
+                salida = Some(Salida::ComoAdministrador(perfil.clone()));
             }
             let propio = configuracion.perfiles.iter().any(|p| p == perfil);
             let orden = if perfil.conexion != Conexion::Programa || servidor.is_some() {

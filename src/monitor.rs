@@ -148,6 +148,7 @@ pub fn detener(proceso: &Medido, como_administrador: bool) -> Result<(), Fallo> 
 
 #[cfg(all(windows, target_pointer_width = "64"))]
 mod sistema {
+    use std::os::windows::ffi::OsStringExt;
     use std::time::Duration;
 
     use super::{Fallo, Medido};
@@ -185,7 +186,6 @@ mod sistema {
             usuario: *mut u64,
         ) -> i32;
         fn TerminateProcess(proceso: isize, codigo: u32) -> i32;
-        fn WaitForSingleObject(objeto: isize, espera: u32) -> u32;
         fn GetSystemDirectoryW(carpeta: *mut u16, largo: u32) -> u32;
         fn CloseHandle(objeto: isize) -> i32;
     }
@@ -328,49 +328,8 @@ mod sistema {
         })
     }
 
-    /// `SHELLEXECUTEINFOW`.
-    #[repr(C)]
-    struct Lanzamiento {
-        tamano: u32,
-        opciones: u32,
-        ventana: isize,
-        verbo: *const u16,
-        programa: *const u16,
-        argumentos: *const u16,
-        carpeta: *const u16,
-        mostrar: i32,
-        _instancia: isize,
-        _lista: isize,
-        _clase: isize,
-        _registro: isize,
-        _tecla: u32,
-        _icono: isize,
-        proceso: isize,
-    }
-
-    #[link(name = "shell32")]
-    unsafe extern "system" {
-        fn ShellExecuteExW(lanzamiento: *mut Lanzamiento) -> i32;
-    }
-
-    #[link(name = "ole32")]
-    unsafe extern "system" {
-        fn CoInitializeEx(reservado: *const u8, modo: u32) -> i32;
-        fn CoUninitialize();
-    }
-
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn GetForegroundWindow() -> isize;
-    }
-
     /// Lo termina `taskkill`, el de Windows, con el permiso que el usuario acepte en su aviso.
     pub fn detener_como_administrador(proceso: &Medido) -> Result<(), Fallo> {
-        const CANCELADO: i32 = 1223;
-        // Deja el proceso abierto, espera a que el lanzamiento acabe y no muestra errores.
-        const OPCIONES: u32 = 0x40 | 0x100 | 0x400;
-        const HILO_PROPIO: u32 = 0x2;
-
         let sigue = || {
             let mismo = |p: &Medido| p.pid == proceso.pid && p.inicio == proceso.inicio;
             procesos().iter().any(mismo)
@@ -391,53 +350,19 @@ mod sistema {
         if largo == 0 || largo >= carpeta.len() {
             return Err(Fallo::nuevo("No se encontró la carpeta de Windows.".into()));
         }
-        let con_cero = |texto: &str| texto.encode_utf16().chain([0]).collect::<Vec<u16>>();
-        let mut programa = carpeta[..largo].to_vec();
-        programa.extend(con_cero("\\taskkill.exe"));
-        let verbo = con_cero("runas");
-        let argumentos = con_cero(&format!(
+        let programa = std::ffi::OsString::from_wide(&carpeta[..largo]);
+        let programa = std::path::Path::new(&programa).join("taskkill.exe");
+        let argumentos = format!(
             "/F /FI \"PID eq {}\" /FI \"IMAGENAME eq {}\"",
             proceso.pid, proceso.nombre
-        ));
-        // SAFETY: los textos terminan en cero y viven hasta el final; la estructura tiene la forma y
-        // el tamaño que espera Windows; COM se cierra solo si se abrió aquí, y el proceso lanzado se
-        // comprueba y se cierra una vez.
-        unsafe {
-            let mut lanzamiento = Lanzamiento {
-                tamano: size_of::<Lanzamiento>() as u32,
-                opciones: OPCIONES,
-                ventana: GetForegroundWindow(),
-                verbo: verbo.as_ptr(),
-                programa: programa.as_ptr(),
-                argumentos: argumentos.as_ptr(),
-                carpeta: std::ptr::null(),
-                mostrar: 0,
-                _instancia: 0,
-                _lista: 0,
-                _clase: 0,
-                _registro: 0,
-                _tecla: 0,
-                _icono: 0,
-                proceso: 0,
-            };
-            let com = CoInitializeEx(std::ptr::null(), HILO_PROPIO) >= 0;
-            let lanzado = ShellExecuteExW(&mut lanzamiento) != 0;
-            let error = std::io::Error::last_os_error();
-            if com {
-                CoUninitialize();
+        );
+        let espera = Duration::from_secs(15);
+        crate::administrador::elevar(&programa, &argumentos, false, espera).map_err(|texto| {
+            Fallo {
+                texto,
+                por_permiso: true,
             }
-            if !lanzado || lanzamiento.proceso == 0 {
-                return Err(Fallo {
-                    texto: match error.raw_os_error() {
-                        Some(CANCELADO) => "No se dio el permiso de administrador.".to_owned(),
-                        _ => format!("No se pudo pedir el permiso de administrador: {error}"),
-                    },
-                    por_permiso: true,
-                });
-            }
-            WaitForSingleObject(lanzamiento.proceso, 15_000);
-            CloseHandle(lanzamiento.proceso);
-        }
+        })?;
         // `taskkill` también dice que fue bien si ningún proceso pasó sus filtros: se mira si sigue.
         for _ in 0..10 {
             if !sigue() {

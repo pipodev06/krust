@@ -1219,7 +1219,14 @@ impl Grilla {
 
     /// Texto de la selección, sin espacios sobrantes al final de cada línea.
     pub fn texto_seleccionado(&self) -> Option<String> {
-        let ((c0, l0), (c1, l1)) = self.rango_seleccion()?;
+        self.texto_entre(self.rango_seleccion()?)
+    }
+
+    /// Texto entre dos celdas, incluidas, dadas como columna y línea.
+    fn texto_entre(
+        &self,
+        ((c0, l0), (c1, l1)): ((usize, usize), (usize, usize)),
+    ) -> Option<String> {
         let mut texto = String::new();
         for absoluta in l0..=l1 {
             let celdas = self.linea(absoluta).unwrap_or_default();

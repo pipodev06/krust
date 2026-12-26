@@ -42,6 +42,8 @@ pub enum Orden {
     Avisos,
     /// Llaves y servidores SSH.
     Ssh,
+    /// Abre una ventana con permisos de administrador en la carpeta actual.
+    Administrador,
     /// Salta al prompt anterior (-1) o al siguiente (1) según las marcas del shell.
     Marca(i8),
     /// Selecciona y copia la salida del último comando.
@@ -118,6 +120,7 @@ const DEFINICIONES: &[Definicion] = &[
     d("monitor", "ctrl+shift+m", Orden::Monitor),
     d("avisos", "", Orden::Avisos),
     d("gestor_ssh", "", Orden::Ssh),
+    d("ventana_administrador", "", Orden::Administrador),
     d("buscar", "ctrl+shift+f", Orden::Buscar),
     d("panel_lateral", "ctrl+shift+b", Orden::Lateral),
     d(
@@ -226,6 +229,7 @@ fn etiqueta(orden: Orden) -> Option<&'static str> {
         Orden::Monitor => "Monitor de procesador y memoria",
         Orden::Avisos => "Ver los avisos",
         Orden::Ssh => "Gestor de SSH: llaves y servidores",
+        Orden::Administrador => "Abrir una ventana como administrador",
         Orden::Ajustes => "Abrir los ajustes",
         Orden::Buscar => "Buscar en el historial",
         Orden::Lateral => "Mostrar u ocultar el panel lateral",

@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod actualizaciones;
+mod administrador;
 mod argumentos;
 mod bloqueo;
 mod configuracion;

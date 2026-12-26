@@ -47,6 +47,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 
+use crate::administrador;
 use crate::argumentos::Argumentos;
 use crate::configuracion::llaves;
 use crate::configuracion::servidores::{Respuesta, Servidor};
@@ -201,6 +202,10 @@ pub struct AplicacionKrust {
     perfiles: Option<(Instant, Arc<[Perfil]>)>,
     /// Información pasajera para la barra de estado y hasta cuándo se ve.
     nota: Option<(String, Instant)>,
+    /// Terminal cuyo último comando pidió permisos de administrador.
+    pide_administrador: Option<usize>,
+    /// Lo que respondió Windows al abrir una ventana de administrador, si no se abrió.
+    elevando: Option<Consulta<String>>,
     titulo_aplicado: String,
     ajustes: ajustes::Ajustes,
     /// El teclado es del panel lateral hasta Escape, un clic fuera o elegir algo.
@@ -425,6 +430,8 @@ impl AplicacionKrust {
             pestana_mostrada: None,
             perfiles: None,
             nota: None,
+            pide_administrador: None,
+            elevando: None,
             titulo_aplicado: String::new(),
             ajustes,
             teclado_en_lateral: false,
@@ -786,6 +793,26 @@ impl AplicacionKrust {
             None
         };
         self.agregar_pestana(ctx, perfil, carpeta);
+    }
+
+    /// Abre otra ventana con permisos, en la misma carpeta. Sin perfil, usa el del panel con foco.
+    fn abrir_como_administrador(&mut self, ctx: &egui::Context, perfil: Option<&Perfil>) {
+        if administrador::es_administrador() {
+            self.mostrar_nota(ctx, "Esta ventana ya es de administrador.");
+            return;
+        }
+        let enfocado = self.pestanas.get(self.activa).map(|p| p.enfocado);
+        let actual = enfocado.and_then(|id| self.paneles.get(&id));
+        let perfil = perfil
+            .or(actual.map(|p| &p.perfil))
+            .filter(|p| !p.es_remoto() && p.conexion == Conexion::Programa)
+            .map(|p| p.nombre.clone())
+            .unwrap_or_default();
+        let carpeta = self.carpeta_actual();
+        self.pide_administrador = None;
+        self.elevando = Some(Consulta::nueva(ctx, move || {
+            administrador::abrir_krust(carpeta.as_deref(), &perfil).err()
+        }));
     }
 
     /// Carpeta del panel con foco, si se conoce.
@@ -1308,6 +1335,7 @@ impl AplicacionKrust {
             Orden::Ssh => {
                 self.abrir_especial(Especial::Ssh);
             }
+            Orden::Administrador => self.abrir_como_administrador(ctx, None),
             Orden::Monitor => {
                 self.abrir_especial(Especial::Monitor);
             }
@@ -2022,7 +2050,22 @@ impl AplicacionKrust {
             let cambio = panel.actualizar_aviso(visto, &mut pendiente);
             avisar |= cambio;
             let mensaje = panel.tomar_mensaje(visto);
-            let terminado = panel.grilla.terminado.take().filter(|(duracion, _)| {
+            let terminado = panel.grilla.terminado.take();
+            if let Some((_, codigo)) = terminado {
+                if self.pide_administrador == Some(*id) {
+                    self.pide_administrador = None;
+                }
+                let fallo = codigo.is_some_and(|c| c != 0);
+                if fallo
+                    && administrador::se_ofrece()
+                    && !panel.perfil.es_remoto()
+                    && let Some(salida) = panel.grilla.texto_de_la_ultima_salida()
+                    && administrador::lo_pide(&salida)
+                {
+                    self.pide_administrador = Some(*id);
+                }
+            }
+            let terminado = terminado.filter(|(duracion, _)| {
                 !visto && largo > 0 && duracion.as_secs() >= u64::from(largo)
             });
             let agente = if cambio {
@@ -2064,6 +2107,10 @@ impl AplicacionKrust {
             }
         }
         avisos::marcar_vistos(&a_la_vista);
+        if let Some(respuesta) = self.elevando.as_mut().and_then(Consulta::tomar) {
+            self.elevando = None;
+            nota = respuesta.or(nota);
+        }
         if let Some(nota) = nota {
             self.mostrar_nota(ctx, &nota);
         }
@@ -2100,6 +2147,7 @@ impl AplicacionKrust {
         let mut elegido = None;
         let mut proyecto = None;
         let mut guardar = false;
+        let mut administrar = false;
         let area = egui::Area::new(egui::Id::new("menu_perfiles"))
             .order(egui::Order::Foreground)
             .fixed_pos(boton.left_bottom())
@@ -2133,6 +2181,16 @@ impl AplicacionKrust {
                             proyecto = Some(nombre.clone());
                         }
                     }
+                    if administrador::se_ofrece() {
+                        let escudo = egui_phosphor::regular::SHIELD;
+                        let texto = format!("{escudo}  Ventana como administrador");
+                        administrar = ui
+                            .selectable_label(false, texto)
+                            .on_hover_text(
+                                "Clic derecho en un perfil del panel lateral para elegir otro",
+                            )
+                            .clicked();
+                    }
                     let texto = format!(
                         "{}  Guardar como proyecto",
                         egui_phosphor::regular::FLOPPY_DISK
@@ -2158,6 +2216,9 @@ impl AplicacionKrust {
         } else if let Some(nombre) = proyecto {
             self.menu_perfiles = None;
             self.abrir_proyecto(ctx, &nombre);
+        } else if administrar {
+            self.menu_perfiles = None;
+            self.abrir_como_administrador(ctx, None);
         } else if guardar {
             self.menu_perfiles = None;
             self.pedir_guardar_proyecto(ctx);
@@ -2519,6 +2580,9 @@ impl AplicacionKrust {
                 }
             }
             Some(lateral::Salida::NuevaPestana(perfil)) => self.nueva_pestana_con(ctx, perfil),
+            Some(lateral::Salida::ComoAdministrador(perfil)) => {
+                self.abrir_como_administrador(ctx, Some(&perfil));
+            }
             Some(lateral::Salida::IrACarpeta(carpeta)) => {
                 let enfocado = self.pestanas[self.activa].enfocado;
                 let carpeta = carpeta.to_string_lossy().into_owned();
@@ -2572,6 +2636,11 @@ impl AplicacionKrust {
                 "Krust".to_owned()
             } else {
                 format!("{titulo} — Krust")
+            };
+            let completo = if administrador::es_administrador() {
+                format!("Administrador: {completo}")
+            } else {
+                completo
             };
             self.titulo_aplicado = titulo;
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(completo));
@@ -3161,6 +3230,23 @@ impl AplicacionKrust {
                             );
                         }
                     }
+                    if administrador::es_administrador() {
+                        ui.add_space(8.0);
+                        let escudo = egui_phosphor::regular::SHIELD_WARNING;
+                        ui.colored_label(paleta.advertencia, format!("{escudo}  Administrador"))
+                            .on_hover_text(
+                                "Lo que se ejecute en esta ventana puede cambiar todo el equipo.",
+                            );
+                    } else if self.pide_administrador == Some(self.pestanas[self.activa].enfocado) {
+                        let escudo = egui_phosphor::regular::SHIELD;
+                        let texto = format!("{escudo}  Abrir como administrador");
+                        let ayuda = "El último comando pide permisos de administrador.\n\
+                                     Se abre otra ventana en esta carpeta; el comando no se repite \
+                                     solo.";
+                        if texto_pulsable(ui, texto, paleta.advertencia, ayuda) {
+                            clic = Some(ClicEnEstado::Administrador);
+                        }
+                    }
                     if let Some(texto) = actualizar::aviso() {
                         let texto = format!("{}  {texto}", egui_phosphor::regular::DOWNLOAD_SIMPLE);
                         if texto_pulsable(ui, texto, paleta.primario, "Ver la versión nueva") {
@@ -3623,6 +3709,13 @@ impl AplicacionKrust {
         }
 
         self.dibujar_pestanas(ui, paleta);
+        if administrador::es_administrador() {
+            let borde = ui.ctx().content_rect().with_max_y(2.0);
+            let capa =
+                egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("administrador"));
+            let pintor = ui.ctx().layer_painter(capa);
+            pintor.rect_filled(borde, 0.0, paleta.advertencia);
+        }
         // La acción pudo cerrar la última pestaña; la ventana se cierra al terminar este cuadro.
         if self.pestanas.is_empty() {
             return;
@@ -3632,6 +3725,7 @@ impl AplicacionKrust {
                 self.lateral.ver_agentes();
             }
             Some(ClicEnEstado::Actualizacion) => self.actualizar.abrir(),
+            Some(ClicEnEstado::Administrador) => self.abrir_como_administrador(&ctx, None),
             _ => {}
         }
         if self.lateral.visible {
@@ -3806,6 +3900,7 @@ fn esta_en_lista(lista: &str, programa: &str) -> bool {
 enum ClicEnEstado {
     Agentes,
     Actualizacion,
+    Administrador,
 }
 
 fn texto_pulsable(ui: &mut egui::Ui, texto: String, color: egui::Color32, ayuda: &str) -> bool {
