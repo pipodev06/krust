@@ -3808,7 +3808,8 @@ fn carpeta_corta(ruta: &str) -> String {
 /// Nombre corto para mostrar en la pestaña: si el título es la ruta de un programa
 /// (`C:\...\pwsh.exe`) o de una carpeta, deja solo el último componente.
 fn nombre_corto(titulo: &str) -> String {
-    let titulo = titulo.trim();
+    // La letra de la interfaz no tiene la marca de Claude, y su estado ya se muestra aparte.
+    let titulo = titulo.trim().trim_start_matches(agentes::es_marca).trim();
     let es_ruta_windows = {
         let mut c = titulo.chars();
         matches!(
@@ -4131,5 +4132,11 @@ mod pruebas {
     fn no_toca_los_titulos_normales() {
         assert_eq!(nombre_corto("vim notas.txt"), "vim notas.txt");
         assert_eq!(nombre_corto("piter@equipo: ~/src"), "piter@equipo: ~/src");
+    }
+
+    #[test]
+    fn quita_la_marca_de_claude() {
+        assert_eq!(nombre_corto("⠂ Clonar repo"), "Clonar repo");
+        assert_eq!(nombre_corto("✳ Clonar repo"), "Clonar repo");
     }
 }

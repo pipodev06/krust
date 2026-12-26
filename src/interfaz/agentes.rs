@@ -77,9 +77,7 @@ pub fn reconocer(
     if !conexion && !hay(&INTERPRETES) {
         return None;
     }
-    // Claude pone delante de su título un asterisco o, mientras trabaja, un punto que gira.
-    let con_marca =
-        titulo.starts_with(|c: char| c == '✳' || ('\u{2800}'..='\u{28ff}').contains(&c));
+    let con_marca = titulo.starts_with(es_marca);
     let titulo = titulo.to_lowercase();
     CONOCIDOS
         .iter()
@@ -93,6 +91,11 @@ pub fn reconocer(
         .or_else(|| actual.filter(|_| con_marca || !conexion))
         .or_else(|| titulo.starts_with('✳').then_some("Claude"))
         .or_else(|| (conexion && pantalla().contains("claude code")).then_some("Claude"))
+}
+
+/// Claude pone delante de su título un asterisco o, mientras trabaja, un punto que gira.
+pub fn es_marca(c: char) -> bool {
+    c == '✳' || ('\u{2800}'..='\u{28ff}').contains(&c)
 }
 
 #[cfg(test)]
