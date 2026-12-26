@@ -48,23 +48,13 @@ impl ListaDeAvisos {
     /// La campana y, si está abierta, su lista.
     pub fn mostrar(&mut self, ui: &mut egui::Ui, paleta: &Paleta) -> Option<Pedido> {
         let id = egui::Id::unique("lista_avisos");
-        let alto = ui.spacing().interact_size.y;
-        let (rect, resp) = ui.allocate_exact_size(egui::vec2(alto + 4.0, alto), egui::Sense::CLICK);
         if self.abrir {
             self.abrir = false;
             egui::Popup::open_id(ui.ctx(), id);
         }
         let abierta = egui::Popup::is_id_open(ui.ctx(), id);
-        if resp.hovered() || abierta {
-            ui.painter().rect_filled(rect, 4.0, paleta.superficie_2);
-        }
-        ui.painter().text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
-            egui_phosphor::regular::BELL,
-            tema::letra(ui, 16.0),
-            paleta.texto_tenue,
-        );
+        let resp = super::boton_de_barra(ui, paleta, iconos::BELL, abierta);
+        let rect = resp.rect;
         if avisos::hay_sin_ver() {
             ui.painter().circle_filled(
                 rect.center() + egui::vec2(7.0, -7.0),

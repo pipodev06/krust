@@ -9,6 +9,7 @@ use super::{
 };
 use crate::configuracion::prompt::{self, Dato, EstiloPrompt, Prompt};
 use crate::interfaz::botones::Boton;
+use crate::interfaz::buscar_ajuste::titulo;
 use crate::interfaz::{enlaces, glifos, tema};
 
 /// Un trozo de la vista previa: texto, color de letra y fondo.
@@ -92,7 +93,7 @@ fn dibujar_trozo(
 
 impl Ajustes {
     pub(super) fn prompt(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Prompt");
+        titulo(ui, "Prompt");
         ui.add_space(4.0);
         ui.label("La línea que aparece antes de cada comando. La dibuja Starship.");
         ui.add_space(8.0);

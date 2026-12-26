@@ -8,6 +8,7 @@ mod atajos;
 mod avisos;
 mod bloques;
 mod botones;
+mod buscar_ajuste;
 mod busqueda;
 mod comandos;
 mod comparar;
@@ -155,7 +156,13 @@ const TIEMPO_DE_LECTURA: Duration = Duration::from_millis(12);
 
 /// Lo que ocupan los botones a la derecha de las pestañas, con algo de barra libre para arrastrar
 /// la ventana.
-const ANCHO_DE_BOTONES: f32 = 406.0;
+const ANCHO_DE_BOTONES: f32 = 442.0;
+
+/// Uno de los que se pueden ocultar, con su separación.
+const ANCHO_DE_UN_BOTON: f32 = 36.0;
+
+/// Ventana desde la que cabe también el de buscar.
+const ANCHO_CON_LUPA: f32 = 620.0;
 
 /// Cada cuánto se vuelven a consultar los perfiles que se muestran.
 const VIGENCIA_DE_PERFILES: Duration = Duration::from_secs(5);
@@ -1389,6 +1396,7 @@ impl AplicacionKrust {
             .into_iter()
             .map(|(orden, etiqueta, atajo)| comandos::Entrada {
                 etiqueta: etiqueta.to_owned(),
+                claves: "",
                 atajo,
                 accion: comandos::Accion::Orden(orden),
             })
@@ -1396,6 +1404,7 @@ impl AplicacionKrust {
         for (n, perfil) in self.configuracion.perfiles_disponibles().iter().enumerate() {
             entradas.push(comandos::Entrada {
                 etiqueta: format!("Nueva pestaña con {}", perfil.nombre),
+                claves: "",
                 atajo: String::new(),
                 accion: comandos::Accion::NuevaPestanaCon(n),
             });
@@ -1403,6 +1412,7 @@ impl AplicacionKrust {
         let mut agregar = |etiqueta: String, accion| {
             entradas.push(comandos::Entrada {
                 etiqueta,
+                claves: "",
                 atajo: String::new(),
                 accion,
             });
@@ -1427,9 +1437,28 @@ impl AplicacionKrust {
         }
         entradas.push(comandos::Entrada {
             etiqueta: "Abrir el archivo de configuración (config.toml)".to_owned(),
+            claves: "",
             atajo: String::new(),
             accion: comandos::Accion::AbrirConfiguracion,
         });
+        for (i, pestana) in self.pestanas.iter().enumerate() {
+            if i != self.activa {
+                entradas.push(comandos::Entrada {
+                    etiqueta: format!("Ir a la pestaña {}", self.titulo_de(pestana)),
+                    claves: "abierta",
+                    atajo: String::new(),
+                    accion: comandos::Accion::IrAPestana(pestana.id),
+                });
+            }
+        }
+        for opcion in buscar_ajuste::OPCIONES {
+            entradas.push(comandos::Entrada {
+                etiqueta: format!("Ajustes: {}", opcion.nombre),
+                claves: opcion.claves,
+                atajo: opcion.seccion.nombre().to_owned(),
+                accion: comandos::Accion::Ajuste(opcion),
+            });
+        }
         entradas
     }
 
@@ -1450,6 +1479,15 @@ impl AplicacionKrust {
                     comandos::Accion::Orden(orden) => self.aplicar(ctx, orden),
                     comandos::Accion::NuevaPestanaCon(n) => {
                         self.aplicar(ctx, Orden::PestanaConPerfil(n));
+                    }
+                    comandos::Accion::IrAPestana(id) => {
+                        if let Some(indice) = self.posicion_de(id) {
+                            self.activa = indice;
+                        }
+                    }
+                    comandos::Accion::Ajuste(opcion) => {
+                        self.abrir_ajustes();
+                        self.ajustes.ver_opcion(ctx, opcion);
                     }
                     comandos::Accion::GuardarProyecto => self.pedir_guardar_proyecto(ctx),
                     comandos::Accion::AbrirProyecto(nombre) => self.abrir_proyecto(ctx, &nombre),
@@ -2524,6 +2562,7 @@ impl AplicacionKrust {
             Ir(usize),
             Monitor,
             Avisos,
+            Buscar,
         }
         let mut accion = None;
         let titulos: Vec<String> = self.pestanas.iter().map(|p| self.titulo_de(p)).collect();
@@ -2548,7 +2587,14 @@ impl AplicacionKrust {
                 // Los botones de la derecha van siempre a la vista; si las pestañas no caben, se
                 // desplazan con la rueda.
                 ui.style_mut().always_scroll_the_only_direction = true;
-                let ancho = (ui.available_width() - ANCHO_DE_BOTONES).max(60.0);
+                // En una ventana angosta, primero caben las pestañas.
+                let con_lupa =
+                    self.configuracion.barra.buscar && ui.available_width() > ANCHO_CON_LUPA;
+                let b = self.configuracion.barra;
+                let ocultos = [b.ajustes, b.monitor, b.avisos, b.panel_lateral, con_lupa];
+                let ocultos = ocultos.iter().filter(|visible| !**visible).count();
+                let botones = ANCHO_DE_BOTONES - ANCHO_DE_UN_BOTON * ocultos as f32;
+                let ancho = (ui.available_width() - botones).max(60.0);
                 egui::ScrollArea::horizontal()
                     .id_salt("lista_pestanas")
                     .max_width(ancho)
@@ -2919,77 +2965,40 @@ impl AplicacionKrust {
                         }
                     }
 
-                    let (rect, resp) =
-                        ui.allocate_exact_size(egui::vec2(32.0, alto), egui::Sense::CLICK);
-                    if resp.hovered() {
-                        ui.painter().rect_filled(rect, 4.0, paleta.superficie_2);
-                    }
-                    ui.painter().text(
-                        rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        egui_phosphor::regular::GEAR,
-                        tema::letra(ui, 16.0),
-                        paleta.texto_tenue,
-                    );
-                    let resp = resp.on_hover_text(atajos::con_atajo(
-                        &self.configuracion.atajos,
-                        "ajustes",
-                        "Ajustes",
-                    ));
-                    if resp.clicked() {
+                    let barra = self.configuracion.barra;
+                    let atajos = &self.configuracion.atajos;
+                    let boton = |ui: &mut egui::Ui, icono, nombre, texto, encendido| {
+                        let ayuda = atajos::con_atajo(atajos, nombre, texto);
+                        boton_de_barra(ui, paleta, icono, encendido)
+                            .on_hover_text(ayuda)
+                            .clicked()
+                    };
+                    use egui_phosphor::regular as iconos;
+                    if barra.ajustes && boton(ui, iconos::GEAR, "ajustes", "Ajustes", false) {
                         accion = Some(Accion::Ajustes);
                     }
-
-                    let (rect, resp) =
-                        ui.allocate_exact_size(egui::vec2(32.0, alto), egui::Sense::CLICK);
-                    if resp.hovered() {
-                        ui.painter().rect_filled(rect, 4.0, paleta.superficie_2);
-                    }
-                    ui.painter().text(
-                        rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        egui_phosphor::regular::PULSE,
-                        tema::letra(ui, 16.0),
-                        paleta.texto_tenue,
-                    );
-                    if resp
-                        .on_hover_text(atajos::con_atajo(
-                            &self.configuracion.atajos,
-                            "monitor",
-                            "Monitor",
-                        ))
-                        .clicked()
-                    {
+                    if barra.monitor && boton(ui, iconos::PULSE, "monitor", "Monitor", false) {
                         accion = Some(Accion::Monitor);
                     }
-
-                    match self.lista_avisos.mostrar(ui, paleta) {
-                        Some(lista_avisos::Pedido::Ir(panel)) => accion = Some(Accion::Ir(panel)),
-                        Some(lista_avisos::Pedido::Pestana) => accion = Some(Accion::Avisos),
-                        None => {}
+                    if barra.avisos {
+                        match self.lista_avisos.mostrar(ui, paleta) {
+                            Some(lista_avisos::Pedido::Ir(panel)) => {
+                                accion = Some(Accion::Ir(panel));
+                            }
+                            Some(lista_avisos::Pedido::Pestana) => accion = Some(Accion::Avisos),
+                            None => {}
+                        }
                     }
-
-                    let (rect, resp) =
-                        ui.allocate_exact_size(egui::vec2(32.0, alto), egui::Sense::CLICK);
-                    if resp.hovered() || self.lateral.visible {
-                        ui.painter().rect_filled(rect, 4.0, paleta.superficie_2);
-                    }
-                    ui.painter().text(
-                        rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        egui_phosphor::regular::SIDEBAR_SIMPLE,
-                        tema::letra(ui, 16.0),
-                        paleta.texto_tenue,
-                    );
-                    if resp
-                        .on_hover_text(atajos::con_atajo(
-                            &self.configuracion.atajos,
-                            "panel_lateral",
-                            "Panel lateral",
-                        ))
-                        .clicked()
+                    let abierto = self.lateral.visible;
+                    let icono = iconos::SIDEBAR_SIMPLE;
+                    if barra.panel_lateral
+                        && boton(ui, icono, "panel_lateral", "Panel lateral", abierto)
                     {
                         accion = Some(Accion::Lateral);
+                    }
+                    let lupa = iconos::MAGNIFYING_GLASS;
+                    if con_lupa && boton(ui, lupa, "paleta_comandos", "Buscar", false) {
+                        accion = Some(Accion::Buscar);
                     }
 
                     let libre = egui::vec2(ui.available_width().max(0.0), alto);
@@ -3045,6 +3054,7 @@ impl AplicacionKrust {
                     Some(rect)
                 };
             }
+            Some(Accion::Buscar) => self.aplicar(&ctx, Orden::Paleta),
             Some(Accion::Avisos) => {
                 self.abrir_especial(Especial::Avisos);
             }
@@ -3669,6 +3679,28 @@ fn siguen_abiertas(sesiones: usize) -> String {
         1 => "Sigue abierta 1 sesión.".to_owned(),
         n => format!("Siguen abiertas {n} sesiones."),
     }
+}
+
+/// Botón con ícono de la barra superior. El teclado se queda en la terminal.
+fn boton_de_barra(
+    ui: &mut egui::Ui,
+    paleta: &tema::Paleta,
+    icono: &str,
+    encendido: bool,
+) -> egui::Response {
+    let alto = ui.spacing().interact_size.y;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(32.0, alto), egui::Sense::CLICK);
+    if resp.hovered() || encendido {
+        ui.painter().rect_filled(rect, 4.0, paleta.superficie_2);
+    }
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        icono,
+        tema::letra(ui, 16.0),
+        paleta.texto_tenue,
+    );
+    resp
 }
 
 /// Campo para el nombre de una pestaña. `Some(true)` al aceptar con Intro o al pulsar fuera;

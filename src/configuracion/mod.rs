@@ -226,6 +226,59 @@ pub enum AnchoPestanas {
     Fijo,
 }
 
+/// Qué botones muestra la barra superior.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+#[serde(default)]
+pub struct Barra {
+    pub buscar: bool,
+    pub panel_lateral: bool,
+    pub avisos: bool,
+    pub monitor: bool,
+    pub ajustes: bool,
+}
+
+impl Default for Barra {
+    fn default() -> Self {
+        Self {
+            buscar: true,
+            panel_lateral: true,
+            avisos: true,
+            monitor: true,
+            ajustes: true,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum VistaLateral {
+    Sesiones,
+    Agentes,
+    Archivos,
+    Git,
+    Perfiles,
+}
+
+impl VistaLateral {
+    pub const TODAS: [Self; 5] = [
+        Self::Sesiones,
+        Self::Agentes,
+        Self::Archivos,
+        Self::Git,
+        Self::Perfiles,
+    ];
+
+    pub fn nombre(self) -> &'static str {
+        match self {
+            Self::Sesiones => "Sesiones",
+            Self::Agentes => "Agentes",
+            Self::Archivos => "Archivos",
+            Self::Git => "Git",
+            Self::Perfiles => "Perfiles",
+        }
+    }
+}
+
 /// Cómo se ven los botones de la interfaz.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -286,6 +339,9 @@ pub struct Configuracion {
     pub esquema: String,
     pub colores: Colores,
     pub colores_pestanas: ColoresPestanas,
+    pub barra: Barra,
+    /// Las que se ven en el panel lateral, en orden.
+    pub vistas_laterales: Vec<VistaLateral>,
     pub botones: Botones,
     pub tamano_interfaz: TamanoInterfaz,
     pub indicadores: Indicadores,
@@ -366,6 +422,8 @@ impl Default for Configuracion {
             esquema: "krust".to_owned(),
             colores: Colores::default(),
             colores_pestanas: ColoresPestanas::default(),
+            barra: Barra::default(),
+            vistas_laterales: VistaLateral::TODAS.to_vec(),
             botones: Botones::default(),
             tamano_interfaz: TamanoInterfaz::default(),
             indicadores: Indicadores::default(),
@@ -478,6 +536,9 @@ misma_carpeta = false
 # Mostrar al iniciar el panel lateral (sesiones y archivos); Ctrl+Mayús+B lo alterna
 panel_lateral = false
 
+# Vistas que muestra ese panel, en orden
+vistas_laterales = [\"sesiones\", \"agentes\", \"archivos\", \"git\", \"perfiles\"]
+
 # Los perfiles de ese panel se abren con \"un-clic\" o con \"doble-clic\"
 abrir_perfiles = \"un-clic\"
 
@@ -534,6 +595,14 @@ usar_starship = true
 
 # Líneas de historial que se conservan
 lineas_historial = 10000
+
+# Botones de la barra superior. Los que se ocultan se siguen abriendo con su atajo
+# [barra]
+# buscar = true
+# panel_lateral = true
+# avisos = true
+# monitor = true
+# ajustes = true
 
 # Color de las pestañas propias de Krust. Vacío: como las demás
 # [colores_pestanas]
@@ -724,6 +793,18 @@ impl Configuracion {
                 ));
             }
         }
+        let vistas = &mut configuracion.vistas_laterales;
+        let mut vistas_unicas = Vec::new();
+        for vista in vistas.drain(..) {
+            if !vistas_unicas.contains(&vista) {
+                vistas_unicas.push(vista);
+            }
+        }
+        *vistas = if vistas_unicas.is_empty() {
+            VistaLateral::TODAS.to_vec()
+        } else {
+            vistas_unicas
+        };
         let p = &configuracion.colores_pestanas;
         for texto in [&p.ajustes, &p.monitor, &p.avisos, &p.ssh] {
             if !texto.is_empty() && !crate::interfaz::es_color_valido(texto) {
@@ -890,6 +971,15 @@ mod pruebas {
         assert_eq!(c.colores.fondo, "#101418");
         assert!(Configuracion::desde_texto("[colores]\nfondo = \"rojo\"").is_err());
         assert!(Configuracion::desde_texto("[colores]\nansi = [\"#000000\"]").is_err());
+    }
+
+    #[test]
+    fn las_vistas_del_panel_no_se_repiten_y_nunca_faltan_todas() {
+        let c = Configuracion::desde_texto("vistas_laterales = [\"git\", \"sesiones\", \"git\"]");
+        let vistas = [VistaLateral::Git, VistaLateral::Sesiones];
+        assert_eq!(c.unwrap().vistas_laterales, vistas);
+        let c = Configuracion::desde_texto("vistas_laterales = []").unwrap();
+        assert_eq!(c.vistas_laterales, VistaLateral::TODAS);
     }
 
     #[test]

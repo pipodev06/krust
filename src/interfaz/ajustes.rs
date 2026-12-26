@@ -13,6 +13,7 @@ mod prompt;
 
 use super::atajos;
 use super::botones::Boton;
+use super::buscar_ajuste::{self, Opcion, Seccion, etiqueta, marcar, titulo};
 use super::consulta::Consulta;
 use super::enlaces;
 use super::fuentes::{self, Fuente};
@@ -22,7 +23,7 @@ use crate::actualizaciones::{self, Estado, Version};
 use crate::configuracion::{
     AbrirPerfiles, AnchoPestanas, Botones, Colores, Conexion, Configuracion, INSTALAR_POWERSHELL,
     Indicadores, MAX_AVISO, MAX_HISTORIAL, PERSONALIZADO, Perfil, TamanoInterfaz, Tema,
-    falta_powershell_7,
+    VistaLateral, falta_powershell_7,
 };
 use crate::terminal::grilla::FormaCursor;
 
@@ -49,30 +50,6 @@ pub enum Resultado {
     Conexion(super::servidores::Orden),
 }
 
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
-enum Seccion {
-    #[default]
-    Apariencia,
-    Terminal,
-    Prompt,
-    Comportamiento,
-    Perfiles,
-    Atajos,
-    Avanzado,
-}
-
-impl Seccion {
-    const TODAS: [(Seccion, &'static str); 7] = [
-        (Seccion::Apariencia, "Apariencia"),
-        (Seccion::Terminal, "Terminal"),
-        (Seccion::Prompt, "Prompt"),
-        (Seccion::Comportamiento, "Comportamiento"),
-        (Seccion::Perfiles, "Perfiles"),
-        (Seccion::Atajos, "Atajos"),
-        (Seccion::Avanzado, "Avanzado"),
-    ];
-}
-
 /// Problemas de un perfil que no impiden guardarlo.
 #[derive(Default, Clone)]
 struct Revision {
@@ -83,6 +60,8 @@ struct Revision {
 
 #[derive(Default)]
 pub struct Ajustes {
+    /// Lo escrito en «Buscar opción».
+    filtro: String,
     borrador: Configuracion,
     /// Lo guardado antes de cada cambio, del más antiguo al más reciente.
     historial: Vec<Configuracion>,
@@ -706,10 +685,19 @@ impl Ajustes {
         self.recalcular();
     }
 
+    /// Va a esa opción y la resalta.
+    pub fn ver_opcion(&mut self, ctx: &egui::Context, opcion: &Opcion) {
+        self.seccion = opcion.seccion;
+        self.grabando = None;
+        self.filtro.clear();
+        buscar_ajuste::llevar_a(ctx, opcion.nombre);
+    }
+
     /// Va a ese perfil y lo despliega.
     pub fn ver_perfil(&mut self, nombre: &str) {
         self.seccion = Seccion::Perfiles;
         self.grabando = None;
+        self.filtro.clear();
         self.por_ver = Some(nombre.to_owned());
     }
 
@@ -779,19 +767,31 @@ impl Ajustes {
                 let lista = egui::ScrollArea::vertical().id_salt("secciones");
                 lista.auto_shrink([false, false]).show(ui, |ui| {
                     ui.add_space(8.0);
+                    ui.add(
+                        tema::campo(&mut self.filtro)
+                            .hint_text("Buscar opción")
+                            .desired_width(f32::INFINITY),
+                    );
+                    ui.add_space(4.0);
+                    let sin_filtro = self.filtro.trim().is_empty();
                     for (seccion, nombre) in Seccion::TODAS {
                         if ui
-                            .selectable_label(self.seccion == seccion, nombre)
+                            .selectable_label(sin_filtro && self.seccion == seccion, nombre)
                             .clicked()
                         {
                             self.seccion = seccion;
                             self.grabando = None;
+                            self.filtro.clear();
                         }
                     }
                 });
             });
 
         egui::CentralPanel::default().show(ui, |ui| {
+            if !self.filtro.trim().is_empty() {
+                self.encontradas(ui);
+                return;
+            }
             egui::ScrollArea::vertical()
                 .id_salt(("ajustes", self.seccion as u8))
                 .auto_shrink([false, false])
@@ -824,6 +824,31 @@ impl Ajustes {
         resultado
             .or_else(|| self.guardar_solo(ui.ctx()))
             .or_else(|| self.vigilar_archivo(ui.ctx()))
+    }
+
+    /// Las opciones que coinciden con el filtro. Un clic lleva a la opción.
+    fn encontradas(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(8.0);
+        ui.heading("Resultados");
+        ui.add_space(8.0);
+        let mut elegida = None;
+        let lista = egui::ScrollArea::vertical().id_salt("resultados");
+        lista.auto_shrink([false, false]).show(ui, |ui| {
+            let mut hay = false;
+            for opcion in buscar_ajuste::buscar(&self.filtro) {
+                hay = true;
+                let texto = format!("{}  ›  {}", opcion.seccion.nombre(), opcion.nombre);
+                if ui.selectable_label(false, texto).clicked() {
+                    elegida = Some(opcion);
+                }
+            }
+            if !hay {
+                ui.weak("Ninguna opción coincide.");
+            }
+        });
+        if let Some(opcion) = elegida {
+            self.ver_opcion(ui.ctx(), opcion);
+        }
     }
 
     /// Pide recargar si otro programa cambió `config.toml`: si no, el próximo guardado lo pisaría.
@@ -915,7 +940,7 @@ impl Ajustes {
             .num_columns(2)
             .spacing([24.0, 12.0])
             .show(ui, |ui| {
-                ui.label("Esquema de colores");
+                etiqueta(ui, "Esquema de colores");
                 egui::ComboBox::from_id_salt("esquema")
                     .selected_text(self.borrador.esquema.clone())
                     .show_ui(ui, |ui| {
@@ -929,7 +954,7 @@ impl Ajustes {
                     });
                 ui.end_row();
 
-                ui.label("Tema");
+                etiqueta(ui, "Tema");
                 let elegible = self.borrador.esquema == "krust";
                 ui.horizontal(|ui| {
                     ui.add_enabled_ui(elegible, |ui| {
@@ -947,11 +972,11 @@ impl Ajustes {
                 });
                 ui.end_row();
 
-                ui.label("Color de acento");
+                etiqueta(ui, "Color de acento");
                 self.elegir_acento(ui);
                 ui.end_row();
 
-                ui.label("Botones");
+                etiqueta(ui, "Botones");
                 ui.horizontal(|ui| {
                     for (valor, nombre) in [
                         (Botones::IconoYTexto, "Ícono y texto"),
@@ -963,7 +988,7 @@ impl Ajustes {
                 });
                 ui.end_row();
 
-                ui.label("Tamaño de la interfaz");
+                etiqueta(ui, "Tamaño de la interfaz");
                 ui.horizontal(|ui| {
                     for (valor, nombre) in [
                         (TamanoInterfaz::Compacto, "Compacto"),
@@ -975,7 +1000,7 @@ impl Ajustes {
                 });
                 ui.end_row();
 
-                ui.label("Indicadores del Monitor");
+                etiqueta(ui, "Indicadores del Monitor");
                 ui.horizontal(|ui| {
                     for (valor, nombre) in [
                         (Indicadores::Tacometro, "Tacómetro"),
@@ -987,7 +1012,7 @@ impl Ajustes {
                 });
                 ui.end_row();
 
-                ui.label("Ancho de pestañas");
+                etiqueta(ui, "Ancho de pestañas");
                 ui.horizontal(|ui| {
                     ui.selectable_value(
                         &mut self.borrador.ancho_pestanas,
@@ -1016,33 +1041,41 @@ impl Ajustes {
                     ("Pestaña Avisos", &mut colores.avisos),
                     ("Pestaña SSH", &mut colores.ssh),
                 ] {
-                    ui.label(etiqueta);
+                    super::buscar_ajuste::etiqueta(ui, etiqueta);
                     elegir_color(ui, campo, sin_color, "Sin color");
                     ui.end_row();
                 }
 
+                etiqueta(ui, "Barra superior");
+                self.elegir_botones_de_barra(ui);
+                ui.end_row();
+
+                etiqueta(ui, "Vistas del panel lateral");
+                self.elegir_vistas(ui);
+                ui.end_row();
+
                 ui.strong("Terminal");
                 ui.end_row();
 
-                ui.label("Fuente");
+                etiqueta(ui, "Fuente");
                 self.elegir_fuente(ui);
                 ui.end_row();
 
-                ui.label("Añadir fuente");
+                etiqueta(ui, "Añadir fuente");
                 self.anadir_fuente(ui);
                 ui.end_row();
 
-                ui.label("Tamaño de letra");
+                etiqueta(ui, "Tamaño de letra");
                 ui.add(
                     egui::Slider::new(&mut self.borrador.tamano_fuente, 8.0..=48.0).step_by(1.0),
                 );
                 ui.end_row();
 
-                ui.label("Interlineado");
+                etiqueta(ui, "Interlineado");
                 ui.add(egui::Slider::new(&mut self.borrador.interlineado, 1.0..=2.5).step_by(0.05));
                 ui.end_row();
 
-                ui.label("Margen");
+                etiqueta(ui, "Margen");
                 ui.add(
                     egui::Slider::new(&mut self.borrador.margen, 0.0..=64.0)
                         .step_by(2.0)
@@ -1050,7 +1083,7 @@ impl Ajustes {
                 );
                 ui.end_row();
 
-                ui.label("Cursor");
+                etiqueta(ui, "Cursor");
                 ui.horizontal(|ui| {
                     for (valor, nombre) in [
                         (FormaCursor::Bloque, "Bloque"),
@@ -1081,6 +1114,71 @@ impl Ajustes {
             b.cursor_parpadeo = d.cursor_parpadeo;
             b.ancho_pestanas = d.ancho_pestanas;
             b.ancho_pestana = d.ancho_pestana;
+            b.barra = d.barra;
+            b.vistas_laterales = d.vistas_laterales;
+        });
+    }
+
+    fn elegir_botones_de_barra(&mut self, ui: &mut egui::Ui) {
+        ui.vertical(|ui| {
+            let b = &mut self.borrador.barra;
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut b.buscar, "Buscar");
+                ui.checkbox(&mut b.panel_lateral, "Panel lateral");
+                ui.checkbox(&mut b.avisos, "Avisos");
+                ui.checkbox(&mut b.monitor, "Monitor");
+                ui.checkbox(&mut b.ajustes, "Ajustes");
+            });
+            ui.weak("Lo que ocultes se sigue abriendo con su atajo o con la paleta de comandos.");
+        });
+    }
+
+    fn elegir_vistas(&mut self, ui: &mut egui::Ui) {
+        let vistas = &mut self.borrador.vistas_laterales;
+        let ocultas = VistaLateral::TODAS
+            .into_iter()
+            .filter(|v| !vistas.contains(v));
+        // Las visibles, en su orden, y después las ocultas.
+        let filas: Vec<(VistaLateral, Option<usize>)> = vistas
+            .iter()
+            .enumerate()
+            .map(|(i, v)| (*v, Some(i)))
+            .chain(ocultas.map(|v| (v, None)))
+            .collect();
+        let total = vistas.len();
+        ui.vertical(|ui| {
+            for (vista, lugar) in filas {
+                ui.horizontal(|ui| {
+                    let subir = Boton::nuevo(iconos::ARROW_UP, "Subir")
+                        .angosto(true)
+                        .puede(lugar.is_some_and(|i| i > 0));
+                    if subir.mostrar(ui).clicked()
+                        && let Some(i) = lugar
+                    {
+                        vistas.swap(i, i - 1);
+                    }
+                    let bajar = Boton::nuevo(iconos::ARROW_DOWN, "Bajar")
+                        .angosto(true)
+                        .puede(lugar.is_some_and(|i| i + 1 < total));
+                    if bajar.mostrar(ui).clicked()
+                        && let Some(i) = lugar
+                    {
+                        vistas.swap(i, i + 1);
+                    }
+                    let mut visible = lugar.is_some();
+                    // Siempre queda una.
+                    let puede = !visible || total > 1;
+                    let casilla = egui::Checkbox::new(&mut visible, vista.nombre());
+                    if ui.add_enabled(puede, casilla).changed() {
+                        match lugar {
+                            Some(i) => {
+                                vistas.remove(i);
+                            }
+                            None => vistas.push(vista),
+                        }
+                    }
+                });
+            }
         });
     }
 
@@ -1279,7 +1377,7 @@ impl Ajustes {
         let claro = self.esquema_claro(ui);
         let (fondo, texto, _, ansi) = super::tema::colores_base(&self.borrador.esquema, claro);
         let colores = &mut self.borrador.colores;
-        egui::CollapsingHeader::new("Colores propios")
+        let propios = egui::CollapsingHeader::new("Colores propios")
             .default_open(!colores_vacios(colores))
             .show(ui, |ui| {
                 ui.weak(
@@ -1347,6 +1445,7 @@ impl Ajustes {
                     };
                 }
             });
+        marcar(ui, "Colores propios", propios.header_response.rect);
     }
 
     fn terminal(&mut self, ui: &mut egui::Ui) {
@@ -1356,7 +1455,7 @@ impl Ajustes {
             .num_columns(2)
             .spacing([24.0, 12.0])
             .show(ui, |ui| {
-                ui.label("Pestañas nuevas");
+                etiqueta(ui, "Pestañas nuevas");
                 ui.checkbox(
                     &mut self.borrador.misma_carpeta,
                     "Empezar en la carpeta de la pestaña actual",
@@ -1364,14 +1463,14 @@ impl Ajustes {
                 .on_hover_text("Sin marcar, empiezan en tu carpeta personal");
                 ui.end_row();
 
-                ui.label("Integración con el shell");
+                etiqueta(ui, "Integración con el shell");
                 ui.checkbox(
                     &mut self.borrador.integracion_shell,
                     "Mostrar la carpeta actual y marcar cada comando (PowerShell y cmd)",
                 );
                 ui.end_row();
 
-                ui.label("Líneas de historial");
+                etiqueta(ui, "Líneas de historial");
                 ui.add(
                     egui::DragValue::new(&mut self.borrador.lineas_historial)
                         .range(0..=MAX_HISTORIAL)
@@ -1379,7 +1478,7 @@ impl Ajustes {
                 );
                 ui.end_row();
 
-                ui.label("Al cambiar el ancho");
+                etiqueta(ui, "Al cambiar el ancho");
                 ui.checkbox(
                     &mut self.borrador.reflujo_lineas,
                     "Volver a repartir las líneas largas",
@@ -1414,7 +1513,7 @@ impl Ajustes {
             .spacing([24.0, 12.0])
             .show(ui, |ui| {
                 let b = &mut self.borrador;
-                ui.label("Al abrir Krust");
+                etiqueta(ui, "Al abrir Krust");
                 ui.vertical(|ui| {
                     ui.checkbox(
                         &mut b.restaurar_sesion,
@@ -1424,7 +1523,7 @@ impl Ajustes {
                 });
                 ui.end_row();
 
-                ui.label("Abrir perfiles con");
+                etiqueta(ui, "Abrir perfiles con");
                 ui.horizontal(|ui| {
                     for (valor, nombre) in [
                         (AbrirPerfiles::UnClic, "Un clic"),
@@ -1436,7 +1535,7 @@ impl Ajustes {
                 });
                 ui.end_row();
 
-                ui.label("Al cerrar");
+                etiqueta(ui, "Al cerrar");
                 ui.vertical(|ui| {
                     ui.checkbox(
                         &mut b.confirmar_cierre,
@@ -1456,14 +1555,14 @@ impl Ajustes {
                 });
                 ui.end_row();
 
-                ui.label("Portapapeles");
+                etiqueta(ui, "Portapapeles");
                 ui.checkbox(
                     &mut b.permitir_osc52,
                     "Permitir que el programa del panel activo copie, también por SSH (OSC 52)",
                 );
                 ui.end_row();
 
-                ui.label("Avisos");
+                etiqueta(ui, "Avisos");
                 ui.vertical(|ui| {
                     ui.checkbox(
                         &mut b.avisos,
@@ -1488,22 +1587,22 @@ impl Ajustes {
                 });
                 ui.end_row();
 
-                ui.label("Pegar comandos");
+                etiqueta(ui, "Pegar comandos");
                 ui.checkbox(&mut b.revisar_pegado, "Preguntar si parecen peligrosos");
                 ui.end_row();
 
-                ui.label("Programas lanzados");
+                etiqueta(ui, "Programas lanzados");
                 ui.checkbox(&mut b.vigilar_procesos, "Avisar si parecen peligrosos");
                 ui.end_row();
 
-                ui.label("Ctrl+clic en un archivo");
+                etiqueta(ui, "Ctrl+clic en un archivo");
                 ui.checkbox(
                     &mut b.visor,
                     "Ver el texto y las imágenes en un panel de Krust",
                 );
                 ui.end_row();
 
-                ui.label("Editor");
+                etiqueta(ui, "Editor");
                 ui.vertical(|ui| {
                     let editores = self
                         .editores
@@ -1565,7 +1664,7 @@ impl Ajustes {
             .num_columns(2)
             .spacing([24.0, 12.0])
             .show(ui, |ui| {
-                ui.label("Perfil predeterminado");
+                etiqueta(ui, "Perfil predeterminado");
                 egui::ComboBox::from_id_salt("perfil")
                     .width(ANCHO)
                     .selected_text(&self.predeterminado)
@@ -1580,7 +1679,7 @@ impl Ajustes {
                     });
                 ui.end_row();
 
-                ui.label("Shell personalizado");
+                etiqueta(ui, "Shell personalizado");
                 ui.vertical(|ui| {
                     ui.add(
                         tema::campo(&mut self.borrador.shell)
@@ -1598,7 +1697,7 @@ impl Ajustes {
                 });
                 ui.end_row();
 
-                ui.label("Servidores SSH");
+                etiqueta(ui, "Servidores SSH");
                 ui.checkbox(
                     &mut self.borrador.ssh_desde_config,
                     "Ofrecer los de ~/.ssh/config como perfiles",
@@ -1611,7 +1710,7 @@ impl Ajustes {
             b.ssh_desde_config = d.ssh_desde_config;
         });
         ui.add_space(16.0);
-        ui.heading("De este equipo");
+        titulo(ui, "De este equipo");
         ui.add_space(4.0);
         ui.weak("Se detectan solos. Sin marcar, no salen en los menús.");
         ui.add_space(4.0);
@@ -1756,7 +1855,7 @@ impl Ajustes {
     }
 
     fn perfiles_propios(&mut self, ui: &mut egui::Ui) -> Option<super::servidores::Orden> {
-        ui.heading("Tuyos");
+        titulo(ui, "Tuyos");
         ui.add_space(4.0);
         let indices: Vec<usize> = (0..self.claves.len())
             .filter(|i| self.es_propio(*i))
@@ -1890,7 +1989,7 @@ impl Ajustes {
     }
 
     fn atajos(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Atajos de teclado");
+        titulo(ui, "Atajos de teclado");
         ui.add_space(4.0);
         ui.weak("Haz clic en un atajo y pulsa la combinación nueva. Escape cancela.");
         ui.add_space(8.0);
@@ -2046,8 +2145,9 @@ impl Ajustes {
         let mut resultado = None;
         ui.heading("Avanzado");
         ui.add_space(8.0);
+        etiqueta(ui, "Archivo de configuración");
         if let Some(ruta) = Configuracion::ruta() {
-            ui.label(format!("Archivo: {}", ruta.display()));
+            ui.weak(ruta.display().to_string());
         }
         ui.horizontal(|ui| {
             if Boton::nuevo(iconos::ARROW_SQUARE_OUT, "Abrir config.toml")
@@ -2066,7 +2166,7 @@ impl Ajustes {
         });
         ui.weak("Con esta pestaña abierta, lo que guardes en el archivo se aplica solo.");
         ui.add_space(16.0);
-        ui.heading("Actualizaciones");
+        titulo(ui, "Actualizaciones");
         ui.add_space(4.0);
         ui.checkbox(
             &mut self.borrador.buscar_actualizaciones,

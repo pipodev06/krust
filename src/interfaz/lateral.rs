@@ -20,17 +20,10 @@ use super::git;
 use super::servidores;
 use super::tema::{self, Paleta};
 use crate::configuracion::servidores::{Servidor, nombre_de_llave};
-use crate::configuracion::{AbrirPerfiles, Conexion, Configuracion, Perfil, ssh};
+use crate::configuracion::{
+    AbrirPerfiles, Conexion, Configuracion, Perfil, VistaLateral as Vista, ssh,
+};
 use crate::terminal::grilla::Grilla;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Vista {
-    Sesiones,
-    Agentes,
-    Archivos,
-    Git,
-    Perfiles,
-}
 
 /// Si un servidor SSH responde.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -160,6 +153,8 @@ pub enum Salida {
 pub struct Lateral {
     pub visible: bool,
     vista: Vista,
+    /// La abrió otra parte de Krust: se ve aunque el usuario la haya ocultado.
+    de_paso: bool,
     pub explorador: Explorador,
     alcance: Arc<Mutex<HashMap<String, Alcance>>>,
     sondeado: HashMap<String, Instant>,
@@ -214,6 +209,7 @@ impl Lateral {
         Self {
             visible,
             vista: Vista::Sesiones,
+            de_paso: false,
             explorador: Explorador::default(),
             alcance: Arc::new(Mutex::new(HashMap::new())),
             sondeado: HashMap::new(),
@@ -263,7 +259,7 @@ impl Lateral {
         let mut salida = None;
         ui.add_space(6.0);
         let esperan = filas.iter().chain(otras).any(FilaSesion::te_espera);
-        self.elegir_vista(ui, paleta, esperan);
+        self.elegir_vista(ui, paleta, esperan, &configuracion.vistas_laterales);
         ui.separator();
         egui::ScrollArea::vertical()
             .id_salt(self.vista as u8)
@@ -301,26 +297,30 @@ impl Lateral {
     /// Botones de las vistas, siempre en una fila que ocupa todo el ancho, con una línea entre ellos.
     /// Si no caben, solo la activa lleva texto.
     /// `esperan`: algún agente te espera.
-    fn elegir_vista(&mut self, ui: &mut egui::Ui, paleta: &Paleta, esperan: bool) {
+    fn elegir_vista(
+        &mut self,
+        ui: &mut egui::Ui,
+        paleta: &Paleta,
+        esperan: bool,
+        visibles: &[Vista],
+    ) {
         let alto = ui.spacing().interact_size.y;
         let f = tema::escala(ui);
-        /// Las cuatro que hay entre los cinco botones.
-        const SEPARACIONES: f32 = 16.0;
-        let vistas = [
-            (
-                Vista::Sesiones,
-                egui_phosphor::regular::TREE_STRUCTURE,
-                "Sesiones",
-            ),
-            (Vista::Agentes, egui_phosphor::regular::SPARKLE, "Agentes"),
-            (
-                Vista::Archivos,
-                egui_phosphor::regular::FILE_CODE,
-                "Archivos",
-            ),
-            (Vista::Git, egui_phosphor::regular::GIT_BRANCH, "Git"),
-            (Vista::Perfiles, egui_phosphor::regular::GLOBE, "Perfiles"),
-        ];
+        let mut vistas: Vec<Vista> = visibles.to_vec();
+        if !vistas.contains(&self.vista) {
+            if self.de_paso {
+                vistas.push(self.vista);
+            } else {
+                self.vista = vistas.first().copied().unwrap_or(Vista::Sesiones);
+            }
+        }
+        let vistas: Vec<_> = vistas
+            .into_iter()
+            .map(|vista| (vista, icono_de(vista), vista.nombre()))
+            .collect();
+        let cuantas = vistas.len() as f32;
+        // Las que hay entre los botones.
+        let separaciones = 4.0 * (cuantas - 1.0);
         let anchos: Vec<f32> = vistas
             .iter()
             .map(|(_, _, nombre)| {
@@ -331,7 +331,7 @@ impl Lateral {
             })
             .collect();
         let ancho_total = ui.available_width();
-        let todas = anchos.iter().sum::<f32>() + SEPARACIONES <= ancho_total;
+        let todas = anchos.iter().sum::<f32>() + separaciones <= ancho_total;
         // En un panel angosto los demás botones se estrechan, y si aun así no caben, ninguno lleva
         // texto: si la fila midiera más que el panel, quedaría un hueco junto a la terminal.
         let de_la_activa = vistas
@@ -339,16 +339,16 @@ impl Lateral {
             .zip(&anchos)
             .find(|((vista, ..), _)| *vista == self.vista)
             .map_or(0.0, |(_, ancho)| *ancho);
-        let resto = (ancho_total - de_la_activa - SEPARACIONES) / 4.0;
+        let resto = (ancho_total - de_la_activa - separaciones) / (cuantas - 1.0).max(1.0);
         let texto_en_activa = resto >= 26.0;
         let de_icono = if texto_en_activa {
             resto
         } else {
-            ((ancho_total - SEPARACIONES) / 5.0).max(20.0)
+            ((ancho_total - separaciones) / cuantas).max(20.0)
         };
         // Lo que sobra se reparte: cada botón queda centrado en su parte.
         let sobra = if todas {
-            (ancho_total - SEPARACIONES - anchos.iter().sum::<f32>()) / 5.0
+            (ancho_total - separaciones - anchos.iter().sum::<f32>()) / cuantas
         } else {
             0.0
         };
@@ -423,6 +423,7 @@ impl Lateral {
                 };
                 if resp.clicked() {
                     self.vista = vista;
+                    self.de_paso = false;
                 }
             }
         });
@@ -775,6 +776,7 @@ impl Lateral {
     pub fn ver_agentes(&mut self) {
         self.visible = true;
         self.vista = Vista::Agentes;
+        self.de_paso = true;
     }
 
     /// Bandeja: los agentes de todas las ventanas, primero los que te esperan, y los cambios del
@@ -1114,6 +1116,17 @@ impl Lateral {
         let del_equipo = detectados.iter().any(|p| p.nombre == perfil.nombre);
         self.menu_de = Some((perfil.nombre.clone(), del_equipo));
         del_equipo
+    }
+}
+
+fn icono_de(vista: Vista) -> &'static str {
+    use egui_phosphor::regular as iconos;
+    match vista {
+        Vista::Sesiones => iconos::TREE_STRUCTURE,
+        Vista::Agentes => iconos::SPARKLE,
+        Vista::Archivos => iconos::FILE_CODE,
+        Vista::Git => iconos::GIT_BRANCH,
+        Vista::Perfiles => iconos::GLOBE,
     }
 }
 

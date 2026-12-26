@@ -3,6 +3,7 @@
 use eframe::egui;
 
 use super::atajos::Orden;
+use super::buscar_ajuste::Opcion;
 use super::tema;
 
 /// Lo que se ejecuta al elegir una entrada.
@@ -16,10 +17,16 @@ pub enum Accion {
     GuardarProyecto,
     AbrirProyecto(String),
     QuitarProyecto(String),
+    /// Ir a la pestaña abierta con ese identificador.
+    IrAPestana(usize),
+    /// Una opción de Ajustes.
+    Ajuste(&'static Opcion),
 }
 
 pub struct Entrada {
     pub etiqueta: String,
+    /// Otras palabras con las que se encuentra. No se ven.
+    pub claves: &'static str,
     pub atajo: String,
     pub accion: Accion,
 }
@@ -52,19 +59,28 @@ fn normalizar(texto: &str) -> String {
         .collect()
 }
 
-/// Posiciones de las entradas que contienen todas las palabras del filtro.
+/// Si el texto contiene todas las palabras del filtro.
+pub fn coincide(texto: &str, filtro: &str) -> bool {
+    let texto = normalizar(texto);
+    normalizar(filtro)
+        .split_whitespace()
+        .all(|palabra| texto.contains(palabra))
+}
+
+/// Posiciones de las entradas que coinciden. Las que solo lo hacen por sus otras palabras van
+/// después.
 fn filtrar(entradas: &[Entrada], filtro: &str) -> Vec<usize> {
-    let filtro = normalizar(filtro);
-    let palabras: Vec<&str> = filtro.split_whitespace().collect();
-    entradas
+    let mut visibles: Vec<(bool, usize)> = entradas
         .iter()
         .enumerate()
-        .filter(|(_, e)| {
-            let nombre = normalizar(&e.etiqueta);
-            palabras.iter().all(|p| nombre.contains(p))
+        .filter_map(|(i, e)| {
+            let por_nombre = coincide(&e.etiqueta, filtro);
+            let texto = format!("{} {}", e.etiqueta, e.claves);
+            (por_nombre || coincide(&texto, filtro)).then_some((!por_nombre, i))
         })
-        .map(|(i, _)| i)
-        .collect()
+        .collect();
+    visibles.sort_unstable();
+    visibles.into_iter().map(|(_, i)| i).collect()
 }
 
 impl Paleta {
@@ -112,7 +128,7 @@ impl Paleta {
             .show(ctx, |ui| {
                 let campo = ui.add(
                     tema::campo(&mut self.filtro)
-                        .hint_text("Escribe un comando…")
+                        .hint_text("Buscar comandos, ajustes, pestañas y servidores…")
                         .desired_width(f32::INFINITY),
                 );
                 campo.request_focus();
@@ -121,7 +137,7 @@ impl Paleta {
                 }
                 ui.add_space(4.0);
                 if visibles.is_empty() {
-                    ui.weak("Ningún comando coincide.");
+                    ui.weak("Nada coincide.");
                 }
                 egui::ScrollArea::vertical()
                     .max_height(320.0)
@@ -160,6 +176,7 @@ mod pruebas {
     fn entrada(etiqueta: &str) -> Entrada {
         Entrada {
             etiqueta: etiqueta.to_owned(),
+            claves: "",
             atajo: String::new(),
             accion: Accion::AbrirConfiguracion,
         }
@@ -176,5 +193,12 @@ mod pruebas {
         assert_eq!(filtrar(&entradas, "derecha mover"), [2]);
         assert_eq!(filtrar(&entradas, ""), [0, 1, 2]);
         assert!(filtrar(&entradas, "zzz").is_empty());
+
+        let con_claves = Entrada {
+            claves: "panel",
+            ..entrada("Otra cosa")
+        };
+        let entradas = [con_claves, entrada("Cerrar el panel")];
+        assert_eq!(filtrar(&entradas, "panel"), [1, 0]);
     }
 }
