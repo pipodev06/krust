@@ -2,7 +2,7 @@
 
 Uso: python instalador/publicar.py 0.2.0 [archivo con las novedades]
 
-Antes hay que subir la etiqueta v0.2.0 y esperar a que termine el flujo «Instalador». Solo firma si
+Antes hay que subir la etiqueta v0.2.0; si el flujo «Instalador» no terminó, lo espera. Solo firma si
 GitHub certifica que el archivo salió de ese flujo y de esa etiqueta. Necesita `gh` con la sesión
 iniciada y `rsign` (cargo install rsign2). La llave privada se lee de
 ~/.krust/krust.key, o de donde indique KRUST_LLAVE, y nunca sale de este equipo.
@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 CARPETA = Path(__file__).resolve().parent
@@ -113,6 +114,37 @@ def firmar_en_windows(orden: list[str], clave: str) -> bool:
         kernel32.CloseHandle(consola)
 
 
+def esperar_instalador(etiqueta: str, espera: float = 90) -> str | None:
+    """El flujo que generó el instalador de esa etiqueta, cuando termine bien.
+
+    Recién subida la etiqueta, GitHub tarda unos segundos en crear el flujo: se le da `espera`.
+    """
+    limite = time.monotonic() + espera
+    while True:
+        flujos = json.loads(
+            leer(
+                *["gh", "run", "list", "--repo", REPOSITORIO],
+                *["--workflow", "instalador.yml", "--branch", etiqueta, "--limit", "1"],
+                *["--json", "databaseId,status,conclusion"],
+            )
+        )
+        if flujos:
+            break
+        if time.monotonic() >= limite:
+            return None
+        time.sleep(5)
+    flujo = str(flujos[0]["databaseId"])
+    if flujos[0]["status"] == "completed":
+        return flujo if flujos[0]["conclusion"] == "success" else None
+    print("GitHub está generando el instalador (unos 6 minutos)…", flush=True)
+    seguido = subprocess.run(
+        ["gh", "run", "watch", flujo, "--repo", REPOSITORIO]
+        + ["--exit-status", "--interval", "15"],
+        check=False,
+    )
+    return flujo if seguido.returncode == 0 else None
+
+
 def main() -> int:
     if len(sys.argv) not in (2, 3) or not re.fullmatch(r"\d+\.\d+\.\d+", sys.argv[1]):
         print(__doc__, file=sys.stderr)
@@ -136,28 +168,14 @@ def main() -> int:
         print("\n".join(faltan), file=sys.stderr)
         return 1
 
-    flujos = json.loads(
-        leer(
-            *[
-                "gh",
-                "run",
-                "list",
-                "--repo",
-                REPOSITORIO,
-                "--workflow",
-                "instalador.yml",
-            ],
-            *["--branch", etiqueta, "--status", "success", "--limit", "1"],
-            *["--json", "databaseId"],
-        )
-    )
-    if not flujos:
+    flujo = esperar_instalador(etiqueta)
+    if flujo is None:
         print(f"No hay un instalador terminado para {etiqueta}.", file=sys.stderr)
         return 1
 
     with tempfile.TemporaryDirectory() as temporal:
         subprocess.run(
-            ["gh", "run", "download", str(flujos[0]["databaseId"])]
+            ["gh", "run", "download", flujo]
             + ["--repo", REPOSITORIO, "--name", "instalador", "--dir", temporal],
             check=True,
         )

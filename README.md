@@ -89,6 +89,7 @@ En el Explorador: clic derecho en una carpeta, «Mostrar más opciones», «Abri
 | <kbd>Ctrl</kbd>+<kbd>Mayús</kbd>+<kbd>P</kbd> | Paleta con todos los comandos |
 | <kbd>Ctrl</kbd>+<kbd>Mayús</kbd>+<kbd>B</kbd> | Panel lateral |
 | <kbd>Ctrl</kbd>+<kbd>Mayús</kbd>+<kbd>M</kbd> | Monitor de CPU y memoria |
+| <kbd>Ctrl</kbd>+<kbd>Mayús</kbd>+<kbd>L</kbd> | Usar el teclado en el panel lateral |
 | <kbd>Ctrl</kbd>+<kbd>Mayús</kbd>+<kbd>Intro</kbd> / <kbd>W</kbd> | Nueva pestaña / cerrar panel |
 | <kbd>Ctrl</kbd>+<kbd>Mayús</kbd>+<kbd>T</kbd> | Reabrir la última pestaña cerrada |
 | <kbd>Ctrl</kbd>+<kbd>Mayús</kbd>+<kbd>D</kbd> / <kbd>E</kbd> | Dividir a la derecha / abajo |
