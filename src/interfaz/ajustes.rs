@@ -21,7 +21,8 @@ use super::vista_terminal::indexado;
 use crate::actualizaciones::{self, Estado, Version};
 use crate::configuracion::{
     AbrirPerfiles, AnchoPestanas, Botones, Colores, Conexion, Configuracion, INSTALAR_POWERSHELL,
-    Indicadores, PERSONALIZADO, Perfil, TamanoInterfaz, Tema, falta_powershell_7,
+    Indicadores, MAX_AVISO, MAX_HISTORIAL, PERSONALIZADO, Perfil, TamanoInterfaz, Tema,
+    falta_powershell_7,
 };
 use crate::terminal::grilla::FormaCursor;
 
@@ -1398,7 +1399,7 @@ impl Ajustes {
                 ui.label("Líneas de historial");
                 ui.add(
                     egui::DragValue::new(&mut self.borrador.lineas_historial)
-                        .range(0..=1_000_000)
+                        .range(0..=MAX_HISTORIAL)
                         .speed(100),
                 );
                 ui.end_row();
@@ -1499,15 +1500,16 @@ impl Ajustes {
                         "Notificar cuando un agente termina o pide permiso y Krust está detrás",
                     );
                     ui.horizontal(|ui| {
-                        ui.add_enabled_ui(b.avisos, |ui| {
-                            ui.label("También los comandos de más de");
-                            ui.add(
-                                egui::DragValue::new(&mut b.aviso_de_comando)
-                                    .range(0..=86_400)
-                                    .suffix(" s"),
-                            )
-                            .on_hover_text("Con 0 no se avisa de los comandos");
-                        });
+                        ui.label("Avisar de los comandos de más de");
+                        ui.add(
+                            egui::DragValue::new(&mut b.aviso_de_comando)
+                                .range(0..=MAX_AVISO)
+                                .suffix(" s"),
+                        )
+                        .on_hover_text(
+                            "Quedan en la campana y, con la casilla de arriba, también se notifican. \
+                             Con 0 no se avisa.",
+                        );
                     });
                     probar = Boton::nuevo(iconos::BELL, "Probar notificación")
                         .ayuda("Si no aparece, revisa el modo No interrumpir del sistema")
@@ -2079,6 +2081,9 @@ impl Ajustes {
                     resultado = Some(Resultado::Actualizar);
                 }
             }
+        });
+        self.restablecer(ui, |b, d| {
+            b.buscar_actualizaciones = d.buscar_actualizaciones
         });
         resultado
     }

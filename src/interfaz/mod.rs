@@ -33,7 +33,7 @@ pub mod tema;
 mod ventanas;
 mod visor;
 pub use atajos::validar as validar_atajos;
-pub use tema::es_color_valido;
+pub use tema::{es_color_valido, es_esquema};
 pub use ventanas::{Ventanas, base_de_ventana};
 mod vista_terminal;
 
@@ -2530,7 +2530,11 @@ impl AplicacionKrust {
                     .scroll_source(egui::scroll_area::ScrollSource::MOUSE_WHEEL)
                     .show(ui, |ui| {
                         for (i, titulo) in titulos.iter().enumerate() {
-                            let recortado: String = titulo.chars().take(24).collect();
+                            let mut recortado: String = titulo.chars().take(24).collect();
+                            let mut cortado = recortado.len() < titulo.len();
+                            if cortado {
+                                recortado.push('…');
+                            }
                             let activa = i == self.activa;
                             let tinte = self.pestanas[i]
                                 .especial
@@ -2652,9 +2656,15 @@ impl AplicacionKrust {
                                 ui.painter().rect_filled(franja, 1.5, c);
                             }
                             // El título no pasa del botón de cerrar, aunque la pestaña sea fija y estrecha.
+                            // Las de Krust no llevan el punto de actividad.
+                            let final_libre = if self.pestanas[i].especial.is_some() {
+                                26.0
+                            } else {
+                                44.0
+                            };
                             let zona_titulo = egui::Rect::from_min_max(
                                 rect.min,
-                                egui::pos2(rect.max.x - 44.0, rect.max.y),
+                                egui::pos2(rect.max.x - final_libre, rect.max.y),
                             );
                             if en_edicion {
                                 let zona = egui::Rect::from_min_max(
@@ -2676,6 +2686,16 @@ impl AplicacionKrust {
                                     }
                                 }
                             } else {
+                                let libre = zona_titulo.width() - 8.0;
+                                let galeria = if galeria.size().x > libre {
+                                    cortado = true;
+                                    arbol_git::recortado(ui, titulo, 13.0, color, libre)
+                                } else {
+                                    galeria
+                                };
+                                if cortado {
+                                    resp.clone().on_hover_text(titulo);
+                                }
                                 ui.painter().with_clip_rect(zona_titulo).galley(
                                     egui::pos2(
                                         rect.min.x + 8.0,

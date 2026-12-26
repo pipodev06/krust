@@ -404,6 +404,10 @@ impl Default for Configuracion {
     }
 }
 
+/// Límites que comparten el archivo y la pantalla de Ajustes.
+pub const MAX_HISTORIAL: usize = 1_000_000;
+pub const MAX_AVISO: u32 = 86_400;
+
 const PLANTILLA: &str = "\
 # Configuración de Krust. Los cambios se aplican al volver a abrir la aplicación, o enseguida
 # si está abierta la pestaña de Ajustes.
@@ -527,6 +531,18 @@ usar_starship = true
 
 # Líneas de historial que se conservan
 lineas_historial = 10000
+
+# Color de las pestañas propias de Krust. Vacío: como las demás
+# [colores_pestanas]
+# ajustes = \"#9b6bff\"
+# monitor = \"#14b8a6\"
+# avisos = \"#e85a9b\"
+
+# Colores que se aplican encima del esquema. «ansi» lleva los 16 de la terminal, o ninguno
+# [colores]
+# fondo = \"#0e121b\"
+# texto = \"#e8ebf2\"
+# primario = \"#7d97ff\"
 ";
 
 /// Si el archivo actual tiene un error, lo que se va a guardar parte de los valores por defecto:
@@ -674,6 +690,13 @@ impl Configuracion {
         configuracion.margen = configuracion.margen.clamp(0.0, 64.0);
         configuracion.interlineado = configuracion.interlineado.clamp(1.0, 2.5);
         configuracion.ancho_pestana = configuracion.ancho_pestana.clamp(80.0, 400.0);
+        configuracion.lineas_historial = configuracion.lineas_historial.min(MAX_HISTORIAL);
+        configuracion.aviso_de_comando = configuracion.aviso_de_comando.min(MAX_AVISO);
+        // Uno que no existe se veía como «krust», pero Ajustes creía que fijaba el tema.
+        configuracion.esquema = configuracion.esquema.trim().to_lowercase();
+        if !crate::interfaz::es_esquema(&configuracion.esquema) {
+            configuracion.esquema = "krust".to_owned();
+        }
         configuracion.prompt.completar();
         // Antes, tener perfiles propios quitaba los detectados.
         let antigua = !configuracion.perfiles.is_empty()
@@ -841,6 +864,14 @@ mod pruebas {
         let c = Configuracion::desde_texto("tema = \"claro\"").unwrap();
         assert_eq!(c.tema, Tema::Claro);
         assert_eq!(c.tamano_fuente, 14.0);
+    }
+
+    #[test]
+    fn el_esquema_se_reconoce_sin_importar_mayusculas() {
+        let c = Configuracion::desde_texto("esquema = \"Dracula\"").unwrap();
+        assert_eq!(c.esquema, "dracula");
+        let c = Configuracion::desde_texto("esquema = \"dracul\"").unwrap();
+        assert_eq!(c.esquema, "krust");
     }
 
     #[test]

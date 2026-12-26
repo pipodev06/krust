@@ -119,6 +119,10 @@ impl Ajustes {
             ui.weak("Solo cambia Krust, en las pestañas nuevas. Fuera de Krust manda tu $PROFILE.");
             self.abrir_starship_toml(ui);
         }
+        self.restablecer(ui, |b, d| {
+            b.usar_starship = d.usar_starship;
+            b.prompt = d.prompt;
+        });
         ui.add_space(16.0);
         egui::CollapsingHeader::new("Instalar Starship")
             .default_open(!self.starship[0])
@@ -228,12 +232,6 @@ impl Ajustes {
             prompt.piezas.swap(de, a);
         }
         ui.weak("Git, el lenguaje y la duración solo salen cuando hay algo que mostrar.");
-        self.restablecer(ui, |b, d| {
-            b.prompt = Prompt {
-                activo: b.prompt.activo,
-                ..d.prompt
-            };
-        });
     }
 
     /// Cómo quedaría, con la fuente y los colores de la terminal.

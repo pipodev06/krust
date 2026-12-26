@@ -120,13 +120,9 @@ pub fn repartir(commits: &[Commit]) -> Vec<Fila> {
 }
 
 fn color_de_rama(paleta: &Paleta, n: usize) -> egui::Color32 {
-    let colores = [
-        paleta.primario,
-        paleta.exito,
-        paleta.advertencia,
-        paleta.info,
-        paleta.peligro,
-    ];
+    // Sin verde, ámbar ni rojo: parecería que la rama está bien o mal.
+    let ansi = |n: usize| paleta.ansi16.map_or(paleta.info, |tabla| tabla[n]);
+    let colores = [paleta.primario, ansi(5), ansi(6), paleta.texto_tenue];
     colores[n % colores.len()]
 }
 

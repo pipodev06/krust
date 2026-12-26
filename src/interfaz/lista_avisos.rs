@@ -62,7 +62,7 @@ impl ListaDeAvisos {
             rect.center(),
             egui::Align2::CENTER_CENTER,
             egui_phosphor::regular::BELL,
-            egui::FontId::proportional(16.0),
+            tema::letra(ui, 16.0),
             paleta.texto_tenue,
         );
         if avisos::hay_sin_ver() {

@@ -216,6 +216,10 @@ const ESQUEMAS: [Esquema; 6] = [
 ];
 
 /// Nombres de los esquemas disponibles; «krust» es el propio, con tema claro y oscuro.
+pub fn es_esquema(nombre: &str) -> bool {
+    nombres_de_esquemas().contains(&nombre)
+}
+
 pub fn nombres_de_esquemas() -> Vec<&'static str> {
     std::iter::once("krust")
         .chain(ESQUEMAS.iter().map(|e| e.nombre))
@@ -246,22 +250,27 @@ fn paleta_de(esquema: &Esquema) -> Paleta {
         hex(esquema.primario),
     );
     let ansi: [Color32; 16] = esquema.ansi.map(hex);
-    Paleta {
+    let superficie = mezclar(fondo, texto, 0.05);
+    // Los colores de un esquema son para la terminal: en la interfaz, algunos no se leen.
+    let visible = |color| legible(color, &[fondo, superficie]);
+    let mut paleta = Paleta {
         fondo,
-        superficie: mezclar(fondo, texto, 0.05),
+        superficie,
         superficie_2: mezclar(fondo, texto, 0.10),
         borde: mezclar(fondo, texto, 0.20),
         texto,
-        texto_tenue: mezclar(texto, fondo, 0.40),
+        texto_tenue: visible(mezclar(texto, fondo, 0.40)),
         primario,
         primario_contraste: fondo,
         primario_suave: mezclar(fondo, primario, 0.25),
-        exito: ansi[2],
-        advertencia: ansi[3],
-        peligro: ansi[1],
-        info: ansi[6],
+        exito: visible(ansi[2]),
+        advertencia: visible(ansi[3]),
+        peligro: visible(ansi[1]),
+        info: visible(ansi[6]),
         ansi16: Some(ansi),
-    }
+    };
+    poner_acento(&mut paleta, primario);
+    paleta
 }
 
 pub fn color_de_texto(texto: &str) -> Option<Color32> {
@@ -352,7 +361,9 @@ fn legible(color: Color32, fondos: &[Color32]) -> Color32 {
 /// Cambia el acento y lo que sale de él. Un mismo color no se lee en claro y en oscuro: cada tema
 /// usa el tono más cercano que sí.
 fn poner_acento(paleta: &mut Paleta, color: Color32) {
-    let color = legible(color, &[paleta.fondo, paleta.superficie]);
+    // El tercero es, más o menos, el fondo de lo seleccionado: sin contarlo, quedaría sin fondo.
+    let suave = mezclar(paleta.superficie, color, 0.2);
+    let color = legible(color, &[paleta.fondo, paleta.superficie, suave]);
     paleta.primario = color;
     paleta.primario_suave = [0.25, 0.2, 0.15, 0.1, 0.05]
         .map(|t| mezclar(paleta.superficie, color, t))
@@ -432,6 +443,7 @@ fn visuales(paleta: &Paleta, base: Visuals) -> Visuals {
     v.selection.bg_fill = paleta.primario_suave;
     v.selection.stroke = Stroke::new(1.0, paleta.primario);
     v.hyperlink_color = paleta.primario;
+    v.weak_text_color = Some(paleta.texto_tenue);
     v.warn_fg_color = paleta.advertencia;
     v.error_fg_color = paleta.peligro;
     // Fijo: con parpadeo y pegado al texto de ayuda de un campo vacío, no se encuentra.
@@ -596,6 +608,19 @@ mod pruebas {
         paletas.extend([clonar(&PALETA_OSCURA), clonar(&PALETA_CLARA)]);
         let sueltos = ["#000000", "#ffffff", "#808080", "#ffff00", "#0000ff"];
         for base in &paletas {
+            let p = base;
+            for color in [
+                p.primario,
+                p.texto_tenue,
+                p.exito,
+                p.advertencia,
+                p.peligro,
+                p.info,
+            ] {
+                for fondo in [p.fondo, p.superficie] {
+                    assert!(contraste(color, fondo) >= 4.4, "{color:?} {fondo:?}");
+                }
+            }
             for color in ACENTOS.iter().map(|a| a.1).chain(sueltos) {
                 let mut p = clonar(base);
                 poner_acento(&mut p, color_de_texto(color).unwrap());
