@@ -67,6 +67,11 @@ impl Destino {
         let (mut opciones, mut destino) = (Vec::new(), None);
         let mut argumentos = argumentos.iter();
         while let Some(argumento) = argumentos.next() {
+            if argumento == "--" {
+                // Desde aquí `ssh` ya no lee opciones: lo que las parezca es parte de la orden.
+                destino = destino.or_else(|| argumentos.next().cloned());
+                break;
+            }
             let Some(letras) = argumento.strip_prefix('-').filter(|l| !l.is_empty()) else {
                 if destino.is_some() {
                     // Lo que sigue es una orden para el servidor.
@@ -93,6 +98,10 @@ impl Destino {
                 } else {
                     pegado.to_owned()
                 };
+                if letra == 'F' && !(valor == "none" || es_absoluta(&valor)) {
+                    // Es relativa a la carpeta del shell: desde la de Krust sería otro archivo.
+                    return None;
+                }
                 if se_repite {
                     opciones.extend([format!("-{letra}"), valor]);
                 }
@@ -102,11 +111,11 @@ impl Destino {
         Some(Self {
             programa: programa.to_owned(),
             opciones,
-            destino: destino?,
+            destino: destino.filter(|d| !d.starts_with('-'))?,
         })
     }
 
-    /// Copia el archivo y devuelve su ruta en el servidor, lista para escribirla en un shell.
+    /// Copia el archivo y devuelve su ruta en el servidor.
     pub fn enviar(&self, archivo: &Path, avance: &Avance) -> Result<String, String> {
         let nombre = nombre_seguro(archivo);
         let no_se_lee = |e: std::io::Error| format!("No se pudo leer {}: {e}", archivo.display());
@@ -142,8 +151,14 @@ impl Destino {
         .map_err(|e| format!("No se pudo ejecutar ssh: {e}"))?;
         let texto = String::from_utf8_lossy(&salida.stdout);
         if let Some(ruta) = texto.lines().find_map(|l| l.trim_end().strip_prefix(RUTA)) {
-            return ruta_escrita(ruta)
-                .ok_or_else(|| format!("{} dio una ruta que no se entiende.", self.destino));
+            return if se_puede_escribir(ruta) {
+                Ok(ruta.to_owned())
+            } else {
+                Err(format!(
+                    "{} guardó {nombre}, pero su ruta lleva signos y no se escribe sola.",
+                    self.destino
+                ))
+            };
         }
         let error = String::from_utf8_lossy(&salida.stderr);
         Err(if texto.contains(FALLO) {
@@ -211,19 +226,18 @@ fn orden_de_guardar(nombre: &str, tamano: u64) -> String {
     )
 }
 
-/// La ruta la dice el servidor: solo vale una absoluta y sin nada que actúe como una tecla.
-fn ruta_escrita(ruta: &str) -> Option<String> {
-    if !ruta.starts_with('/') || ruta.chars().any(char::is_control) {
-        return None;
-    }
-    let sencilla = ruta
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c));
-    Some(if sencilla {
-        ruta.to_owned()
-    } else {
-        format!("'{}'", ruta.replace('\'', "'\\''"))
-    })
+/// La ruta la dice el servidor: solo vale una absoluta y sin nada que un shell interprete, sea el
+/// suyo o el de este equipo.
+fn se_puede_escribir(ruta: &str) -> bool {
+    ruta.starts_with('/')
+        && ruta
+            .chars()
+            .all(|c| c.is_alphanumeric() || "/._-".contains(c))
+}
+
+/// También las de Git Bash, que en Windows no llevan disco.
+fn es_absoluta(ruta: &str) -> bool {
+    ruta.starts_with('/') || Path::new(ruta).is_absolute()
 }
 
 #[cfg(test)]
@@ -244,6 +258,12 @@ mod pruebas {
             de("-tp 2200 -L 80:x:80 -i k -oUser=ana -J salto web -4 tmux -N"),
             es("-p 2200 -i k -o User=ana -J salto -4", "web")
         );
+        // Tras `--` ya no hay opciones, aunque lo parezcan.
+        assert_eq!(de("web -- -oProxyCommand=x"), es("", "web"));
+        assert_eq!(de("-p 22 -- web -oProxyCommand=x"), es("-p 22", "web"));
+        assert_eq!(de("-- -oProxyCommand=x"), None);
+        assert_eq!(de("-F config web"), None);
+        assert_eq!(de("-F /h/config web"), es("-F /h/config", "web"));
         // Un túnel no es una sesión.
         assert_eq!(de("-fN -L 80:x:80 web"), None);
         assert_eq!(de("-W a:22 web"), None);
@@ -260,13 +280,10 @@ mod pruebas {
         let largo = nombre(&format!("{}.png", "a".repeat(300)));
         assert!(largo.len() <= 80 && largo.ends_with(".png"));
 
-        assert_eq!(ruta_escrita("/h/a/x.png").as_deref(), Some("/h/a/x.png"));
-        assert_eq!(
-            ruta_escrita("/h/$(a)'b").as_deref(),
-            Some("'/h/$(a)'\\''b'")
-        );
-        assert_eq!(ruta_escrita("/h/a\rreboot"), None);
-        assert_eq!(ruta_escrita("~/a"), None);
+        assert!(se_puede_escribir("/h/josé/x_1.png"));
+        for ruta in ["/h/$(a)'b", "/a&calc&", "/h/a b", "/h/a\rreboot", "~/a"] {
+            assert!(!se_puede_escribir(ruta), "{ruta}");
+        }
     }
 
     /// Contra un servidor desechable: `KRUST_ENVIO_PRUEBA` con los argumentos de `ssh`, uno por línea.

@@ -2248,10 +2248,7 @@ impl Ajustes {
             });
             if let Some(version) = nueva {
                 let texto = format!("Actualizar a la {version}");
-                if ui
-                    .add(super::dialogo::boton_principal(ui, &texto, false))
-                    .clicked()
-                {
+                if super::dialogo::boton_principal(ui, &texto, false, true).clicked() {
                     resultado = Some(Resultado::Actualizar);
                 }
             }

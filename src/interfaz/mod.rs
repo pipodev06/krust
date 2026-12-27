@@ -1964,6 +1964,12 @@ impl AplicacionKrust {
         let pestanas = &self.pestanas;
         self.dialogos_servidor
             .retain(|id, _| pestanas.iter().any(|p| p.id == *id));
+        for dialogo in self.dialogos_servidor.values_mut() {
+            if let Some((servidor, entra)) = dialogo.recoger_prueba() {
+                llaves::Pruebas::anotar(&servidor, entra, &self.configuracion.servidores);
+                self.gestor_ssh.actualizar(ctx);
+            }
+        }
         // Guardar puede abrir otra pestaña: se cierra el de esta.
         let Some(pestana) = pestanas.get(self.activa).map(|p| p.id) else {
             return;
@@ -1973,11 +1979,6 @@ impl AplicacionKrust {
         };
         match dialogo.mostrar(ctx, zona) {
             servidores::Resultado::Abierto => return,
-            servidores::Resultado::Probado(servidor, entra) => {
-                llaves::Pruebas::anotar(&servidor, entra, &self.configuracion.servidores);
-                self.gestor_ssh.actualizar(ctx);
-                return;
-            }
             servidores::Resultado::Cerrar => {}
             servidores::Resultado::Guardar {
                 original,
@@ -4208,8 +4209,8 @@ fn carpeta_corta(ruta: &str) -> String {
 /// Nombre corto para mostrar en la pestaña: si el título es la ruta de un programa
 /// (`C:\...\pwsh.exe`) o de una carpeta, deja solo el último componente.
 fn nombre_corto(titulo: &str) -> String {
-    // La letra de la interfaz no tiene la marca de Claude, y su estado ya se muestra aparte.
-    let titulo = titulo.trim().trim_start_matches(agentes::es_marca).trim();
+    // La letra de la interfaz no tiene la marca de los agentes, y su estado ya se muestra aparte.
+    let titulo = titulo.trim().trim_start_matches(agentes::es_adorno).trim();
     let es_ruta_windows = {
         let mut c = titulo.chars();
         matches!(
@@ -4586,5 +4587,8 @@ mod pruebas {
     fn quita_la_marca_de_claude() {
         assert_eq!(nombre_corto("⠂ Clonar repo"), "Clonar repo");
         assert_eq!(nombre_corto("✳ Clonar repo"), "Clonar repo");
+        assert_eq!(nombre_corto("✳\u{fe0f} Clonar repo"), "Clonar repo");
+        assert_eq!(nombre_corto("◐ Clonar repo"), "Clonar repo");
+        assert_eq!(nombre_corto("¿Qué es ✳?"), "¿Qué es ✳?");
     }
 }

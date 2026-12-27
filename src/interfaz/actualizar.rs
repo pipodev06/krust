@@ -120,8 +120,7 @@ pub fn mostrar(ctx: &egui::Context, zona: egui::Rect, dialogo: &mut Actualizar) 
         dialogo::botones(ui, |ui| {
             match &estado {
                 Estado::Disponible(..) if actualizaciones::puede_instalar() => {
-                    let boton = dialogo::boton_principal(ui, "Actualizar", false);
-                    descargar = ui.add(boton).clicked();
+                    descargar = dialogo::boton_principal(ui, "Actualizar", false, true).clicked();
                 }
                 Estado::Lista(..) => {
                     let detiene = !en_marcha.is_empty();
@@ -130,8 +129,7 @@ pub fn mostrar(ctx: &egui::Context, zona: egui::Rect, dialogo: &mut Actualizar) 
                     } else {
                         "Reiniciar y actualizar"
                     };
-                    let boton = dialogo::boton_principal(ui, texto, detiene);
-                    instalar = ui.add(boton).clicked();
+                    instalar = dialogo::boton_principal(ui, texto, detiene, true).clicked();
                 }
                 _ => {}
             }

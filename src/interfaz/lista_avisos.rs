@@ -34,6 +34,8 @@ pub struct ListaDeAvisos {
     abiertos: BTreeSet<u64>,
     /// Aquellos cuyo detalle se dibujó desde la última revisión, o está por dibujarse.
     dibujados: BTreeSet<u64>,
+    /// El que se pidió ver: la lista se desplaza hasta él.
+    desplazar: Option<u64>,
     /// Hay que abrir la lista en el próximo cuadro.
     abrir: bool,
     /// Si cada proceso avisado sigue en marcha. Falta el que aún no se consultó.
@@ -53,6 +55,7 @@ impl ListaDeAvisos {
     /// Deja ese aviso desplegado para verlo en la pestaña.
     pub fn desplegar(&mut self, aviso: u64) {
         avisos::atender(aviso);
+        self.desplazar = Some(aviso);
         self.desplegado = Some(aviso);
         self.abiertos.insert(aviso);
         self.dibujados.insert(aviso);
@@ -196,7 +199,9 @@ impl ListaDeAvisos {
             ui.scope_builder(egui::UiBuilder::new().max_rect(izquierda), |ui| {
                 lista.id_salt("lista").show(ui, |ui| {
                     for aviso in &pasados {
-                        if renglon(ui, paleta, aviso, aviso.id == elegido.id).clicked() {
+                        let resp = renglon(ui, paleta, aviso, aviso.id == elegido.id);
+                        self.acercar(ui, resp.rect, aviso.id);
+                        if resp.clicked() {
                             self.desplegar(aviso.id);
                         }
                     }
@@ -230,10 +235,18 @@ impl ListaDeAvisos {
         destino
     }
 
+    fn acercar(&mut self, ui: &egui::Ui, zona: egui::Rect, aviso: u64) {
+        if self.desplazar == Some(aviso) {
+            self.desplazar = None;
+            ui.scroll_to_rect(zona, None);
+        }
+    }
+
     /// `true` si se pidió ir a su terminal.
     fn fila(&mut self, ui: &mut egui::Ui, paleta: &Paleta, aviso: &Pasado) -> bool {
         let desplegado = self.desplegado == Some(aviso.id);
-        if renglon(ui, paleta, aviso, desplegado).clicked() {
+        let resp = renglon(ui, paleta, aviso, desplegado);
+        if resp.clicked() {
             if desplegado {
                 self.desplegado = None;
             } else {
@@ -246,11 +259,14 @@ impl ListaDeAvisos {
             top: 4,
             bottom: 8,
         };
-        desplegado
-            && egui::Frame::new()
-                .inner_margin(margen)
-                .show(ui, |ui| self.detalle(ui, paleta, aviso))
-                .inner
+        if !desplegado {
+            return false;
+        }
+        let detalle = egui::Frame::new()
+            .inner_margin(margen)
+            .show(ui, |ui| self.detalle(ui, paleta, aviso));
+        self.acercar(ui, resp.rect.union(detalle.response.rect), aviso.id);
+        detalle.inner
     }
 
     fn detalle(&mut self, ui: &mut egui::Ui, paleta: &Paleta, aviso: &Pasado) -> bool {
@@ -344,20 +360,26 @@ fn renglon(ui: &mut egui::Ui, paleta: &Paleta, aviso: &Pasado, elegido: bool) ->
     );
     let x = rect.min.x + 32.0;
     let titulo = arbol_git::recortado(ui, &aviso.titulo, 13.0, paleta.texto, hace.min.x - 8.0 - x);
+    let mut cortado = titulo.elided;
     ui.painter()
         .galley(egui::pos2(x, rect.min.y + 5.0 * f), titulo, paleta.texto);
-    let debajo = if aviso.riesgo.is_some() {
+    let texto = if aviso.riesgo.is_some() {
         &aviso.terminal
     } else {
         &aviso.texto
     };
-    let debajo = arbol_git::recortado(ui, debajo, 12.0, paleta.texto_tenue, rect.max.x - 8.0 - x);
+    let debajo = arbol_git::recortado(ui, texto, 12.0, paleta.texto_tenue, rect.max.x - 8.0 - x);
+    cortado |= debajo.elided;
     ui.painter().galley(
         egui::pos2(x, rect.min.y + 23.0 * f),
         debajo,
         paleta.texto_tenue,
     );
-    resp
+    if cortado {
+        resp.on_hover_text(format!("{}\n{texto}", aviso.titulo))
+    } else {
+        resp
+    }
 }
 
 fn icono_de(aviso: &Pasado, paleta: &Paleta) -> (&'static str, egui::Color32) {

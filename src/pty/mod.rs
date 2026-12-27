@@ -129,7 +129,11 @@ pub struct SesionPty {
 
 /// Ejecutable y argumentos, sin el programa, del `ssh` que se lanzó a mano en el shell `raiz`. No
 /// cuenta el que abre otro programa, como `git`.
-pub fn ssh_de(raiz: u32) -> Option<(String, Vec<String>)> {
+fn ssh_de(raiz: u32) -> Option<(u32, String, Vec<String>)> {
+    if cfg!(target_os = "macos") {
+        // Ahí los argumentos se leen sin saber dónde acaba cada uno: podría salir otro servidor.
+        return None;
+    }
     let procesos = procesos_del_sistema();
     let mut suyos = procesos.iter().filter(|p| {
         let nombre = p.nombre.to_lowercase();
@@ -144,7 +148,8 @@ pub fn ssh_de(raiz: u32) -> Option<(String, Vec<String>)> {
     } else {
         ruta
     };
-    Some((programa, argumentos.split_off(argumentos.len().min(1))))
+    let argumentos = argumentos.split_off(argumentos.len().min(1));
+    Some((ssh.pid, programa, argumentos))
 }
 
 /// Programas que cuelgan directamente de cada uno de los procesos indicados (los shells),
@@ -672,6 +677,19 @@ impl SesionPty {
     /// Identificador del proceso del shell; las conexiones no tienen.
     pub fn pid(&self) -> Option<u32> {
         self.pid
+    }
+
+    /// El `ssh` escrito a mano que ocupa la terminal, con su programa y argumentos.
+    pub fn ssh_a_mano(&self) -> Option<(String, Vec<String>)> {
+        let (_pid, programa, argumentos) = ssh_de(self.pid?)?;
+        // Con `&` queda detrás, y lo que se escriba va al shell de este equipo.
+        #[cfg(unix)]
+        if let Extremo::Proceso { maestro, .. } = &self.extremo
+            && maestro.process_group_leader() != i32::try_from(_pid).ok()
+        {
+            return None;
+        }
+        Some((programa, argumentos))
     }
 
     /// Envía bytes al shell (teclas, texto pegado).

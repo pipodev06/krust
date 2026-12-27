@@ -50,21 +50,28 @@ impl Dialogo<'_> {
         } else {
             self.clave
         };
-        let (mut decision, en_cancelar) = marco(ctx, zona, clave, self.titulo, self.ancho, |ui| {
+        let mut decision = marco(ctx, zona, clave, self.titulo, self.ancho, |ui| {
             contenido(ui);
             botones(ui, |ui| {
                 let mut decision = None;
-                let principal = boton_principal(ui, self.aceptar, self.peligro);
-                if ui.add_enabled(self.listo, principal).clicked() {
+                let principal = boton_principal(ui, self.aceptar, self.peligro, self.listo);
+                if principal.clicked() {
                     decision = Some(true);
                 }
                 let cancelar = ui.button("Cancelar");
                 if cancelar.clicked() {
                     decision = Some(false);
                 }
-                (decision, cancelar.has_focus())
+                enfocar_boton(if self.intro && self.listo {
+                    &principal
+                } else {
+                    &cancelar
+                });
+                decision
             })
         });
+        // En una casilla u otro botón, Intro lo pulsa y nada más.
+        let en_otro_control = ctx.memory(|m| m.focused().is_some()) && !ctx.text_edit_focused();
         let (intro, escape) = ctx.input_mut(|i| {
             (
                 i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
@@ -73,7 +80,7 @@ impl Dialogo<'_> {
         });
         if escape {
             decision = Some(false);
-        } else if decision.is_none() && intro && self.intro && self.listo && !en_cancelar {
+        } else if decision.is_none() && intro && self.intro && self.listo && !en_otro_control {
             decision = Some(true);
         }
         decision
@@ -81,14 +88,36 @@ impl Dialogo<'_> {
 }
 
 /// Botón que más interesa: con el color de acción, o en rojo si cierra o quita algo.
-pub fn boton_principal(ui: &egui::Ui, texto: &str, peligro: bool) -> egui::Button<'static> {
+pub fn boton_principal(
+    ui: &mut egui::Ui,
+    texto: &str,
+    peligro: bool,
+    listo: bool,
+) -> egui::Response {
     let paleta = tema::paleta_actual(ui.ctx());
     let fondo = if peligro {
         paleta.peligro
     } else {
         paleta.primario
     };
-    egui::Button::new(egui::RichText::new(texto).color(paleta.primario_contraste)).fill(fondo)
+    let texto = egui::RichText::new(texto).color(paleta.primario_contraste);
+    let resp = ui.add_enabled(listo, egui::Button::new(texto).fill(fondo));
+    if resp.has_focus() {
+        // Su borde de siempre no se distingue del relleno.
+        let trazo = egui::Stroke::new(2.0, paleta.texto);
+        let fuera = egui::StrokeKind::Outside;
+        ui.painter()
+            .rect_stroke(resp.rect.expand(1.0), 6.0, trazo, fuera);
+    }
+    resp
+}
+
+/// Si ningún control del diálogo tiene el teclado, lo toma ese botón: es el que pulsará Intro.
+pub fn enfocar_boton(boton: &egui::Response) {
+    if boton.ctx.memory(|m| m.focused().is_none()) {
+        boton.request_focus();
+        boton.ctx.request_repaint();
+    }
 }
 
 /// Fila de botones del final. Se agregan de derecha a izquierda, empezando por el principal.
@@ -128,6 +157,17 @@ pub fn marco<R>(
             }
         });
     }
+    // Al pasar del último botón, Tab iría a lo que está detrás del velo: vuelve al primer control.
+    let detras = ctx.memory(|m| m.focused()).filter(|con_foco| {
+        !ctx.text_edit_focused()
+            && ctx
+                .read_response(*con_foco)
+                .is_some_and(|r| r.layer_id.order < egui::Order::Foreground)
+    });
+    if let Some(detras) = detras {
+        ctx.memory_mut(|m| m.surrender_focus(detras));
+    }
+    let da_la_vuelta = detras.is_some() && !ctx.input(|i| i.modifiers.shift);
     let libre = zona.width() - 4.0 * f32::from(MARGEN);
     // No es `egui::Modal` porque ese bloquea la ventana entera, también las pestañas.
     egui::Area::new(id)
@@ -137,6 +177,16 @@ pub fn marco<R>(
         .constrain_to(zona)
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .show(ctx, |ui| {
+            if da_la_vuelta {
+                // Un paso que no se ve, delante del primer control: egui da el teclado al siguiente.
+                let paso = ui.scope_id().with("paso");
+                let capa = ui.layer_id();
+                ctx.memory_mut(|m| {
+                    m.request_focus(paso);
+                    m.move_focus(egui::FocusDirection::Next);
+                    m.interested_in_focus(paso, capa);
+                });
+            }
             // Se queda con los clics, para que no lleguen a la terminal de debajo.
             ui.interact(
                 zona,
@@ -158,4 +208,68 @@ pub fn marco<R>(
                 .inner
         })
         .inner
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+
+    /// Un cuadro con un botón detrás del diálogo y, dentro, una casilla.
+    fn cuadro(ctx: &egui::Context, tecla: Option<egui::Key>, casilla: &mut bool) -> Option<bool> {
+        let eventos = tecla.map(|key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let entrada = egui::RawInput {
+            events: eventos.into_iter().collect(),
+            focused: true,
+            ..Default::default()
+        };
+        let mut decision = None;
+        let mut salida = ctx.run_ui(entrada, |ui| {
+            assert!(!ui.button("Detrás").clicked());
+            let dialogo = Dialogo {
+                titulo: "¿Quitar?",
+                ..Default::default()
+            };
+            let zona = ui.max_rect();
+            let ctx = ui.ctx().clone();
+            decision = decision.or(dialogo.mostrar(&ctx, zona, |ui| {
+                ui.checkbox(casilla, "Cerrar también sus sesiones");
+            }));
+        });
+        // Sin ventana no hay a quién dárselas, y egui no deja soltarlas sin más.
+        salida.textures_delta.clear();
+        decision
+    }
+
+    #[test]
+    fn intro_no_acepta_desde_una_casilla_ni_tab_sale_del_dialogo() {
+        use egui::Key::{Enter, Tab};
+        let ctx = egui::Context::default();
+        let mut casilla = false;
+        let mut marcas = 0;
+        // Sin tocar nada, Intro acepta.
+        for _ in 0..3 {
+            assert_eq!(cuadro(&ctx, None, &mut casilla), None);
+        }
+        assert_eq!(cuadro(&ctx, Some(Enter), &mut casilla), Some(true));
+        // Con Tab se recorren los controles del diálogo; el de detrás comprueba que no se pulsa.
+        for _ in 0..8 {
+            cuadro(&ctx, Some(Tab), &mut casilla);
+            cuadro(&ctx, None, &mut casilla);
+            let antes = casilla;
+            let decision = cuadro(&ctx, Some(Enter), &mut casilla);
+            if casilla == antes {
+                assert!(decision.is_some());
+            } else {
+                assert_eq!(decision, None);
+                marcas += 1;
+            }
+        }
+        assert!(marcas > 0);
+    }
 }

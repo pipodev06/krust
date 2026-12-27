@@ -102,8 +102,6 @@ pub enum Resultado {
         perfil: Perfil,
     },
     Quitar(Box<Quitar>),
-    /// Se supo si entra solo. El diálogo sigue abierto con el resultado.
-    Probado(Servidor, bool),
 }
 
 impl Dialogo {
@@ -165,6 +163,17 @@ impl Dialogo {
         }))
     }
 
+    /// El servidor recién probado y si se entra sin escribir nada. Se llama aunque no esté a la vista.
+    pub fn recoger_prueba(&mut self) -> Option<(Servidor, bool)> {
+        let Self::Prueba(prueba) = self else {
+            return None;
+        };
+        let respuesta = prueba.consulta.as_mut()?.tomar()?;
+        prueba.consulta = None;
+        prueba.respuesta = respuesta.unwrap_or_default();
+        Some((prueba.servidor.clone(), prueba.respuesta.0?))
+    }
+
     pub fn mostrar(&mut self, ctx: &egui::Context, zona: egui::Rect) -> Resultado {
         match self {
             Self::Prueba(prueba) => prueba.mostrar(ctx, zona),
@@ -206,15 +215,6 @@ fn confirmar_quitar(ctx: &egui::Context, zona: egui::Rect, que: &mut Quitar) -> 
 impl Prueba {
     fn mostrar(&mut self, ctx: &egui::Context, zona: egui::Rect) -> Resultado {
         use egui_phosphor::regular as iconos;
-        let llegada = self.consulta.as_mut().and_then(Consulta::tomar);
-        if let Some(respuesta) = llegada {
-            self.consulta = None;
-            self.respuesta = respuesta.unwrap_or_default();
-            if let Some(entra) = self.respuesta.0 {
-                ctx.request_repaint();
-                return Resultado::Probado(self.servidor.clone(), entra);
-            }
-        }
         let paleta = tema::paleta_actual(ctx);
         let probando = self.consulta.is_some();
         let (titulo, icono, color) = match self.respuesta.0 {
@@ -228,7 +228,8 @@ impl Prueba {
             ui.horizontal(|ui| {
                 if probando {
                     ui.spinner();
-                    ui.label(format!("Entrando a «{}»…", self.servidor.nombre));
+                    let texto = format!("Entrando a «{}»…", self.servidor.nombre);
+                    ui.add(egui::Label::new(texto).wrap());
                 } else {
                     ui.label(
                         egui::RichText::new(icono)
@@ -239,12 +240,13 @@ impl Prueba {
                 }
             });
             dialogo::botones(ui, |ui| {
-                if probando {
-                    ui.button("Cancelar").clicked()
+                let boton = if probando {
+                    ui.button("Cancelar")
                 } else {
-                    ui.add(dialogo::boton_principal(ui, "Aceptar", false))
-                        .clicked()
-                }
+                    dialogo::boton_principal(ui, "Aceptar", false, true)
+                };
+                dialogo::enfocar_boton(&boton);
+                boton.clicked()
             })
         });
         let teclas = ctx.input_mut(|i| {

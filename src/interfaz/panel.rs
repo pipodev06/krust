@@ -915,7 +915,7 @@ impl Panel {
         } else if self.perfil.es_remoto() {
             None
         } else {
-            let (programa, argumentos) = crate::pty::ssh_de(self.pid()?)?;
+            let (programa, argumentos) = self.sesion.as_ref()?.ssh_a_mano()?;
             Destino::de_orden(&programa, &argumentos)
         }
     }

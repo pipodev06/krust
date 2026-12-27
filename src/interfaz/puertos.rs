@@ -74,6 +74,8 @@ impl Puertos {
         elegido: Option<Elegido>,
     ) -> Option<Elegido> {
         let lista = match &self.encontrados {
+            // El avance ya se dice arriba.
+            None if self.consulta.is_some() => return None,
             None => {
                 ui.weak("Pulsa «Buscar puertos» para ver qué programas esperan conexiones.");
                 return None;
@@ -132,22 +134,31 @@ impl Puertos {
         zona.show_rows(ui, alto, filas.len(), |ui, rango| {
             for fila in &filas[rango] {
                 let tam = egui::vec2(ancho, alto);
-                let (rect, resp) = ui.allocate_exact_size(tam, egui::Sense::click());
-                tema::marcar_foco(ui, &resp);
+                let sentido = if fila.proceso.is_some() {
+                    egui::Sense::click()
+                } else {
+                    egui::Sense::hover()
+                };
+                let (rect, resp) = ui.allocate_exact_size(tam, sentido);
                 let suyo = fila.proceso.as_ref().map(|m| (m.pid, m.inicio));
                 let marcado = suyo.is_some() && suyo == elegido;
+                let fondo = if marcado {
+                    paleta.primario_suave
+                } else if resp.hovered() {
+                    paleta.superficie_2
+                } else {
+                    paleta.fondo
+                };
                 if marcado || resp.hovered() {
-                    let fondo = if marcado {
-                        paleta.primario_suave
-                    } else {
-                        paleta.superficie_2
-                    };
                     ui.painter().rect_filled(rect, 4.0, fondo);
                 }
+                tema::marcar_foco(ui, &resp);
                 let poner = |x: f32, texto: &str, color, hasta: f32| {
                     let texto = recortado(ui, texto, 13.0, color, hasta - x - 8.0);
                     let donde = egui::pos2(rect.min.x + x, rect.center().y - texto.size().y / 2.0);
+                    let cortado = texto.elided;
                     ui.painter().galley(donde, texto, color);
+                    cortado
                 };
                 poner(8.0, &fila.numero.to_string(), paleta.texto, protocolo);
                 let tipo = match fila.protocolo {
@@ -156,14 +167,18 @@ impl Puertos {
                 };
                 poner(protocolo, tipo, paleta.texto_tenue, alcance);
                 let (texto, color) = if fila.en_red {
-                    ("La red", paleta.advertencia)
+                    ("La red", tema::legible(paleta.advertencia, &[fondo]))
                 } else {
                     ("Este equipo", paleta.texto_tenue)
                 };
                 poner(alcance, texto, color, programa);
+                let mut ayuda = Vec::new();
                 match &fila.proceso {
                     Some(proceso) => {
-                        poner(programa, &proceso.nombre, paleta.texto, fin_programa);
+                        let cortado = poner(programa, &proceso.nombre, paleta.texto, fin_programa);
+                        if cortado {
+                            ayuda.push(proceso.nombre.as_str());
+                        }
                         if con_pid {
                             ui.painter().text(
                                 egui::pos2(rect.min.x + ancho - 8.0, rect.center().y),
@@ -179,10 +194,13 @@ impl Puertos {
                         poner(programa, texto, paleta.texto_tenue, fin_programa);
                     }
                 }
-                let resp = if fila.en_red {
-                    resp.on_hover_text("Otros equipos pueden entrar si el firewall lo permite")
-                } else {
+                if fila.en_red {
+                    ayuda.push("Otros equipos pueden entrar si el firewall lo permite");
+                }
+                let resp = if ayuda.is_empty() {
                     resp
+                } else {
+                    resp.on_hover_text(ayuda.join("\n"))
                 };
                 if resp.clicked() {
                     pulsado = suyo;

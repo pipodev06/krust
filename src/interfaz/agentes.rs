@@ -93,9 +93,15 @@ pub fn reconocer(
         .or_else(|| (conexion && pantalla().contains("claude code")).then_some("Claude"))
 }
 
-/// Claude pone delante de su título un asterisco o, mientras trabaja, un punto que gira.
-pub fn es_marca(c: char) -> bool {
-    c == '✳' || ('\u{2800}'..='\u{28ff}').contains(&c)
+/// Un agente pone delante de su título un asterisco o, mientras trabaja, algo que gira; cuál es cambia
+/// entre versiones. No cuentan las flechas, que algunos shells ponen en el suyo.
+fn es_marca(c: char) -> bool {
+    ('\u{2200}'..='\u{2bff}').contains(&c) && !('\u{2794}'..='\u{27bf}').contains(&c)
+}
+
+/// Símbolo que puede faltar en la letra de la interfaz, donde saldría un cuadro vacío.
+pub fn es_adorno(c: char) -> bool {
+    !c.is_ascii() && !c.is_alphanumeric() && !"«“‘¿¡…".contains(c)
 }
 
 #[cfg(test)]
@@ -139,6 +145,8 @@ mod pruebas {
         assert_eq!(sigue(&["pwsh.exe", "node.exe"], false, "x"), Some("Claude"));
         assert_eq!(sigue(&["pwsh.exe"], false, "✳ x"), None);
         assert_eq!(sigue(&["ssh.exe"], true, "⠐ Arreglar"), Some("Claude"));
+        assert_eq!(sigue(&["ssh.exe"], true, "◐ Arreglar"), Some("Claude"));
+        assert_eq!(sigue(&["ssh.exe"], true, "➜ ~"), None);
         // De vuelta en el shell del servidor.
         assert_eq!(sigue(&["ssh.exe"], true, "yo@servidor: ~"), None);
     }
