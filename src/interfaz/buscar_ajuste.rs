@@ -124,7 +124,7 @@ pub const OPCIONES: &[Opcion] = &[
     o(
         Comportamiento,
         "Avisos",
-        "notificar notificaciones campana agente",
+        "notificar notificaciones campana agente quitar borrar lista",
     ),
     o(Comportamiento, "Pegar comandos", "peligrosos seguridad"),
     o(
@@ -220,7 +220,7 @@ pub fn marcar(ui: &egui::Ui, nombre: &str, rect: egui::Rect) {
 
 /// Nombre de una opción en Ajustes.
 pub fn etiqueta(ui: &mut egui::Ui, nombre: &str) {
-    let resp = ui.label(nombre);
+    let resp = super::tema::etiqueta_de_fila(ui, nombre);
     marcar(ui, nombre, resp.rect);
 }
 

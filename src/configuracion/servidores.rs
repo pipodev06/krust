@@ -202,7 +202,7 @@ impl Servidor {
             .stdin(Stdio::null());
         match orden.output() {
             Ok(salida) if salida.status.success() => {
-                let texto = format!("{}: entra sin contraseña.", self.nombre);
+                let texto = format!("«{}» entra sin pedir contraseña.", self.nombre);
                 (Some(true), texto)
             }
             Ok(salida) => {

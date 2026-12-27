@@ -23,7 +23,7 @@ use crate::actualizaciones::{self, Estado, Version};
 use crate::configuracion::{
     AbrirArchivos, AbrirPerfiles, AnchoPestanas, Botones, Colores, Conexion, Configuracion,
     INSTALAR_POWERSHELL, Indicadores, MAX_AVISO, MAX_HISTORIAL, PERSONALIZADO, Perfil,
-    TamanoInterfaz, Tema, VistaLateral, falta_powershell_7,
+    QuitarAvisos, TamanoInterfaz, Tema, VistaLateral, falta_powershell_7,
 };
 use crate::terminal::grilla::FormaCursor;
 
@@ -514,7 +514,7 @@ fn campos_de_programa(ui: &mut egui::Ui, perfil: &mut Perfil, revision: &Revisio
 
 /// `en_dialogo`: se acaba de abrir para escribir el servidor, así que aún no es un error que falte.
 pub fn campos_de_telnet(ui: &mut egui::Ui, perfil: &mut Perfil, en_dialogo: bool) {
-    ui.label("Servidor");
+    tema::etiqueta_de_fila(ui, "Servidor");
     ui.vertical(|ui| {
         let campo = ui.add(
             tema::campo(&mut perfil.destino)
@@ -522,9 +522,7 @@ pub fn campos_de_telnet(ui: &mut egui::Ui, perfil: &mut Perfil, en_dialogo: bool
                 .desired_width(ANCHO),
         );
         if en_dialogo {
-            if ui.memory(|m| m.focused().is_none()) {
-                campo.request_focus();
-            }
+            tema::enfocar_al_abrir(ui, &campo, &perfil.destino);
         } else if perfil.destino.trim().is_empty() {
             advertencia(ui, "Falta el servidor.");
         }
@@ -1598,6 +1596,29 @@ impl Ajustes {
                              Con 0 no se avisa.",
                         );
                     });
+                    ui.horizontal(|ui| {
+                        ui.label("Quitar de la lista");
+                        for (valor, nombre, ayuda) in [
+                            (
+                                QuitarAvisos::UnaHora,
+                                "Una hora después de verlos",
+                                "Los que no has visto no se quitan",
+                            ),
+                            (
+                                QuitarAvisos::AlAbrirlos,
+                                "Al abrirlos",
+                                "También al ir a su terminal",
+                            ),
+                            (
+                                QuitarAvisos::Nunca,
+                                "Nunca",
+                                "Quedan los últimos 50 hasta cerrar Krust",
+                            ),
+                        ] {
+                            ui.selectable_value(&mut b.quitar_avisos, valor, nombre)
+                                .on_hover_text(ayuda);
+                        }
+                    });
                     probar = Boton::nuevo(iconos::BELL, "Probar notificación")
                         .ayuda("Si no aparece, revisa el modo No interrumpir del sistema")
                         .mostrar(ui)
@@ -1671,6 +1692,7 @@ impl Ajustes {
             b.permitir_osc52 = d.permitir_osc52;
             b.avisos = d.avisos;
             b.aviso_de_comando = d.aviso_de_comando;
+            b.quitar_avisos = d.quitar_avisos;
             b.visor = d.visor;
             b.abrir_archivos = d.abrir_archivos;
             b.revisar_pegado = d.revisar_pegado;

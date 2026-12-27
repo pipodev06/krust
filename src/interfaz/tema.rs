@@ -461,7 +461,8 @@ fn visuales(paleta: &Paleta, base: Visuals) -> Visuals {
     w.inactive.fg_stroke = Stroke::new(1.0, paleta.texto);
     w.hovered.bg_fill = paleta.primario_suave;
     w.hovered.weak_bg_fill = paleta.primario_suave;
-    w.hovered.bg_stroke = Stroke::new(1.0, paleta.primario);
+    // El borde del color de acción es solo del que tiene el teclado.
+    w.hovered.bg_stroke = Stroke::new(1.0, paleta.texto_tenue);
     w.hovered.fg_stroke = Stroke::new(1.5, paleta.texto);
     w.active.bg_fill = paleta.primario_suave;
     w.active.weak_bg_fill = paleta.primario_suave;
@@ -512,6 +513,25 @@ pub fn alto_de_fila(ui: &egui::Ui) -> f32 {
 /// Campo de texto de una línea. Por defecto, egui pega el texto arriba en lugar de centrarlo.
 pub fn campo(texto: &mut String) -> egui::TextEdit<'_> {
     egui::TextEdit::singleline(texto).align(egui::Align2::LEFT_CENTER)
+}
+
+/// Al abrirse un diálogo, el teclado va a ese campo, con el cursor al final de lo que ya tenga.
+pub fn enfocar_al_abrir(ui: &egui::Ui, campo: &egui::Response, texto: &str) {
+    if ui.memory(|m| m.focused().is_some()) {
+        return;
+    }
+    campo.request_focus();
+    let fin = egui::text::CCursor::new(texto.chars().count());
+    let mut estado = egui::text_edit::TextEditState::default();
+    let rango = egui::text::CCursorRange::one(fin);
+    estado.cursor.set_char_range(Some(rango));
+    estado.store(ui.ctx(), campo.id);
+}
+
+/// Nombre de una fila de un formulario, a la altura del primer control aunque la fila tenga varios.
+pub fn etiqueta_de_fila(ui: &mut egui::Ui, texto: &str) -> egui::Response {
+    ui.vertical(|ui| ui.horizontal(|ui| ui.label(texto)).inner)
+        .inner
 }
 
 /// Texto atenuado en el centro, como el de una vista sin nada que mostrar.

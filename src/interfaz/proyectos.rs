@@ -112,9 +112,7 @@ impl Dialogo {
                     .hint_text("Nombre")
                     .desired_width(f32::INFINITY),
             );
-            if ctx.memory(|m| m.focused().is_none()) {
-                campo.request_focus();
-            }
+            tema::enfocar_al_abrir(ui, &campo, nombre);
             ui.add_space(8.0);
             ui.weak("Comando con el que empieza cada panel (opcional)");
             egui::ScrollArea::vertical()

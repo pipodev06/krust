@@ -703,9 +703,7 @@ fn campo_inicial(ui: &mut egui::Ui, texto: &mut String, ayuda: &str) {
             .hint_text(ayuda)
             .desired_width(ANCHO_DE_CAMPO),
     );
-    if ui.memory(|m| m.focused().is_none()) {
-        campo.request_focus();
-    }
+    tema::enfocar_al_abrir(ui, &campo, texto);
 }
 
 /// «Copiar como ruta» de Windows la pone entre comillas.

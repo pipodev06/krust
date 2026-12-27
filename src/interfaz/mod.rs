@@ -52,9 +52,9 @@ use eframe::egui;
 use crate::administrador;
 use crate::argumentos::Argumentos;
 use crate::configuracion::llaves;
-use crate::configuracion::servidores::{Respuesta, Servidor};
+use crate::configuracion::servidores::Servidor;
 use crate::configuracion::{
-    AbrirArchivos, AnchoPestanas, ColoresPestanas, Conexion, Configuracion, Perfil,
+    AbrirArchivos, AnchoPestanas, ColoresPestanas, Conexion, Configuracion, Perfil, QuitarAvisos,
     falta_powershell_7,
 };
 use crate::proyectos::Proyecto;
@@ -236,10 +236,8 @@ pub struct AplicacionKrust {
     /// Proyectos guardados, leídos al abrir la paleta o el menú de perfiles.
     proyectos: Vec<Proyecto>,
     dialogo_proyecto: Option<proyectos::Dialogo>,
-    dialogo_servidor: Option<servidores::Dialogo>,
-    /// Prueba de acceso a un servidor; su dato es el resultado.
-    /// Servidor que se prueba y lo que respondió.
-    prueba_ssh: Option<(Servidor, Consulta<Respuesta>)>,
+    /// El de cada pestaña: se ve en la que se abrió y no impide usar las demás.
+    dialogos_servidor: HashMap<usize, servidores::Dialogo>,
     gestor_ssh: gestor_ssh::Gestor,
     /// Programas que cuelgan de los shells al pedir cerrar, para mostrarlos en el aviso.
     en_uso: Vec<EnUso>,
@@ -455,8 +453,7 @@ impl AplicacionKrust {
             monitor: monitor::Monitor::default(),
             proyectos: Vec::new(),
             dialogo_proyecto: None,
-            dialogo_servidor: None,
-            prueba_ssh: None,
+            dialogos_servidor: HashMap::new(),
             gestor_ssh: gestor_ssh::Gestor::default(),
             en_uso: Vec::new(),
             confirmacion_oculta: false,
@@ -1824,19 +1821,22 @@ impl AplicacionKrust {
         };
         let conexion = match orden {
             Orden::Nuevo => {
-                self.dialogo_servidor = Some(Dialogo::editar(None, Servidor::default(), ocupados));
+                self.abrir_dialogo_servidor(Dialogo::editar(None, Servidor::default(), ocupados));
                 return;
             }
             Orden::NuevoTelnet => Some(nueva(Conexion::Telnet)),
             Orden::NuevoSerie => Some(nueva(Conexion::Serie)),
             Orden::Quitar => {
-                self.dialogo_servidor =
-                    elegido.map(|perfil| Dialogo::quitar(perfil, servidor.is_some()));
+                if let Some(perfil) = elegido {
+                    self.abrir_dialogo_servidor(Dialogo::quitar(perfil, servidor.is_some()));
+                }
                 return;
             }
             Orden::Convertir => {
                 ocupados.retain(|n| n != nombre);
-                self.dialogo_servidor = elegido.map(|p| Dialogo::convertir(p, ocupados));
+                if let Some(perfil) = elegido {
+                    self.abrir_dialogo_servidor(Dialogo::convertir(perfil, ocupados));
+                }
                 return;
             }
             Orden::EnAjustes => {
@@ -1880,7 +1880,7 @@ impl AplicacionKrust {
             _ => elegido.filter(|p| p.conexion != Conexion::Programa),
         };
         if let Some(mut perfil) = conexion {
-            self.dialogo_servidor = Some(match orden {
+            self.abrir_dialogo_servidor(match orden {
                 Orden::Editar => {
                     ocupados.retain(|n| n != nombre);
                     Dialogo::conexion(Some(perfil.clone()), perfil, ocupados)
@@ -1901,17 +1901,14 @@ impl AplicacionKrust {
             Orden::Editar => {
                 ocupados.retain(|n| n != nombre);
                 let original = Some(nombre.to_owned());
-                self.dialogo_servidor = Some(Dialogo::editar(original, servidor, ocupados));
+                self.abrir_dialogo_servidor(Dialogo::editar(original, servidor, ocupados));
             }
             Orden::Duplicar => {
                 servidor.nombre = format!("{nombre} (copia)");
-                self.dialogo_servidor = Some(Dialogo::editar(None, servidor, ocupados));
+                self.abrir_dialogo_servidor(Dialogo::editar(None, servidor, ocupados));
             }
             Orden::Probar => {
-                self.mostrar_nota(ctx, &format!("Probando {nombre}…"));
-                let probado = servidor.clone();
-                let prueba = Consulta::nueva(ctx, move || Some(probado.probar()));
-                self.prueba_ssh = Some((servidor, prueba));
+                self.abrir_dialogo_servidor(Dialogo::probar(ctx, servidor));
             }
             Orden::Instalar => self.instalar_llave(ctx, &servidor),
             Orden::Clave => {
@@ -1951,23 +1948,36 @@ impl AplicacionKrust {
         }
     }
 
-    fn mostrar_dialogo_servidor(&mut self, ctx: &egui::Context, zona: egui::Rect) {
-        if let Some((_, prueba)) = &mut self.prueba_ssh
-            && let Some(respuesta) = prueba.tomar()
-            && let Some((servidor, _)) = self.prueba_ssh.take()
-        {
-            let (entra, texto) = respuesta.unwrap_or_default();
-            if let Some(entra) = entra {
-                llaves::Pruebas::anotar(&servidor, entra, &self.configuracion.servidores);
-                self.gestor_ssh.actualizar(ctx);
-            }
-            self.mostrar_nota(ctx, &texto);
+    fn abrir_dialogo_servidor(&mut self, dialogo: servidores::Dialogo) {
+        if let Some(pestana) = self.pestanas.get(self.activa) {
+            self.dialogos_servidor.insert(pestana.id, dialogo);
         }
-        let Some(dialogo) = &mut self.dialogo_servidor else {
+    }
+
+    /// La pestaña a la vista tiene abierto un diálogo de conexión.
+    fn hay_dialogo_servidor(&self) -> bool {
+        let activa = self.pestanas.get(self.activa);
+        activa.is_some_and(|p| self.dialogos_servidor.contains_key(&p.id))
+    }
+
+    fn mostrar_dialogo_servidor(&mut self, ctx: &egui::Context, zona: egui::Rect) {
+        let pestanas = &self.pestanas;
+        self.dialogos_servidor
+            .retain(|id, _| pestanas.iter().any(|p| p.id == *id));
+        // Guardar puede abrir otra pestaña: se cierra el de esta.
+        let Some(pestana) = pestanas.get(self.activa).map(|p| p.id) else {
+            return;
+        };
+        let Some(dialogo) = self.dialogos_servidor.get_mut(&pestana) else {
             return;
         };
         match dialogo.mostrar(ctx, zona) {
             servidores::Resultado::Abierto => return,
+            servidores::Resultado::Probado(servidor, entra) => {
+                llaves::Pruebas::anotar(&servidor, entra, &self.configuracion.servidores);
+                self.gestor_ssh.actualizar(ctx);
+                return;
+            }
             servidores::Resultado::Cerrar => {}
             servidores::Resultado::Guardar {
                 original,
@@ -2037,7 +2047,7 @@ impl AplicacionKrust {
                 }
             }
         }
-        self.dialogo_servidor = None;
+        self.dialogos_servidor.remove(&pestana);
     }
 
     /// Cambia los servidores y guarda. `false` si no se pudo.
@@ -2167,7 +2177,8 @@ impl AplicacionKrust {
                 avisos::mostrar(ctx, &titulo, &texto, *id);
             }
         }
-        avisos::marcar_vistos(&a_la_vista);
+        let quitar = self.configuracion.quitar_avisos == QuitarAvisos::AlAbrirlos;
+        avisos::marcar_vistos(&a_la_vista, quitar);
         if let Some(respuesta) = self.elevando.as_mut().and_then(Consulta::tomar) {
             self.elevando = None;
             nota = respuesta.or(nota);
@@ -2746,6 +2757,8 @@ impl AplicacionKrust {
         renombrando = renombrando.filter(|r| self.posicion_de(r.pestana).is_some());
 
         let ventana = ui.max_rect();
+        self.lista_avisos
+            .quitar_vistos(self.configuracion.quitar_avisos);
         let sin_ver = avisos::sin_ver();
         egui::Panel::top("pestanas").show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -3266,7 +3279,7 @@ impl AplicacionKrust {
                     .filter(|(_, hasta)| Instant::now() < *hasta)
                     .map(|(texto, _)| texto.as_str());
                 let (texto, color) = match (nota, aviso) {
-                    (Some(nota), _) => (nota, paleta.advertencia),
+                    (Some(nota), _) => (nota, paleta.texto),
                     (None, Some(aviso)) => (aviso, paleta.peligro),
                     (None, None) => (
                         concat!("Krust ", env!("CARGO_PKG_VERSION")),
@@ -3443,7 +3456,7 @@ impl AplicacionKrust {
             && self.paleta_comandos.is_none()
             && self.renombrando.is_none()
             && self.dialogo_proyecto.is_none()
-            && self.dialogo_servidor.is_none()
+            && !self.hay_dialogo_servidor()
             && self.panel_con_pregunta().is_none()
             && !self.hay_confirmacion_a_la_vista()
             && !self.actualizar.abierto
@@ -3703,6 +3716,7 @@ impl AplicacionKrust {
         self.vigilar_cierre_de_ventana(&ctx);
         // Las preguntas de una pestaña no impiden pasar a otra.
         let de_la_pestana = self.panel_con_pregunta().is_some()
+            || self.hay_dialogo_servidor()
             || (self.hay_confirmacion_a_la_vista()
                 && matches!(
                     self.confirmacion,
@@ -3715,7 +3729,6 @@ impl AplicacionKrust {
             || self.paleta_comandos.is_some()
             || self.renombrando.is_some()
             || self.dialogo_proyecto.is_some()
-            || self.dialogo_servidor.is_some()
             || self.lateral.hay_diferencia();
         let ajustes_abiertos = de_la_pestana || de_la_ventana;
         // Mientras se graba un atajo en Ajustes, las teclas son para él.
@@ -3802,8 +3815,15 @@ impl AplicacionKrust {
         self.teclado_en_lateral &= !std::mem::take(&mut self.lateral.tomar_teclado)
             && (ctx.memory(|m| m.focused().is_some()) || egui::Popup::is_any_open(&ctx));
         let hojas = self.pestanas[self.activa].nodo.hojas();
-        if let Some(aviso) = lista_avisos::franja(ui, paleta, &hojas) {
-            self.lista_avisos.ver(&ctx, aviso);
+        let quitar = self.configuracion.quitar_avisos == QuitarAvisos::AlAbrirlos;
+        if let Some(aviso) = lista_avisos::franja(ui, paleta, &hojas, quitar) {
+            if self.configuracion.barra.avisos {
+                self.lista_avisos.ver(&ctx, aviso);
+            } else {
+                // Sin la campana en la barra, su lista no tiene dónde abrirse.
+                self.lista_avisos.desplegar(aviso);
+                self.abrir_especial(Especial::Avisos);
+            }
         }
         let central = egui::CentralPanel::default()
             .frame(egui::Frame::NONE)

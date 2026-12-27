@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 
@@ -16,6 +16,8 @@ struct Aviso {
 
 /// Avisos que se recuerdan.
 const MAX_HISTORIAL: usize = 50;
+/// Lo que queda en la lista un aviso ya visto, si se quitan con el tiempo.
+const DURA_VISTO: Duration = Duration::from_secs(60 * 60);
 
 /// Un aviso ya dado, para la lista de la campana.
 #[derive(Clone)]
@@ -34,6 +36,8 @@ pub struct Pasado {
     visto: bool,
     /// Se descartó o se vieron sus detalles: ya no sale en la franja.
     atendido: bool,
+    /// Desde cuándo cuenta el tiempo para quitarlo: al verlo o, si es de riesgo, al atenderlo.
+    desde: Option<Instant>,
 }
 
 /// El proceso que causó un aviso.
@@ -47,6 +51,24 @@ pub struct Riesgo {
 }
 
 impl Pasado {
+    fn ver(&mut self) {
+        self.visto = true;
+        if self.riesgo.is_none() {
+            self.desde.get_or_insert_with(Instant::now);
+        }
+    }
+
+    fn atender(&mut self) {
+        self.visto = true;
+        self.atendido = true;
+        self.desde = Some(Instant::now());
+    }
+
+    fn vencido(&self, ahora: Instant) -> bool {
+        self.desde
+            .is_some_and(|d| ahora.saturating_duration_since(d) >= DURA_VISTO)
+    }
+
     pub fn para_copiar(&self) -> String {
         let mut texto = format!("{}\n{}", self.titulo, self.texto);
         if let Some(r) = &self.riesgo {
@@ -116,6 +138,7 @@ pub fn anotar(titulo: &str, texto: &str, panel: usize, terminal: &str, riesgo: O
         sin_terminal: false,
         visto: false,
         atendido: false,
+        desde: None,
     });
 }
 
@@ -130,17 +153,33 @@ pub fn sin_ver() -> Vec<(usize, bool)> {
     sin_ver.map(|a| (a.panel, a.riesgo.is_some())).collect()
 }
 
-/// Los avisos de esas terminales, que el usuario tiene delante, quedan como vistos.
-pub fn marcar_vistos(paneles: &[usize]) {
-    for aviso in historial().iter_mut() {
-        aviso.visto |= paneles.contains(&aviso.panel);
+/// Los avisos de esas terminales, que el usuario tiene delante, quedan como vistos. Con `quitar`,
+/// salen de la lista, menos los de riesgo.
+pub fn marcar_vistos(paneles: &[usize], quitar: bool) {
+    let mut historial = historial();
+    if quitar {
+        historial.retain(|a| a.riesgo.is_some() || !paneles.contains(&a.panel));
     }
+    let delante = historial.iter_mut().filter(|a| paneles.contains(&a.panel));
+    delante.for_each(Pasado::ver);
+}
+
+/// Quita los que se vieron hace más de una hora.
+pub fn quitar_vencidos() {
+    let ahora = Instant::now();
+    historial().retain(|a| !a.vencido(ahora));
+}
+
+pub fn quitar(id: u64) {
+    historial().retain(|a| a.id != id);
 }
 
 /// Los últimos avisos. Con `vistos`, el usuario los tiene delante.
 pub fn ver_historial(vistos: bool) -> Vec<Pasado> {
     let mut historial = historial();
-    historial.iter_mut().for_each(|a| a.visto |= vistos);
+    if vistos {
+        historial.iter_mut().for_each(Pasado::ver);
+    }
     historial.iter().cloned().collect()
 }
 
@@ -153,9 +192,10 @@ pub fn riesgo_pendiente(paneles: &[usize]) -> Option<Pasado> {
     pendientes.next().cloned()
 }
 
+/// Se abrió o se descartó.
 pub fn atender(id: u64) {
     if let Some(aviso) = historial().iter_mut().find(|a| a.id == id) {
-        aviso.atendido = true;
+        aviso.atender();
     }
 }
 
@@ -538,9 +578,21 @@ mod pruebas {
         assert_eq!(historial().len(), MAX_HISTORIAL);
         let aviso = riesgo_pendiente(&[PANEL]).expect("sigue en la lista");
         // Verlo no lo quita de la franja; atenderlo, sí.
-        marcar_vistos(&[PANEL]);
+        marcar_vistos(&[PANEL], false);
         assert!(riesgo_pendiente(&[PANEL]).is_some());
+        let luego = Instant::now() + DURA_VISTO * 2;
+        let vencidos = || historial().iter().filter(|a| a.vencido(luego)).count();
+        // Los corrientes ya se vieron; el de riesgo espera a que se atienda.
+        assert_eq!(vencidos(), MAX_HISTORIAL - 1);
+        anotar("Sin ver", "", PANEL, "t", None);
+        assert_eq!(vencidos(), MAX_HISTORIAL - 2);
+        quitar_vencidos();
+        assert_eq!(historial().len(), MAX_HISTORIAL);
+        marcar_vistos(&[PANEL], true);
+        assert!(riesgo_pendiente(&[PANEL]).is_some());
+        assert_eq!(historial().len(), 1);
         atender(aviso.id);
         assert!(riesgo_pendiente(&[PANEL]).is_none());
+        assert_eq!(vencidos(), 1);
     }
 }

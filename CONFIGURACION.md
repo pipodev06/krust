@@ -47,6 +47,7 @@ También puedes editar `config.toml`, en `%APPDATA%\krust`. Los cambios se aplic
 | `permitir_osc52` | `true` | Los programas pueden copiar al portapapeles, por ejemplo por SSH. Nunca leerlo. |
 | `avisos` | `true` | Notifica cuando un agente termina o pide permiso y Krust está detrás. La variable `KRUST_AVISA`, con la que los agentes saben que Krust ya avisa, cambia solo en las terminales nuevas. |
 | `aviso_de_comando` | `30` | Avisa al terminar un comando que tardó al menos estos segundos. Con 0, no avisa. |
+| `quitar_avisos` | `"una-hora"` | Cuándo sale un aviso de la lista de la campana: `"una-hora"` después de verlo, `"al-abrirlos"` (también al ir a su terminal) o `"nunca"` (quedan los últimos 50 hasta cerrar Krust). Los que no has visto no se quitan, y los de riesgo quedan hasta que los abras o descartes. |
 | `revisar_pegado` | `true` | Pregunta antes de pegar un comando que parece peligroso. |
 | `vigilar_procesos` | `true` | Avisa si se lanza un programa que parece peligroso. No lo detiene. |
 | `visor` | `true` | Con Ctrl+clic, los archivos de texto y las imágenes se ven en Krust. |

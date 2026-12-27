@@ -312,6 +312,18 @@ pub enum AbrirPerfiles {
     DobleClic,
 }
 
+/// Cuándo se quita de la lista un aviso. Los que no se vieron quedan siempre.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum QuitarAvisos {
+    /// Una hora después de verlo.
+    #[default]
+    UnaHora,
+    /// Al terminar de leerlo o ir a su terminal.
+    AlAbrirlos,
+    Nunca,
+}
+
 /// Dónde se abre un archivo para verlo.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[serde(rename_all = "lowercase")]
@@ -403,6 +415,7 @@ pub struct Configuracion {
     pub avisos: bool,
     /// Segundos desde los que un comando se considera largo y se avisa al terminar; 0 no avisa.
     pub aviso_de_comando: u32,
+    pub quitar_avisos: QuitarAvisos,
     /// Busca versiones nuevas en GitHub una vez al día. No descarga nada por su cuenta.
     pub buscar_actualizaciones: bool,
     /// Al abrir, recupera las pestañas, paneles y carpetas de la vez anterior.
@@ -462,6 +475,7 @@ impl Default for Configuracion {
             permitir_osc52: true,
             avisos: true,
             aviso_de_comando: 30,
+            quitar_avisos: QuitarAvisos::default(),
             buscar_actualizaciones: true,
             restaurar_sesion: true,
             misma_carpeta: false,
@@ -538,6 +552,9 @@ avisos = true
 
 # Avisar también al terminar un comando que tardó al menos estos segundos. Con 0, no avisa
 aviso_de_comando = 30
+
+# Cuándo se quitan los avisos de la campana: \"una-hora\" después de verlos, \"al-abrirlos\" o \"nunca\"
+quitar_avisos = \"una-hora\"
 
 # Buscar versiones nuevas en GitHub una vez al día. No descarga nada sin preguntar
 buscar_actualizaciones = true

@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 use eframe::egui;
 
 use super::ajustes::{self, campos_de_serie, campos_de_telnet, selector_de_color};
+use super::consulta::Consulta;
 use super::dialogo;
 use super::tema;
-use crate::configuracion::servidores::{self, PUERTO_SSH, Servidor};
+use crate::configuracion::servidores::{self, PUERTO_SSH, Respuesta, Servidor};
 use crate::configuracion::{Conexion, Perfil};
 
 const ANCHO: f32 = 260.0;
@@ -44,6 +45,14 @@ pub enum Dialogo {
     /// Telnet o puerto serie, que se guardan como perfiles.
     Conexion(Box<EdicionDeConexion>),
     Quitar(Box<Quitar>),
+    Prueba(Box<Prueba>),
+}
+
+/// Prueba de acceso a un servidor: mientras se hace y, después, su resultado.
+pub struct Prueba {
+    servidor: Servidor,
+    consulta: Option<Consulta<Respuesta>>,
+    respuesta: Respuesta,
 }
 
 /// Lo que se va a quitar de la lista, y si se cierran también sus sesiones.
@@ -93,6 +102,8 @@ pub enum Resultado {
         perfil: Perfil,
     },
     Quitar(Box<Quitar>),
+    /// Se supo si entra solo. El diálogo sigue abierto con el resultado.
+    Probado(Servidor, bool),
 }
 
 impl Dialogo {
@@ -145,8 +156,18 @@ impl Dialogo {
         }))
     }
 
+    pub fn probar(ctx: &egui::Context, servidor: Servidor) -> Self {
+        let probado = servidor.clone();
+        Self::Prueba(Box::new(Prueba {
+            servidor,
+            consulta: Some(Consulta::nueva(ctx, move || Some(probado.probar()))),
+            respuesta: Respuesta::default(),
+        }))
+    }
+
     pub fn mostrar(&mut self, ctx: &egui::Context, zona: egui::Rect) -> Resultado {
         match self {
+            Self::Prueba(prueba) => prueba.mostrar(ctx, zona),
             Self::Editar(edicion) => edicion.mostrar(ctx, zona),
             Self::Conexion(edicion) => edicion.mostrar(ctx, zona),
             Self::Quitar(que) => match confirmar_quitar(ctx, zona, que) {
@@ -180,6 +201,62 @@ fn confirmar_quitar(ctx: &egui::Context, zona: egui::Rect, que: &mut Quitar) -> 
         ui.add_space(4.0);
         ui.checkbox(&mut que.cerrar_sesiones, texto);
     })
+}
+
+impl Prueba {
+    fn mostrar(&mut self, ctx: &egui::Context, zona: egui::Rect) -> Resultado {
+        use egui_phosphor::regular as iconos;
+        let llegada = self.consulta.as_mut().and_then(Consulta::tomar);
+        if let Some(respuesta) = llegada {
+            self.consulta = None;
+            self.respuesta = respuesta.unwrap_or_default();
+            if let Some(entra) = self.respuesta.0 {
+                ctx.request_repaint();
+                return Resultado::Probado(self.servidor.clone(), entra);
+            }
+        }
+        let paleta = tema::paleta_actual(ctx);
+        let probando = self.consulta.is_some();
+        let (titulo, icono, color) = match self.respuesta.0 {
+            _ if probando => ("Probando la conexión", "", paleta.texto),
+            Some(true) => ("Conexión exitosa", iconos::CHECK_CIRCLE, paleta.exito),
+            Some(false) => ("Pide contraseña", iconos::WARNING, paleta.advertencia),
+            None => ("No se pudo conectar", iconos::X_CIRCLE, paleta.peligro),
+        };
+        let cerrar = dialogo::marco(ctx, zona, "prueba_ssh", titulo, 360.0, |ui| {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if probando {
+                    ui.spinner();
+                    ui.label(format!("Entrando a «{}»…", self.servidor.nombre));
+                } else {
+                    ui.label(
+                        egui::RichText::new(icono)
+                            .size(22.0 * tema::escala(ui))
+                            .color(color),
+                    );
+                    ui.add(egui::Label::new(&self.respuesta.1).wrap());
+                }
+            });
+            dialogo::botones(ui, |ui| {
+                if probando {
+                    ui.button("Cancelar").clicked()
+                } else {
+                    ui.add(dialogo::boton_principal(ui, "Aceptar", false))
+                        .clicked()
+                }
+            })
+        });
+        let teclas = ctx.input_mut(|i| {
+            let intro = i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+            i.consume_key(egui::Modifiers::NONE, egui::Key::Escape) || (intro && !probando)
+        });
+        if cerrar || teclas {
+            Resultado::Cerrar
+        } else {
+            Resultado::Abierto
+        }
+    }
 }
 
 impl EdicionDeConexion {
@@ -220,7 +297,7 @@ impl EdicionDeConexion {
                         let clave = egui::Id::unique("conexion_serie");
                         campos_de_serie(ui, clave, &mut self.perfil, &mut self.puertos);
                     }
-                    ui.label("Nombre");
+                    tema::etiqueta_de_fila(ui, "Nombre");
                     ui.vertical(|ui| {
                         campo_de_nombre(ui, &mut self.perfil.nombre, ajustes::ANCHO, repetido)
                     });
@@ -334,16 +411,14 @@ impl Edicion {
     }
 
     fn campos(&mut self, ui: &mut egui::Ui, error_de_destino: Option<&str>, repetido: bool) {
-        ui.label("Servidor");
+        tema::etiqueta_de_fila(ui, "Servidor");
         ui.vertical(|ui| {
             let campo = ui.add(
                 tema::campo(&mut self.destino)
                     .hint_text("usuario@192.168.1.10")
                     .desired_width(ANCHO),
             );
-            if ui.memory(|m| m.focused().is_none()) {
-                campo.request_focus();
-            }
+            tema::enfocar_al_abrir(ui, &campo, &self.destino);
             if campo.changed() {
                 // El puerto escrito aquí se ve en su campo.
                 let mut leido = self.servidor.clone();
@@ -358,7 +433,7 @@ impl Edicion {
         });
         ui.end_row();
 
-        ui.label("Nombre");
+        tema::etiqueta_de_fila(ui, "Nombre");
         ui.vertical(|ui| campo_de_nombre(ui, &mut self.servidor.nombre, ANCHO, repetido));
         ui.end_row();
 
@@ -375,7 +450,7 @@ impl Edicion {
         }
         ui.end_row();
 
-        ui.label("Entrar con");
+        tema::etiqueta_de_fila(ui, "Entrar con");
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.con_llave, true, "Llave");

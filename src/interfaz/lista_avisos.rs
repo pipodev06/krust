@@ -1,7 +1,7 @@
 //! La campana de la barra superior con los últimos avisos, y la franja que enseña sobre la terminal
 //! los de riesgo.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
@@ -12,10 +12,11 @@ use super::avisos::{self, Pasado};
 use super::botones::Boton;
 use super::consulta::Consulta;
 use super::tema::{self, Paleta};
+use crate::configuracion::QuitarAvisos;
 
 /// Cada cuánto se comprueba, con la lista abierta, si los procesos avisados siguen en marcha.
 const REVISION: Duration = Duration::from_secs(2);
-const SIN_AVISOS: &str = "Sin avisos. Aquí quedan hasta que cierres Krust.";
+const SIN_AVISOS: &str = "Sin avisos. Cuándo se quitan se elige en Ajustes, Comportamiento.";
 
 /// Lo que se pide desde la campana.
 pub enum Pedido {
@@ -29,6 +30,10 @@ pub enum Pedido {
 pub struct ListaDeAvisos {
     /// Aviso desplegado.
     desplegado: Option<u64>,
+    /// Los que el usuario abrió, hasta que deja de tenerlos delante.
+    abiertos: BTreeSet<u64>,
+    /// Aquellos cuyo detalle se dibujó desde la última revisión, o está por dibujarse.
+    dibujados: BTreeSet<u64>,
     /// Hay que abrir la lista en el próximo cuadro.
     abrir: bool,
     /// Si cada proceso avisado sigue en marcha. Falta el que aún no se consultó.
@@ -40,9 +45,29 @@ pub struct ListaDeAvisos {
 impl ListaDeAvisos {
     /// Abre la lista con ese aviso desplegado.
     pub fn ver(&mut self, ctx: &egui::Context, aviso: u64) {
-        self.desplegado = Some(aviso);
+        self.desplegar(aviso);
         self.abrir = true;
         ctx.request_repaint();
+    }
+
+    /// Deja ese aviso desplegado para verlo en la pestaña.
+    pub fn desplegar(&mut self, aviso: u64) {
+        avisos::atender(aviso);
+        self.desplegado = Some(aviso);
+        self.abiertos.insert(aviso);
+        self.dibujados.insert(aviso);
+    }
+
+    /// Quita los avisos que ya toca. Se llama una vez por cuadro, antes de dibujar la lista.
+    pub fn quitar_vistos(&mut self, cuando: QuitarAvisos) {
+        let dibujados = std::mem::take(&mut self.dibujados);
+        let cerrados: Vec<u64> = self.abiertos.difference(&dibujados).copied().collect();
+        self.abiertos.retain(|id| dibujados.contains(id));
+        match cuando {
+            QuitarAvisos::UnaHora => avisos::quitar_vencidos(),
+            QuitarAvisos::AlAbrirlos => cerrados.into_iter().for_each(avisos::quitar),
+            QuitarAvisos::Nunca => {}
+        }
     }
 
     /// La campana y, si está abierta, su lista.
@@ -172,7 +197,7 @@ impl ListaDeAvisos {
                 lista.id_salt("lista").show(ui, |ui| {
                     for aviso in &pasados {
                         if renglon(ui, paleta, aviso, aviso.id == elegido.id).clicked() {
-                            self.desplegado = Some(aviso.id);
+                            self.desplegar(aviso.id);
                         }
                     }
                 });
@@ -209,7 +234,11 @@ impl ListaDeAvisos {
     fn fila(&mut self, ui: &mut egui::Ui, paleta: &Paleta, aviso: &Pasado) -> bool {
         let desplegado = self.desplegado == Some(aviso.id);
         if renglon(ui, paleta, aviso, desplegado).clicked() {
-            self.desplegado = (!desplegado).then_some(aviso.id);
+            if desplegado {
+                self.desplegado = None;
+            } else {
+                self.desplegar(aviso.id);
+            }
         }
         let margen = egui::Margin {
             left: 32,
@@ -224,7 +253,8 @@ impl ListaDeAvisos {
                 .inner
     }
 
-    fn detalle(&self, ui: &mut egui::Ui, paleta: &Paleta, aviso: &Pasado) -> bool {
+    fn detalle(&mut self, ui: &mut egui::Ui, paleta: &Paleta, aviso: &Pasado) -> bool {
+        self.dibujados.insert(aviso.id);
         let mut ir = false;
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
@@ -339,8 +369,8 @@ fn icono_de(aviso: &Pasado, paleta: &Paleta) -> (&'static str, egui::Color32) {
 }
 
 /// Franja con el último aviso de riesgo de esas terminales, hasta que se cierre o se vean sus
-/// detalles. Devuelve el aviso del que se piden.
-pub fn franja(ui: &mut egui::Ui, paleta: &Paleta, paneles: &[usize]) -> Option<u64> {
+/// detalles. Devuelve el aviso del que se piden. Con `quitar`, el descartado sale de la lista.
+pub fn franja(ui: &mut egui::Ui, paleta: &Paleta, paneles: &[usize], quitar: bool) -> Option<u64> {
     let aviso = avisos::riesgo_pendiente(paneles)?;
     let mut ver = false;
     let marco = egui::Frame::new()
@@ -353,6 +383,9 @@ pub fn franja(ui: &mut egui::Ui, paleta: &Paleta, paneles: &[usize]) -> Option<u
                 let cerrar = Boton::nuevo(iconos::X, "Descartar").angosto(true);
                 if cerrar.mostrar(ui).clicked() {
                     avisos::atender(aviso.id);
+                    if quitar {
+                        avisos::quitar(aviso.id);
+                    }
                 }
                 ver = Boton::nuevo(iconos::INFO, "Ver detalles")
                     .mostrar(ui)
@@ -366,8 +399,5 @@ pub fn franja(ui: &mut egui::Ui, paleta: &Paleta, paneles: &[usize]) -> Option<u
                 });
             });
         });
-    if ver {
-        avisos::atender(aviso.id);
-    }
     ver.then_some(aviso.id)
 }
