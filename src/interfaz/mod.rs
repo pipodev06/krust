@@ -18,6 +18,7 @@ mod discos;
 mod disposicion;
 mod enlaces;
 mod entrada;
+mod envio;
 mod explorador;
 mod fuentes;
 mod gestor_ssh;
@@ -29,6 +30,7 @@ mod monitor;
 mod panel;
 mod pegado;
 mod proyectos;
+mod puertos;
 mod raton;
 mod servidores;
 pub mod tema;
@@ -64,6 +66,7 @@ use consulta::Consulta;
 use dialogo::Dialogo;
 use disposicion::{Eje, Nodo};
 use enlaces::Destino;
+use envio::Envio;
 use panel::Actividad;
 use panel::Panel;
 use ventanas::Mudanza;
@@ -1006,7 +1009,7 @@ impl AplicacionKrust {
         }
         let enfocado = self.pestanas[self.activa].enfocado;
         if let Some(panel) = self.paneles.get_mut(&enfocado) {
-            if let Some(nota) = panel.pegar_archivos(rutas) {
+            if let Some(nota) = panel.pegar_archivos(ctx, rutas) {
                 self.mostrar_nota(ctx, &nota);
             }
         } else if let Some(ruta) = rutas.into_iter().find(|r| visor::puede_ver(r)) {
@@ -1386,6 +1389,10 @@ impl AplicacionKrust {
             Orden::Monitor => {
                 self.abrir_especial(Especial::Monitor);
             }
+            Orden::Puertos => {
+                self.monitor.ver_puertos();
+                self.abrir_especial(Especial::Monitor);
+            }
             Orden::Lateral => self.lateral.visible = !self.lateral.visible,
             Orden::TecladoEnLateral => {
                 self.lateral.visible = true;
@@ -1715,24 +1722,31 @@ impl AplicacionKrust {
         }
     }
 
-    /// Panel de la pestaña activa con un pegado por confirmar. Los de otras esperan a que se vean.
-    fn pegado_en_duda(&self) -> Option<usize> {
+    /// Panel de la pestaña activa con un pegado o un envío por confirmar. Los de otras esperan a que se vean.
+    fn panel_con_pregunta(&self) -> Option<usize> {
         let hojas = self.pestanas.get(self.activa)?.nodo.hojas();
         hojas.into_iter().find(|id| {
             let panel = self.paneles.get(id);
-            panel.is_some_and(|p| p.pegado_en_duda.is_some())
+            panel.is_some_and(|p| {
+                p.pegado_en_duda.is_some() || p.envio.as_ref().is_some_and(Envio::por_confirmar)
+            })
         })
     }
 
     /// Pregunta antes de pegar algo que parece peligroso. Intro no lo pega sin elegir el botón.
     fn mostrar_pegado_en_duda(&mut self, ctx: &egui::Context, zona: egui::Rect) {
-        let Some(id) = self.pegado_en_duda() else {
+        let Some(id) = self.panel_con_pregunta() else {
             return;
         };
         let Some(panel) = self.paneles.get_mut(&id) else {
             return;
         };
         let Some(duda) = &panel.pegado_en_duda else {
+            if let Some(envio) = &mut panel.envio
+                && envio.preguntar(ctx, zona) == Some(false)
+            {
+                panel.envio = None;
+            }
             return;
         };
         let titulo = format!("¿Pegar este comando en «{}»?", titulo_panel(panel));
@@ -3430,7 +3444,7 @@ impl AplicacionKrust {
             && self.renombrando.is_none()
             && self.dialogo_proyecto.is_none()
             && self.dialogo_servidor.is_none()
-            && self.pegado_en_duda().is_none()
+            && self.panel_con_pregunta().is_none()
             && !self.hay_confirmacion_a_la_vista()
             && !self.actualizar.abierto
             && !self.lateral.hay_diferencia()
@@ -3688,7 +3702,7 @@ impl AplicacionKrust {
 
         self.vigilar_cierre_de_ventana(&ctx);
         // Las preguntas de una pestaña no impiden pasar a otra.
-        let de_la_pestana = self.pegado_en_duda().is_some()
+        let de_la_pestana = self.panel_con_pregunta().is_some()
             || (self.hay_confirmacion_a_la_vista()
                 && matches!(
                     self.confirmacion,
@@ -3749,6 +3763,12 @@ impl AplicacionKrust {
         }
         if !ajustes_abiertos {
             self.recibir_archivos(&ctx);
+        }
+        for panel in self.paneles.values_mut() {
+            if let Some(nota) = panel.revisar_envio(&ctx) {
+                self.nota = Some((nota, Instant::now() + DURACION_DE_NOTA));
+                ctx.request_repaint_after(DURACION_DE_NOTA);
+            }
         }
         // Un clic derecho que no se atendió (búsqueda o diálogo abiertos) no debe pegar después.
         for panel in self.paneles.values_mut() {

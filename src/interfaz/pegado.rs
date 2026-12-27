@@ -69,12 +69,24 @@ impl Contenido {
                     .collect();
                 Ok(rutas.join(" "))
             }
+            Self::Imagen { .. } => {
+                let rutas = self.en_archivos()?;
+                Self::Archivos(rutas).en_texto(programa)
+            }
+        }
+    }
+
+    /// Los archivos que hay que enviar a otro equipo. Un texto no tiene.
+    pub fn en_archivos(self) -> Result<Vec<PathBuf>, String> {
+        match self {
+            Self::Texto(_) => Ok(Vec::new()),
+            Self::Archivos(archivos) => Ok(archivos),
             Self::Imagen { ancho, alto, rgba } => {
                 // En Linux la carpeta temporal es de todos los usuarios.
                 let base = dirs::cache_dir().filter(|_| cfg!(target_os = "linux"));
                 let carpeta = base.unwrap_or_else(std::env::temp_dir).join("krust");
                 guardar_png(&carpeta, ancho, alto, &rgba)
-                    .map(|ruta| entre_comillas(&ruta, programa))
+                    .map(|ruta| vec![ruta])
                     .map_err(|e| format!("No se pudo pegar la imagen: {e}"))
             }
         }

@@ -10,6 +10,7 @@ use super::arbol_git::recortado;
 use super::botones::Boton;
 use super::consulta::Consulta;
 use super::dialogo::Dialogo;
+use super::puertos::Puertos;
 use super::tema::{self, Paleta};
 use crate::configuracion::Indicadores;
 use crate::monitor::{self, Fallo, Medido, Muestra, Uso};
@@ -38,6 +39,13 @@ enum Columna {
     Memoria,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Vista {
+    Equipo,
+    Krust,
+    Puertos,
+}
+
 /// Ejecutable y argumentos.
 type Orden = (String, Vec<String>);
 
@@ -49,7 +57,8 @@ pub struct Monitor {
     ahora: Option<Punto>,
     columna: Columna,
     descendente: bool,
-    solo_krust: bool,
+    vista: Vista,
+    puertos: Puertos,
     filtro: String,
     /// PID e inicio del proceso elegido, y cómo se lanzó.
     elegido: Option<(u32, u64)>,
@@ -71,7 +80,8 @@ impl Default for Monitor {
             ahora: None,
             columna: Columna::Cpu,
             descendente: true,
-            solo_krust: false,
+            vista: Vista::Equipo,
+            puertos: Puertos::default(),
             filtro: String::new(),
             elegido: None,
             orden: None,
@@ -88,6 +98,15 @@ enum Fila<'a> {
 }
 
 impl Monitor {
+    fn solo_krust(&self) -> bool {
+        self.vista == Vista::Krust
+    }
+
+    pub fn ver_puertos(&mut self) {
+        self.vista = Vista::Puertos;
+        self.elegido = None;
+    }
+
     /// `terminales`: proceso principal y nombre de cada una.
     pub fn mostrar(
         &mut self,
@@ -112,9 +131,17 @@ impl Monitor {
             let usos = std::mem::take(&mut self.usos);
             let elegido = usos.iter().find(|u| self.elegido == Some(clave(u)));
             let alto = ui.available_height() - if elegido.is_some() { 72.0 } else { 0.0 };
-            let filas = self.filas(&usos, &duenos);
             ui.allocate_ui(egui::vec2(ui.available_width(), alto.max(60.0)), |ui| {
-                self.tabla(ui, paleta, &filas);
+                if self.vista == Vista::Puertos {
+                    let elegido = self.elegido;
+                    let pulsado = self.puertos.tabla(ui, paleta, &self.filtro, elegido);
+                    if let Some(proceso) = pulsado {
+                        self.elegir(ui.ctx(), proceso);
+                    }
+                } else {
+                    let filas = self.filas(&usos, &duenos);
+                    self.tabla(ui, paleta, &filas);
+                }
             });
             if let Some(uso) = elegido {
                 self.detalle(ui, paleta, uso);
@@ -230,15 +257,30 @@ impl Monitor {
             ui.add_space(8.0);
         }
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.solo_krust, false, "Todo el equipo");
-            ui.selectable_value(&mut self.solo_krust, true, "Solo en Krust");
+            for (vista, texto) in [
+                (Vista::Equipo, "Todo el equipo"),
+                (Vista::Krust, "Solo en Krust"),
+                (Vista::Puertos, "Puertos"),
+            ] {
+                if ui.selectable_value(&mut self.vista, vista, texto).changed() {
+                    self.elegido = None;
+                }
+            }
             ui.add_space(8.0);
             ui.add(
                 tema::campo(&mut self.filtro)
-                    .hint_text("Buscar programa o PID")
+                    .hint_text(if self.vista == Vista::Puertos {
+                        "Buscar puerto o programa"
+                    } else {
+                        "Buscar programa o PID"
+                    })
                     .desired_width(200.0),
             );
         });
+        if self.vista == Vista::Puertos {
+            ui.add_space(4.0);
+            self.puertos.barra(ui);
+        }
         self.fallo_al_detener(ui, paleta);
     }
 
@@ -285,7 +327,7 @@ impl Monitor {
         let dueno = |u: &Uso| duenos.get(&u.proceso.pid).map_or("", |(_, n)| n);
         let mut lista: Vec<&Uso> = usos
             .iter()
-            .filter(|u| !self.solo_krust || !dueno(u).is_empty())
+            .filter(|u| !self.solo_krust() || !dueno(u).is_empty())
             .filter(|u| {
                 u.proceso.nombre.to_lowercase().contains(&buscado)
                     || u.proceso.pid.to_string().starts_with(&buscado)
@@ -311,7 +353,7 @@ impl Monitor {
                 .then(pb.memoria.cmp(&pa.memoria))
                 .then(pa.pid.cmp(&pb.pid))
         });
-        if !self.solo_krust {
+        if !self.solo_krust() {
             return lista
                 .into_iter()
                 .map(|u| Fila::Proceso(u, dueno(u)))
@@ -338,10 +380,19 @@ impl Monitor {
         filas
     }
 
+    /// Muestra los detalles de un proceso, o los quita si ya se veían.
+    fn elegir(&mut self, ctx: &egui::Context, proceso: (u32, u64)) {
+        self.error = None;
+        let nuevo = self.elegido != Some(proceso);
+        self.elegido = nuevo.then_some(proceso);
+        self.orden =
+            nuevo.then(|| Consulta::nueva(ctx, move || crate::pty::detalle_de_proceso(proceso.0)));
+    }
+
     fn tabla(&mut self, ui: &mut egui::Ui, paleta: &Paleta, filas: &[Fila]) {
         let ancho = ui.available_width() - 12.0;
         // Bordes derechos de las columnas, desde el inicio de la fila.
-        let con_terminal = !self.solo_krust && ancho >= 560.0;
+        let con_terminal = !self.solo_krust() && ancho >= 560.0;
         let (memoria, cpu, pid) = (ancho - 8.0, ancho - 108.0, ancho - 188.0);
         let terminal = ancho - 420.0;
         let fin_nombre = if con_terminal { terminal } else { pid - 70.0 };
@@ -408,7 +459,7 @@ impl Monitor {
             let buscado = self.filtro.trim();
             if buscado.parse::<u32>().is_err() {
                 ui.weak("Ningún programa coincide.");
-            } else if self.solo_krust {
+            } else if self.solo_krust() {
                 ui.weak(format!(
                     "Ningún proceso {buscado} en Krust. Búscalo en «Todo el equipo»."
                 ));
@@ -456,7 +507,7 @@ impl Monitor {
                             };
                             ui.painter().rect_filled(rect, 4.0, fondo);
                         }
-                        let sangria = if self.solo_krust { 24.0 } else { 8.0 };
+                        let sangria = if self.solo_krust() { 24.0 } else { 8.0 };
                         izquierda(sangria, &uso.proceso.nombre, paleta.texto, fin_nombre);
                         if con_terminal {
                             izquierda(terminal + 8.0, dueno, paleta.texto_tenue, pid - 70.0);
@@ -471,14 +522,7 @@ impl Monitor {
                         poner(cpu, format!("{:.1} %", uso.cpu), color);
                         poner(memoria, en_bytes(uso.proceso.memoria), paleta.texto);
                         if resp.clicked() {
-                            self.error = None;
-                            self.elegido = (!elegido).then_some(clave(uso));
-                            let pid = uso.proceso.pid;
-                            self.orden = (!elegido).then(|| {
-                                Consulta::nueva(ui.ctx(), move || {
-                                    crate::pty::detalle_de_proceso(pid)
-                                })
-                            });
+                            self.elegir(ui.ctx(), clave(uso));
                         }
                     }
                 }

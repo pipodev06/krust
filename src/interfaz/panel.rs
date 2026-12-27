@@ -11,8 +11,10 @@ use super::atajos;
 use super::busqueda::Busqueda;
 use super::enlaces;
 use super::entrada;
+use super::envio::{self, Envio};
 use super::pegado;
 use super::vista_terminal::EstadoVista;
+use crate::configuracion::envio::Destino;
 use crate::configuracion::{Conexion, Configuracion, Perfil};
 use crate::pty::{EventoPty, Integracion, Prisa, SesionPty};
 use crate::riesgos;
@@ -191,6 +193,8 @@ pub struct Panel {
     comando_inicial: Option<String>,
     /// Texto pegado que parece peligroso: espera a que el usuario decida.
     pub pegado_en_duda: Option<PegadoEnDuda>,
+    /// Archivos que van al servidor de esta terminal, aceptados o no.
+    pub envio: Option<Envio>,
     /// Tamaño que tendrá la terminal cuando deje de cambiar, y desde cuándo se pide.
     tamano_pendiente: Option<((usize, usize), Instant)>,
     /// Ya recibió su primer tamaño real.
@@ -397,6 +401,7 @@ impl Panel {
             hubo_entrada: false,
             comando_inicial: None,
             pegado_en_duda: None,
+            envio: None,
             tamano_pendiente: None,
             medido: false,
         }
@@ -854,8 +859,8 @@ impl Panel {
         // Una terminal solo recibe texto: de una imagen se pega la ruta del archivo.
         let mut nota = None;
         if let Some(contenido) = imagen {
-            match self.en_texto(contenido) {
-                Ok(texto) => textos.push(texto),
+            match self.en_texto(ctx, contenido) {
+                Ok(texto) => textos.extend(texto),
                 Err(error) => nota = Some(error),
             }
         }
@@ -902,19 +907,66 @@ impl Panel {
         self.escribir(&entrada::preparar_pegado(texto, con_corchetes));
     }
 
-    fn en_texto(&self, contenido: pegado::Contenido) -> Result<String, String> {
+    /// El servidor en el que está esta terminal: el de su perfil, o el del `ssh` que se escribió.
+    fn servidor(&self) -> Option<Destino> {
+        self.sesion.as_ref()?;
+        if self.perfil.es_ssh() {
+            Destino::de_orden(&self.perfil.programa, &self.perfil.argumentos)
+        } else if self.perfil.es_remoto() {
+            None
+        } else {
+            let (programa, argumentos) = crate::pty::ssh_de(self.pid()?)?;
+            Destino::de_orden(&programa, &argumentos)
+        }
+    }
+
+    /// `None` si la ruta se sabrá después de enviarlo al servidor.
+    fn en_texto(
+        &mut self,
+        ctx: &egui::Context,
+        contenido: pegado::Contenido,
+    ) -> Result<Option<String>, String> {
+        if let Some(destino) = self.servidor() {
+            if self.envio.is_some() {
+                return Err("Espera a que termine el envío anterior.".to_owned());
+            }
+            self.envio = Some(Envio::nuevo(ctx, destino, contenido.en_archivos()?)?);
+            return Ok(None);
+        }
         if self.perfil.es_remoto() {
             return Err("No se pegó: el otro equipo no puede abrir archivos de este.".to_owned());
         }
-        contenido.en_texto(&self.perfil.programa)
+        contenido.en_texto(&self.perfil.programa).map(Some)
+    }
+
+    /// Escribe la ruta de lo que ya llegó al servidor. Devuelve lo que haya que contar.
+    pub fn revisar_envio(&mut self, ctx: &egui::Context) -> Option<String> {
+        let resultado = match self.envio.as_mut()?.revisar(ctx)? {
+            envio::Estado::Enviando(texto) => return Some(texto),
+            envio::Estado::Terminado(resultado) => resultado,
+        };
+        let destino = self.envio.take()?.destino.clone();
+        match resultado {
+            // Mientras tanto se pudo salir del servidor: ahí la ruta no serviría.
+            Ok(rutas) if self.esperando_reconexion || self.servidor() != Some(destino) => {
+                Some(format!("Enviado: {rutas}"))
+            }
+            Ok(rutas) => {
+                self.pegar(&rutas);
+                Some("Enviado.".to_owned())
+            }
+            Err(error) => Some(error),
+        }
     }
 
     /// Escribe las rutas de unos archivos soltados sobre el panel. Devuelve un mensaje si no se pudo.
-    pub fn pegar_archivos(&mut self, rutas: Vec<PathBuf>) -> Option<String> {
+    pub fn pegar_archivos(&mut self, ctx: &egui::Context, rutas: Vec<PathBuf>) -> Option<String> {
         self.sesion.as_ref()?;
-        match self.en_texto(pegado::Contenido::Archivos(rutas)) {
+        match self.en_texto(ctx, pegado::Contenido::Archivos(rutas)) {
             Ok(texto) => {
-                self.pegar(&texto);
+                if let Some(texto) = texto {
+                    self.pegar(&texto);
+                }
                 None
             }
             Err(error) => Some(error),

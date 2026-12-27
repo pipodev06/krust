@@ -11,6 +11,7 @@ mod monitor;
 mod papelera;
 mod proyectos;
 mod pty;
+mod puertos;
 mod registro;
 mod riesgos;
 mod sesion;

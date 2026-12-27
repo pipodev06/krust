@@ -22,6 +22,8 @@ pub enum Orden {
     Foco(Direccion),
     /// Pestaña con lo que gastan los programas.
     Monitor,
+    /// Los puertos del equipo, en el Monitor.
+    Puertos,
     Ajustes,
     /// Abre la búsqueda en el panel con el foco.
     Buscar,
@@ -120,6 +122,7 @@ const DEFINICIONES: &[Definicion] = &[
     d("monitor", "ctrl+shift+m", Orden::Monitor),
     d("avisos", "", Orden::Avisos),
     d("gestor_ssh", "", Orden::Ssh),
+    d("puertos", "", Orden::Puertos),
     d("ventana_administrador", "", Orden::Administrador),
     d("buscar", "ctrl+shift+f", Orden::Buscar),
     d("panel_lateral", "ctrl+shift+b", Orden::Lateral),
@@ -228,6 +231,7 @@ fn etiqueta(orden: Orden) -> Option<&'static str> {
         Orden::Foco(Direccion::Abajo) => "Foco al panel de abajo",
         Orden::Monitor => "Monitor de procesador y memoria",
         Orden::Avisos => "Ver los avisos",
+        Orden::Puertos => "Puertos del equipo",
         Orden::Ssh => "Gestor de SSH: llaves y servidores",
         Orden::Administrador => "Abrir una ventana como administrador",
         Orden::Ajustes => "Abrir los ajustes",

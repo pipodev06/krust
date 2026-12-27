@@ -181,6 +181,7 @@ Teclas: letras, números, `tab`, `izquierda`, `derecha`, `arriba`, `abajo`, `rep
 | `monitor` | `ctrl+shift+m` | Monitor de procesador y memoria |
 | `avisos` | sin atajo | Ver los avisos |
 | `gestor_ssh` | sin atajo | Gestor de SSH |
+| `puertos` | sin atajo | Puertos del equipo, en el Monitor |
 | `ventana_administrador` | sin atajo | Abrir una ventana como administrador en la carpeta actual |
 | `buscar` | `ctrl+shift+f` | Buscar en el historial o en el archivo abierto |
 | `panel_lateral` | `ctrl+shift+b` | Mostrar u ocultar el panel lateral |

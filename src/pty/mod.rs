@@ -127,6 +127,26 @@ pub struct SesionPty {
     pid: Option<u32>,
 }
 
+/// Ejecutable y argumentos, sin el programa, del `ssh` que se lanzó a mano en el shell `raiz`. No
+/// cuenta el que abre otro programa, como `git`.
+pub fn ssh_de(raiz: u32) -> Option<(String, Vec<String>)> {
+    let procesos = procesos_del_sistema();
+    let mut suyos = procesos.iter().filter(|p| {
+        let nombre = p.nombre.to_lowercase();
+        p.padre == raiz && matches!(nombre.as_str(), "ssh" | "ssh.exe")
+    });
+    let (Some(ssh), None) = (suyos.next(), suyos.next()) else {
+        return None;
+    };
+    let (ruta, mut argumentos) = detalle_de_proceso(ssh.pid)?;
+    let programa = if ruta.is_empty() {
+        "ssh".to_owned()
+    } else {
+        ruta
+    };
+    Some((programa, argumentos.split_off(argumentos.len().min(1))))
+}
+
 /// Programas que cuelgan directamente de cada uno de los procesos indicados (los shells),
 /// sin contar los auxiliares de la consola. Una sola consulta al sistema para todos.
 /// Si falla, devuelve vacío.

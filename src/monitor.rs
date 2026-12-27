@@ -67,6 +67,11 @@ impl Muestra {
     }
 }
 
+/// Los procesos del equipo, sin medir lo que gastan.
+pub fn en_marcha() -> Vec<Medido> {
+    sistema::procesos()
+}
+
 /// Terminal a la que pertenece cada proceso: la del antepasado más cercano que sea una de `raices`.
 pub fn duenos<'a>(usos: &[Uso], raices: &'a [(u32, String)]) -> HashMap<u32, &'a (u32, String)> {
     /// Más niveles que cualquier cadena real de procesos.
