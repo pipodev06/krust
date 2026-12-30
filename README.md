@@ -29,9 +29,9 @@ Descárgalo de la [última versión](https://github.com/pipodev06/krust/releases
 
 | Sesiones | Panel lateral |
 |---|---|
-| **Pestañas y paneles divididos** · mover una pestaña a otra ventana · **proyectos** que abren sus carpetas y comandos · recuperar la sesión al abrir · perfiles de shell (PowerShell, cmd, Git Bash, WSL) | **Qué hace cada sesión** (trabajando, lista, aviso) · aviso cuando un agente de IA termina o pide permiso, o al acabar un comando largo · **historial de avisos** · **monitor** de CPU, memoria y **puertos** del equipo · explorador de archivos · **visor** de Markdown, código e imágenes, que también edita |
+| **Pestañas y paneles divididos** · **escribir en todos los paneles** a la vez · mover una pestaña a otra ventana · **proyectos** que abren sus carpetas y comandos · recuperar la sesión al abrir · perfiles de shell (PowerShell, cmd, Git Bash, WSL) | **Qué hace cada sesión** (trabajando, lista, aviso) · aviso cuando un agente de IA termina o pide permiso, o al acabar un comando largo · **historial de avisos** · **monitor** de CPU, memoria y **puertos** del equipo · explorador de archivos · **visor** de Markdown, código e imágenes, que también edita |
 | **Git y SSH** | **Herramientas** |
-| **Vista Git** de solo lectura: rama, cambios, árbol de commits y diferencias · **servidores SSH** propios o de `~/.ssh/config`, con aviso si responden · **gestor de llaves SSH**: crear, instalar, exportar y quitar · pegar una imagen o soltar un archivo en una terminal SSH lo **envía al servidor** y escribe su ruta · telnet y puerto serie | **Buscador general** · búsqueda en el historial · resultado y duración de cada comando, con su salida plegable · enlaces con Ctrl+clic · **editor del prompt** (Starship) · temas (Dracula, Nord, Gruvbox, Tokyo Night, Solarized) |
+| **Vista Git** de solo lectura: rama, cambios, árbol de commits y diferencias · **servidores SSH** propios o de `~/.ssh/config`, en grupos y con aviso si responden · **túneles** y servidor de salto · **gestor de llaves SSH**: crear, instalar, exportar y quitar · pegar una imagen o soltar un archivo en una terminal SSH lo **envía al servidor** y escribe su ruta · telnet y puerto serie | **Buscador general** · búsqueda en el historial · resultado y duración de cada comando, con su salida plegable · enlaces con Ctrl+clic · **editor del prompt** (Starship) · temas (Dracula, Nord, Gruvbox, Tokyo Night, Solarized) |
 
 <details>
 <summary>Ajustes</summary>
@@ -93,6 +93,7 @@ En el Explorador: clic derecho en una carpeta, «Mostrar más opciones», «Abri
 | <kbd>Ctrl</kbd>+<kbd>Mayús</kbd>+<kbd>Intro</kbd> / <kbd>W</kbd> | Nueva pestaña / cerrar panel |
 | <kbd>Ctrl</kbd>+<kbd>Mayús</kbd>+<kbd>T</kbd> | Reabrir la última pestaña cerrada |
 | <kbd>Ctrl</kbd>+<kbd>Mayús</kbd>+<kbd>D</kbd> / <kbd>E</kbd> | Dividir a la derecha / abajo |
+| <kbd>Ctrl</kbd>+<kbd>Mayús</kbd>+<kbd>X</kbd> | Escribir en todos los paneles de la pestaña a la vez |
 | <kbd>Ctrl</kbd>+<kbd>Mayús</kbd>+<kbd>N</kbd> | Mover la pestaña a una ventana nueva |
 | <kbd>Ctrl</kbd>+<kbd>Mayús</kbd>+<kbd>A</kbd> | Ir al agente de IA que terminó o pide permiso |
 | <kbd>Ctrl</kbd>+<kbd>Mayús</kbd>+<kbd>F</kbd> | Buscar en el historial |

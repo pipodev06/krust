@@ -27,6 +27,135 @@ pub struct Servidor {
     pub llave: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub color: String,
+    /// Con cuáles se junta en el panel lateral.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub grupo: String,
+    /// `usuario@servidor:puerto` por el que se pasa antes de llegar.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub salto: String,
+    /// Se ejecuta al entrar; después queda la terminal.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub comando: String,
+    /// Avisa al servidor cada 30 segundos, para que no corte por inactividad.
+    #[serde(skip_serializing_if = "es_falso")]
+    pub mantener_viva: bool,
+    #[serde(skip_serializing_if = "es_falso")]
+    pub comprimir: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tuneles: Vec<Tunel>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum TipoDeTunel {
+    /// Un puerto de este equipo lleva a algo que alcanza el servidor.
+    #[default]
+    Local,
+    /// Un puerto del servidor lleva a algo que alcanza este equipo.
+    Remoto,
+    /// Un proxy en este equipo que sale por el servidor.
+    Socks,
+}
+
+/// Un puerto que se abre mientras dura la sesión.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct Tunel {
+    pub tipo: TipoDeTunel,
+    pub puerto: u16,
+    /// `servidor:puerto`. No cuenta en uno SOCKS.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub destino: String,
+}
+
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "así lo pide serde")]
+fn es_falso(valor: &bool) -> bool {
+    !valor
+}
+
+impl Tunel {
+    fn opcion(&self) -> [String; 2] {
+        let Self {
+            puerto, destino, ..
+        } = self;
+        let (letra, valor) = match self.tipo {
+            TipoDeTunel::Local => ("-L", format!("{puerto}:{destino}")),
+            TipoDeTunel::Remoto => ("-R", format!("{puerto}:{destino}")),
+            TipoDeTunel::Socks => ("-D", puerto.to_string()),
+        };
+        [letra.to_owned(), valor]
+    }
+
+    /// Lo que va tras `-L`, `-R` o `-D`. Con una dirección delante del puerto no se puede guardar.
+    fn de_opcion(letra: char, valor: &str) -> Option<Self> {
+        let (tipo, puerto, destino) = match letra {
+            'D' => (TipoDeTunel::Socks, valor, ""),
+            'R' => {
+                let (puerto, destino) = valor.split_once(':')?;
+                (TipoDeTunel::Remoto, puerto, destino)
+            }
+            _ => {
+                let (puerto, destino) = valor.split_once(':')?;
+                (TipoDeTunel::Local, puerto, destino)
+            }
+        };
+        let tunel = Self {
+            tipo,
+            puerto: puerto.parse().ok()?,
+            destino: destino.to_owned(),
+        };
+        tunel.es_valido().then_some(tunel)
+    }
+
+    pub fn es_valido(&self) -> bool {
+        let destino_valido = || {
+            let Some((maquina, puerto)) = self.destino.rsplit_once(':') else {
+                return false;
+            };
+            // Una dirección IPv6 va entre corchetes.
+            let ipv6 = maquina.starts_with('[') && maquina.ends_with(']');
+            !maquina.is_empty()
+                && (ipv6 || !maquina.contains(':'))
+                && !maquina.contains(|c: char| c.is_whitespace() || c.is_control())
+                && puerto.parse::<u16>().is_ok_and(|p| p != 0)
+        };
+        self.puerto != 0 && (self.tipo == TipoDeTunel::Socks || destino_valido())
+    }
+}
+
+const MANTENER_VIVA: &str = "ServerAliveInterval=30";
+
+/// Al terminar el comando de entrada queda la terminal, como si se hubiera escrito en ella.
+const SIGUE_ABIERTA: &str = "; exec \"$SHELL\" -l";
+
+/// Para entrar por otro servidor sin que se quede esperando una respuesta que nadie verá.
+pub(super) fn sin_preguntar(opcion: String) -> String {
+    if opcion.starts_with("ProxyCommand=") {
+        opcion.replacen(" -W ", " -o BatchMode=yes -o ConnectTimeout=6 -W ", 1)
+    } else {
+        opcion
+    }
+}
+
+/// El programa `ssh`, entre comillas y con su ruta: en Windows, sin ella no siempre lo encuentra.
+fn programa_ssh() -> &'static str {
+    static PROGRAMA: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PROGRAMA.get_or_init(|| {
+        let ruta = if cfg!(windows) {
+            crate::pty::buscar_en_path("ssh.exe")
+        } else {
+            None
+        };
+        ruta.and_then(|r| entre_comillas(&r.to_string_lossy()))
+            .unwrap_or_else(|| "ssh".to_owned())
+    })
+}
+
+/// Una ruta para `ProxyCommand`, que la lee primero `ssh` y luego un shell. `None` si lleva signos
+/// que el shell interpretaría.
+fn entre_comillas(ruta: &str) -> Option<String> {
+    let raro = |c: char| "\"$`".contains(c) || c.is_control();
+    (!ruta.contains(raro)).then(|| format!("\"{}\"", ruta.replace('%', "%%")))
 }
 
 /// Nombre del archivo de una llave: `ssh_ubuntu`.
@@ -56,8 +185,11 @@ impl Servidor {
                     servidor.poner_destino(argumento);
                 } else {
                     // Una orden para el servidor: lo que sigue ya no es de `ssh`.
-                    sobran.push(argumento.clone());
-                    sobran.extend(argumentos.cloned());
+                    let mut orden = vec![argumento.as_str()];
+                    orden.extend(argumentos.map(String::as_str));
+                    let orden = orden.join(" ");
+                    let orden = orden.strip_suffix(SIGUE_ABIERTA).unwrap_or(&orden);
+                    servidor.comando = orden.to_owned();
                     break;
                 }
                 continue;
@@ -79,6 +211,27 @@ impl Servidor {
                 }
                 ('l', Some(v)) => {
                     usuario = v.to_owned();
+                    true
+                }
+                ('J', Some(v)) if servidor.salto.is_empty() => {
+                    servidor.salto = v.to_owned();
+                    let entendido = servidor.error_de_salto().is_none();
+                    if !entendido {
+                        servidor.salto.clear();
+                    }
+                    entendido
+                }
+                ('L' | 'R' | 'D', Some(v)) => Tunel::de_opcion(opcion, v)
+                    .map(|t| servidor.tuneles.push(t))
+                    .is_some(),
+                ('C', None) if pegado.is_empty() => {
+                    servidor.comprimir = true;
+                    true
+                }
+                // Con un comando la pone Krust, y sin él no hace falta.
+                ('t', None) if pegado.is_empty() => true,
+                ('o', Some(MANTENER_VIVA)) => {
+                    servidor.mantener_viva = true;
                     true
                 }
                 // Las pone Krust.
@@ -114,6 +267,55 @@ impl Servidor {
         }
     }
 
+    fn error_de_salto(&self) -> Option<&'static str> {
+        if self.salto.is_empty() {
+            return None;
+        }
+        let salto = self.servidor_de_salto();
+        // Va en una orden que lee un shell.
+        let seguro = |c: char| c.is_ascii_alphanumeric() || "._-@:".contains(c);
+        (salto.error_de_destino().is_some() || !salto.destino.chars().all(seguro))
+            .then_some("El servidor de salto va como usuario@servidor.")
+    }
+
+    /// Qué está mal en lo que no es el destino.
+    pub fn error_de_opciones(&self) -> Option<&'static str> {
+        if let Some(error) = self.error_de_salto() {
+            Some(error)
+        } else if self.comando.chars().any(char::is_control) {
+            Some("El comando va en una sola línea.")
+        } else if self.tuneles.iter().any(|t| !t.es_valido()) {
+            Some("A un túnel le falta el puerto o el destino, como localhost:5432.")
+        } else {
+            None
+        }
+    }
+
+    /// El servidor de salto, con su puerto. Sin salto, uno vacío.
+    pub fn servidor_de_salto(&self) -> Self {
+        let mut salto = Self::default();
+        salto.poner_destino(&self.salto);
+        salto
+    }
+
+    /// Cómo llegar por el servidor de salto. No es `-J` porque ese no le ofrece la llave elegida.
+    fn orden_de_salto(&self) -> Option<String> {
+        if self.salto.is_empty() || self.error_de_salto().is_some() {
+            return None;
+        }
+        let salto = self.servidor_de_salto();
+        let mut orden = format!("ProxyCommand={}", programa_ssh());
+        if !self.llave.is_empty()
+            && let Some(llave) = entre_comillas(&self.llave)
+        {
+            orden += &format!(" -i {llave}");
+        }
+        if salto.puerto != 0 {
+            orden += &format!(" -p {}", salto.puerto);
+        }
+        Some(format!("{orden} -W \"[%h]:%p\" {}", salto.destino))
+    }
+
     /// Entiende también lo que se suele pegar: `ssh ana@10.0.0.5 -p 2222` y `ana@10.0.0.5:2222`.
     pub fn poner_destino(&mut self, texto: &str) {
         let texto = texto.trim();
@@ -145,7 +347,8 @@ impl Servidor {
         self.destino = destino.to_owned();
     }
 
-    pub(super) fn opciones(&self) -> Vec<String> {
+    /// Las que hacen falta para llegar, sin las de la sesión.
+    fn opciones(&self) -> Vec<String> {
         let mut opciones = Vec::new();
         if self.puerto != 0 {
             opciones.extend(["-p".to_owned(), self.puerto.to_string()]);
@@ -157,12 +360,33 @@ impl Servidor {
             // Con el agente de SSH en marcha, la clave de la llave se escribe una vez.
             opciones.extend(["-o".to_owned(), "AddKeysToAgent=yes".to_owned()]);
         }
+        if let Some(salto) = self.orden_de_salto() {
+            opciones.extend(["-o".to_owned(), salto]);
+        }
         opciones
+    }
+
+    /// Para una conexión en segundo plano: tampoco pregunta el servidor de salto.
+    pub(super) fn opciones_sin_preguntar(&self) -> Vec<String> {
+        self.opciones().into_iter().map(sin_preguntar).collect()
     }
 
     pub fn perfil(&self) -> Perfil {
         let mut argumentos = self.opciones();
-        argumentos.push(self.destino.clone());
+        if self.comprimir {
+            argumentos.push("-C".to_owned());
+        }
+        if self.mantener_viva {
+            argumentos.extend(["-o".to_owned(), MANTENER_VIVA.to_owned()]);
+        }
+        argumentos.extend(self.tuneles.iter().flat_map(Tunel::opcion));
+        let comando = self.comando.trim().trim_end_matches([';', ' ']);
+        if comando.is_empty() {
+            argumentos.push(self.destino.clone());
+        } else {
+            let comando = format!("{comando}{SIGUE_ABIERTA}");
+            argumentos.extend(["-t".to_owned(), self.destino.clone(), comando]);
+        }
         Perfil {
             nombre: self.nombre.clone(),
             programa: "ssh".to_owned(),
@@ -179,7 +403,11 @@ impl Servidor {
             .map_err(|e| format!("No se pudo leer {}: {e}", ruta.display()))?;
         let (tipo, datos) =
             llave_publica(&texto).ok_or("El archivo .pub no tiene una llave pública válida.")?;
-        let mut perfil = self.perfil();
+        let sin_comando = Self {
+            comando: String::new(),
+            ..self.clone()
+        };
+        let mut perfil = sin_comando.perfil();
         // Hace falta una terminal aunque se mande una orden.
         perfil.argumentos.insert(0, "-t".to_owned());
         let llave = nombre_de_llave(&self.llave);
@@ -194,7 +422,7 @@ impl Servidor {
         let mut orden = Command::new("ssh");
         crate::pty::sin_ventana(&mut orden);
         orden
-            .args(self.opciones())
+            .args(self.opciones_sin_preguntar())
             .args(["-o", "BatchMode=yes"])
             .args(["-o", "ConnectTimeout=6"])
             .args(["-o", "StrictHostKeyChecking=yes"])
@@ -452,12 +680,24 @@ mod pruebas {
         let (s, sobran) =
             Servidor::desde_perfil(&perfil(&["-t", "-L", "80:a:80", "-lana", "srv", "tmux"]));
         assert_eq!(s.destino, "ana@srv");
-        assert_eq!(sobran, ["-t", "-L", "80:a:80", "tmux"]);
+        assert_eq!((s.tuneles.len(), s.comando.as_str()), (1, "tmux"));
+        assert!(sobran.is_empty(), "{sobran:?}");
+
+        let (s, sobran) = Servidor::desde_perfil(&perfil(&[
+            "-L",
+            "127.0.0.1:80:a:80",
+            "-J",
+            "a,b",
+            "-X",
+            "srv",
+        ]));
+        assert!(s.tuneles.is_empty() && s.salto.is_empty());
+        assert_eq!(sobran, ["-L", "127.0.0.1:80:a:80", "-J", "a,b", "-X"]);
 
         // Lo que va tras la orden es de ella.
         let (s, sobran) = Servidor::desde_perfil(&perfil(&["ana@srv", "top", "-p", "5"]));
         assert_eq!((s.destino.as_str(), s.puerto), ("ana@srv", 0));
-        assert_eq!(sobran, ["top", "-p", "5"]);
+        assert_eq!((s.comando.as_str(), sobran.len()), ("top -p 5", 0));
 
         // Lo que escribe Krust vuelve igual.
         let (otra, sobran) = Servidor::desde_perfil(
@@ -468,6 +708,62 @@ mod pruebas {
             .perfil(),
         );
         assert_eq!((otra.llave.as_str(), sobran.len()), ("k", 0));
+    }
+
+    #[test]
+    fn las_opciones_llegan_a_ssh_y_vuelven_igual() {
+        let servidor = Servidor {
+            destino: "ana@srv".into(),
+            comando: "cd /srv && ls".into(),
+            mantener_viva: true,
+            comprimir: true,
+            tuneles: vec![
+                Tunel::de_opcion('L', "8080:localhost:80").unwrap(),
+                Tunel::de_opcion('R', "9000:[::1]:3000").unwrap(),
+                Tunel::de_opcion('D', "1080").unwrap(),
+            ],
+            ..Servidor::default()
+        };
+        assert_eq!(servidor.error_de_opciones(), None);
+        let (vuelta, sobran) = Servidor::desde_perfil(&servidor.perfil());
+        assert_eq!((vuelta, sobran.len()), (servidor.clone(), 0));
+
+        // Las conexiones de prueba no abren los túneles ni ejecutan el comando.
+        assert!(servidor.opciones_sin_preguntar().is_empty());
+        for malo in ["0:a:80", "80:a", "80:a b:1", "80::1", "x:a:80", "80:a:0"] {
+            assert_eq!(Tunel::de_opcion('L', malo), None, "{malo}");
+        }
+        // Se guarda y se lee igual.
+        let texto = toml::to_string_pretty(&servidor).unwrap();
+        assert_eq!(toml::from_str::<Servidor>(&texto).unwrap(), servidor);
+    }
+
+    #[test]
+    fn el_salto_no_puede_cambiar_la_orden() {
+        let con_salto = |salto: &str, llave: &str| Servidor {
+            destino: "ana@srv".into(),
+            salto: salto.into(),
+            llave: llave.into(),
+            ..Servidor::default()
+        };
+        let orden = |salto, llave| con_salto(salto, llave).orden_de_salto();
+        let buena = orden("ana@puente:2200", "C:/mis llaves/50%").unwrap();
+        let fin = " -i \"C:/mis llaves/50%%\" -p 2200 -W \"[%h]:%p\" ana@puente";
+        assert!(buena.ends_with(fin), "{buena}");
+        assert!(sin_preguntar(buena).contains(" -o BatchMode=yes "));
+        for malo in [
+            "a;calc",
+            "-oProxyCommand=x",
+            "a b",
+            "$(x)",
+            "a%h",
+            "a,b",
+            "a|b",
+        ] {
+            assert!(con_salto(malo, "").error_de_opciones().is_some(), "{malo}");
+            assert_eq!(orden(malo, ""), None, "{malo}");
+        }
+        assert!(!orden("puente", "k$(x)").unwrap().contains("-i"));
     }
 
     #[test]

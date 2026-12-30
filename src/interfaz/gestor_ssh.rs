@@ -32,7 +32,7 @@ enum Pregunta {
     Importar { ruta: String },
     Exportar { llave: PathBuf, carpeta: String },
     QuitarDelEquipo(PathBuf),
-    QuitarDelServidor(Servidor, Autorizada),
+    QuitarDelServidor(Box<Servidor>, Autorizada),
 }
 
 /// Lo que dejó una tarea: el aviso, y si salió bien.
@@ -396,6 +396,9 @@ impl Gestor {
                     otro => format!(", puerto {otro}"),
                 };
                 fila(ui, "Destino", &format!("{}{puerto}", servidor.destino));
+                if !servidor.salto.is_empty() {
+                    fila(ui, "Pasa por", &servidor.salto);
+                }
                 if con_llave {
                     fila_de_ruta(ui, "Llave", Path::new(&servidor.llave));
                     let falta = !Path::new(&servidor.llave).is_file();
@@ -483,7 +486,10 @@ impl Gestor {
                 }
             });
             if let Some(quitar) = self.lista_del_servidor(ui, servidor, inventario) {
-                self.pregunta = Some(Pregunta::QuitarDelServidor(servidor.clone(), quitar));
+                self.pregunta = Some(Pregunta::QuitarDelServidor(
+                    Box::new(servidor.clone()),
+                    quitar,
+                ));
             }
         });
         pedido

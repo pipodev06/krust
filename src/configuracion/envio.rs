@@ -103,7 +103,7 @@ impl Destino {
                     return None;
                 }
                 if se_repite {
-                    opciones.extend([format!("-{letra}"), valor]);
+                    opciones.extend([format!("-{letra}"), servidores::sin_preguntar(valor)]);
                 }
                 break;
             }

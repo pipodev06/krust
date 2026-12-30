@@ -90,6 +90,22 @@ Con el nombre de un perfil detectado, lo reemplaza.
 | `puerto` | Sin él, el de `~/.ssh/config` o 22. |
 | `llave` | Archivo de la llave privada. Vacío: entra con contraseña. Krust nunca lee la llave. |
 | `color` | Franja de color en la pestaña. |
+| `grupo` | Con cuáles se junta en el panel lateral: `"Clientes"`. |
+| `salto` | Servidor por el que se pasa antes de llegar: `"usuario@puente:22"`. Se le ofrece la misma llave. Para pasar por varios, usa `~/.ssh/config`. |
+| `comando` | Se ejecuta al entrar y después queda la terminal. Para Linux y macOS. |
+| `mantener_viva` | `true` avisa al servidor cada 30 segundos, para que no corte por inactividad. |
+| `comprimir` | `true` comprime lo que se envía. Ayuda en una conexión lenta. |
+| `tuneles` | Puertos que se abren con la sesión. Cada uno es una sección `[[servidores.tuneles]]`. |
+
+### `[[servidores.tuneles]]`
+
+Si abres dos sesiones del mismo servidor, los túneles quedan en la primera y la segunda avisa que el puerto está ocupado.
+
+| Clave | Qué es |
+|---|---|
+| `tipo` | `"local"`: un puerto de tu equipo lleva a uno que ve el servidor. `"remoto"`: al revés. `"socks"`: un proxy en tu equipo que sale por el servidor. |
+| `puerto` | El que se abre. |
+| `destino` | A dónde lleva: `"localhost:5432"`. En `"socks"` no hace falta. |
 
 ## Avanzado
 
@@ -189,6 +205,7 @@ Teclas: letras, números, `tab`, `izquierda`, `derecha`, `arriba`, `abajo`, `rep
 | `teclado_en_lateral` | `ctrl+shift+l` | Usar el teclado en el panel lateral |
 | `paleta_comandos` | `ctrl+shift+p` | Buscador general |
 | `ampliar_panel` | `ctrl+shift+z` | Ampliar el panel, o volver a repartir |
+| `escribir_en_todos` | `ctrl+shift+x` | Escribir en todos los paneles a la vez |
 | `renombrar_pestana` | `ctrl+shift+r` | Cambiar el nombre de la pestaña |
 | `separar_pestana` | `ctrl+shift+n` | Mover la pestaña a una ventana nueva |
 | `siguiente_agente` | `ctrl+shift+a` | Ir al agente que terminó o pide permiso |

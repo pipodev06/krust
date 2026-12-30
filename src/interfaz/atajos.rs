@@ -35,6 +35,8 @@ pub enum Orden {
     Paleta,
     /// Ocupa toda la pestaña con el panel enfocado, o vuelve a repartirla.
     Ampliar,
+    /// Lo que se escribe va a todos los paneles de la pestaña.
+    EscribirEnTodos,
     /// Pide un nombre nuevo para la pestaña activa.
     Renombrar,
     /// Lleva la pestaña activa a una ventana nueva.
@@ -133,6 +135,7 @@ const DEFINICIONES: &[Definicion] = &[
     ),
     d("paleta_comandos", "ctrl+shift+p", Orden::Paleta),
     d("ampliar_panel", "ctrl+shift+z", Orden::Ampliar),
+    d("escribir_en_todos", "ctrl+shift+x", Orden::EscribirEnTodos),
     d("renombrar_pestana", "ctrl+shift+r", Orden::Renombrar),
     d("separar_pestana", "ctrl+shift+n", Orden::Separar),
     d("siguiente_agente", "ctrl+shift+a", Orden::SiguienteAgente),
@@ -241,6 +244,7 @@ fn etiqueta(orden: Orden) -> Option<&'static str> {
         Orden::Renombrar => "Renombrar la pestaña",
         Orden::Separar => "Mover la pestaña a una ventana nueva",
         Orden::SiguienteAgente => "Ir al agente que te espera",
+        Orden::EscribirEnTodos => "Escribir en todos los paneles a la vez",
         Orden::Ampliar => "Ampliar o restaurar el panel",
         Orden::Marca(-1) => "Ir al prompt anterior",
         Orden::Marca(_) => "Ir al prompt siguiente",

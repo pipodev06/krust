@@ -868,7 +868,8 @@ impl Configuracion {
             }
         }
         for servidor in &configuracion.servidores {
-            if let Some(error) = servidor.error_de_destino() {
+            let error = servidor.error_de_destino();
+            if let Some(error) = error.or_else(|| servidor.error_de_opciones()) {
                 return Err(format!(
                     "Configuración inválida: servidor «{}». {error}",
                     servidor.nombre

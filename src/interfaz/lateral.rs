@@ -1,6 +1,6 @@
 //! Panel lateral: sesiones, agentes, archivos, git y perfiles.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -126,6 +126,24 @@ fn nombre_de_grupo(perfil: &Perfil) -> &'static str {
     }
 }
 
+/// Con más, cada panel queda muy chico.
+const PANELES_POR_GRUPO: usize = 8;
+
+/// Los perfiles por el grupo de su servidor, primero los que no tienen y luego por nombre.
+fn por_grupo<'a>(
+    perfiles: Vec<&'a Perfil>,
+    configuracion: &Configuracion,
+) -> BTreeMap<String, Vec<&'a Perfil>> {
+    let mut grupos: BTreeMap<String, Vec<&Perfil>> = BTreeMap::new();
+    for perfil in perfiles {
+        let mut servidores = configuracion.servidores.iter();
+        let suyo = servidores.find(|s| s.nombre == perfil.nombre && s.perfil() == *perfil);
+        let grupo = suyo.map(|s| s.grupo.clone()).unwrap_or_default();
+        grupos.entry(grupo).or_default().push(perfil);
+    }
+    grupos
+}
+
 /// Lo que el usuario pidió en el panel lateral.
 pub enum Salida {
     /// Ir a un panel, que puede estar en otra ventana.
@@ -140,6 +158,11 @@ pub enum Salida {
     AbrirEn(Editor, PathBuf, Option<u32>),
     MostrarEnCarpeta(PathBuf),
     NuevaPestana(Perfil),
+    /// Abrir todos, cada uno en su pestaña o en paneles de una sola.
+    AbrirVarios {
+        perfiles: Vec<Perfil>,
+        en_paneles: bool,
+    },
     /// En una ventana aparte, con permisos.
     ComoAdministrador(Perfil),
     /// Llevar la terminal con foco a esa carpeta.
@@ -178,6 +201,8 @@ pub struct Lateral {
     /// En las diferencias, el texto largo sigue en la línea siguiente.
     ajustar_lineas: bool,
     revision: Option<Revision>,
+    /// Grupos de servidores que se ven cerrados.
+    grupos_cerrados: HashSet<String>,
     /// Rama de cada carpeta y cuándo se leyó.
     ramas: HashMap<String, (Instant, Option<String>)>,
 }
@@ -226,6 +251,7 @@ impl Lateral {
             menu_de: None,
             ajustar_lineas: true,
             revision: None,
+            grupos_cerrados: HashSet::new(),
             ramas: HashMap::new(),
         }
     }
@@ -959,13 +985,18 @@ impl Lateral {
     }
 
     /// Prueba en segundo plano si el servidor del perfil acepta conexiones en su puerto.
-    fn sondear(&mut self, ctx: &egui::Context, perfil: &Perfil) {
+    /// Con un servidor de salto se prueba ese: al otro no se llega desde aquí.
+    fn sondear(&mut self, ctx: &egui::Context, perfil: &Perfil, servidor: Option<&Servidor>) {
         if let Some(cuando) = self.sondeado.get(&perfil.nombre)
             && cuando.elapsed() < REPRUEBA
         {
             return;
         }
-        let Some((maquina, puerto)) = ssh::destino_de_perfil(&perfil.argumentos) else {
+        let salto = servidor
+            .filter(|s| !s.salto.is_empty())
+            .map(|s| s.servidor_de_salto().perfil().argumentos);
+        let argumentos = salto.as_ref().unwrap_or(&perfil.argumentos);
+        let Some((maquina, puerto)) = ssh::destino_de_perfil(argumentos) else {
             return;
         };
         self.sondeado.insert(perfil.nombre.clone(), Instant::now());
@@ -1033,15 +1064,91 @@ impl Lateral {
             tema::nota_centrada(ui, nombre);
             ui.scope(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
-                for perfil in grupo {
-                    let elegida = self.fila_de_perfil(ui, paleta, perfil, configuracion, doble);
-                    salida = elegida.or(salida.take());
+                for (grupo, perfiles) in por_grupo(grupo, configuracion) {
+                    if !grupo.is_empty() {
+                        let pedido = self.fila_de_grupo(ui, paleta, &grupo, &perfiles);
+                        salida = pedido.or(salida.take());
+                        if self.grupos_cerrados.contains(&grupo) {
+                            continue;
+                        }
+                    }
+                    for perfil in perfiles {
+                        let elegida = self.fila_de_perfil(ui, paleta, perfil, configuracion, doble);
+                        salida = elegida.or(salida.take());
+                    }
                 }
             });
         }
         if perfiles.iter().any(Perfil::es_ssh) {
             ctx.request_repaint_after(REPRUEBA);
         }
+        salida
+    }
+
+    /// Encabezado de un grupo de servidores: un clic lo abre o lo cierra.
+    fn fila_de_grupo(
+        &mut self,
+        ui: &mut egui::Ui,
+        paleta: &Paleta,
+        grupo: &str,
+        perfiles: &[&Perfil],
+    ) -> Option<Salida> {
+        use egui_phosphor::regular as iconos;
+        let tam = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+        let (_, rect) = ui.allocate_space(tam);
+        let id = ui.scope_id().with(("grupo", grupo));
+        let resp = ui.interact(rect, id, egui::Sense::click());
+        if resp.hovered() || resp.has_focus() || resp.context_menu_opened() {
+            ui.painter().rect_filled(rect, 4.0, paleta.superficie_2);
+        }
+        tema::marcar_foco(ui, &resp);
+        let cerrado = self.grupos_cerrados.contains(grupo);
+        let icono = if cerrado {
+            iconos::CARET_RIGHT
+        } else {
+            iconos::CARET_DOWN
+        };
+        let y = rect.center().y;
+        ui.painter().text(
+            egui::pos2(rect.min.x + 14.0, y),
+            egui::Align2::CENTER_CENTER,
+            icono,
+            tema::letra(ui, 12.0),
+            paleta.texto_tenue,
+        );
+        let x = rect.min.x + 30.0;
+        let texto = format!("{grupo} ({})", perfiles.len());
+        let nombre = recortado(ui, &texto, 12.0, paleta.texto_tenue, rect.max.x - 6.0 - x);
+        let donde = egui::pos2(x, y - nombre.size().y / 2.0);
+        ui.painter().galley(donde, nombre, paleta.texto_tenue);
+        // Intro sobre la fila ya cuenta como un clic.
+        if resp.clicked() {
+            if cerrado {
+                self.grupos_cerrados.remove(grupo);
+            } else {
+                self.grupos_cerrados.insert(grupo.to_owned());
+            }
+        }
+        let mut salida = None;
+        let mut abrir = |en_paneles| {
+            salida = Some(Salida::AbrirVarios {
+                perfiles: perfiles.iter().map(|p| (*p).clone()).collect(),
+                en_paneles,
+            });
+        };
+        botones::menu_de_fila(ui, &resp, 30.0).show(|ui| {
+            if ui.button("Abrir todos en pestañas").clicked() {
+                abrir(false);
+            }
+            let caben = (2..=PANELES_POR_GRUPO).contains(&perfiles.len());
+            let boton = ui.add_enabled(caben, egui::Button::new("Abrir todos en paneles"));
+            if boton
+                .on_disabled_hover_text(format!("Para 2 a {PANELES_POR_GRUPO} servidores"))
+                .clicked()
+            {
+                abrir(true);
+            }
+        });
         salida
     }
 
@@ -1054,15 +1161,15 @@ impl Lateral {
         doble: bool,
     ) -> Option<Salida> {
         let mut salida = None;
+        // Los de `~/.ssh/config` se editan en su archivo.
+        let mut servidores = configuracion.servidores.iter();
+        let servidor = servidores.find(|s| s.nombre == perfil.nombre && s.perfil() == *perfil);
         let alcance = perfil.es_ssh().then(|| {
-            self.sondear(ui.ctx(), perfil);
+            self.sondear(ui.ctx(), perfil, servidor);
             let estados = self.alcance.lock().ok();
             let estado = estados.and_then(|e| e.get(&perfil.nombre).copied());
             estado.unwrap_or(Alcance::Probando)
         });
-        // Los de `~/.ssh/config` se editan en su archivo.
-        let mut servidores = configuracion.servidores.iter();
-        let servidor = servidores.find(|s| s.nombre == perfil.nombre && s.perfil() == *perfil);
         let resp = dibujar_perfil(ui, paleta, perfil, alcance);
         let intro = resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         if doble && resp.clicked() && !intro {
@@ -1099,7 +1206,10 @@ impl Lateral {
         if menu.is_none() && !resp.has_focus() {
             let mut partes = Vec::new();
             if let Some(alcance) = alcance {
-                partes.push(alcance.texto().to_owned());
+                partes.push(match servidor.filter(|s| !s.salto.is_empty()) {
+                    Some(s) => format!("{}: {}", s.salto, alcance.texto().to_lowercase()),
+                    None => alcance.texto().to_owned(),
+                });
             }
             if let Some(s) = servidor {
                 partes.push(s.destino.clone());

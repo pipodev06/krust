@@ -391,7 +391,7 @@ fn ssh_a(servidor: &Servidor, mas: &[&str], remota: &str) -> Command {
     orden
         .args(SOLO_CON_LLAVE)
         .args(mas)
-        .args(servidor.opciones())
+        .args(servidor.opciones_sin_preguntar())
         .args([servidor.destino.as_str(), remota]);
     orden
 }

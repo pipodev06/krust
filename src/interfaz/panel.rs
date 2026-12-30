@@ -155,7 +155,17 @@ pub fn pedir_cierre_de(perfil: &Perfil) {
     }
 }
 
+/// Lo que recibió el panel con foco, para repetirlo en los demás de su pestaña.
+pub struct Replica {
+    /// Con una selección, Ctrl+C copia en vez de interrumpir.
+    hay_seleccion: bool,
+    /// Lo pegado, ya revisado.
+    textos: Vec<String>,
+}
+
 pub struct Panel {
+    /// Se toma en cada cuadro.
+    pub replica: Option<Replica>,
     pub grilla: Grilla,
     emulador: Emulador,
     sesion: Option<SesionPty>,
@@ -402,6 +412,7 @@ impl Panel {
             comando_inicial: None,
             pegado_en_duda: None,
             envio: None,
+            replica: None,
             tamano_pendiente: None,
             medido: false,
         }
@@ -811,6 +822,7 @@ impl Panel {
 
     /// Teclado, copiar y pegar: solo debe llamarse en el panel que tiene el foco. Devuelve un
     /// mensaje para el usuario si algo no se pudo pegar.
+    /// Lo que además llegue a otros paneles queda en `replica`.
     pub fn enviar_entrada(&mut self, ctx: &egui::Context, revisar_pegado: bool) -> Option<String> {
         let hay_seleccion = self.grilla.hay_seleccion();
         let cursor_aplicacion = self.grilla.teclas_cursor_aplicacion;
@@ -837,10 +849,16 @@ impl Panel {
             self.grilla.limpiar_seleccion();
         }
 
+        let mut replica = Replica {
+            hay_seleccion,
+            textos: Vec::new(),
+        };
         if self.esperando_reconexion {
             if entrada.bytes.contains(&b'\r') {
                 self.reconectar();
             }
+            // Los demás paneles siguen conectados.
+            self.replica = Some(replica);
             return None;
         }
         let mut bytes = entrada.bytes;
@@ -881,13 +899,37 @@ impl Panel {
                 continue;
             }
             bytes.extend(entrada::preparar_pegado(&texto, con_corchetes));
+            replica.textos.push(texto);
         }
+        self.replica = Some(replica);
 
         if !bytes.is_empty() {
             self.vista.actividad = ctx.input(|i| i.time);
             self.escribir(&bytes);
         }
         nota
+    }
+
+    /// Lo mismo que se escribió en el panel con foco, con las teclas y el pegado que use este.
+    pub fn replicar(&mut self, ctx: &egui::Context, replica: &Replica) {
+        if self.esperando_reconexion || self.pegado_en_duda.is_some() {
+            return;
+        }
+        let cursor_aplicacion = self.grilla.teclas_cursor_aplicacion;
+        let retroceso = entrada::Retroceso::de(&self.perfil);
+        let mut bytes = ctx
+            .input(|i| {
+                let seleccion = replica.hay_seleccion;
+                entrada::interpretar(&i.events, seleccion, cursor_aplicacion, retroceso)
+            })
+            .bytes;
+        for texto in &replica.textos {
+            let con_corchetes = self.grilla.pegado_con_corchetes;
+            bytes.extend(entrada::preparar_pegado(texto, con_corchetes));
+        }
+        if !bytes.is_empty() {
+            self.escribir(&bytes);
+        }
     }
 
     /// Escribe como si fuera el usuario: la vista vuelve a la pantalla en vivo y se quita la

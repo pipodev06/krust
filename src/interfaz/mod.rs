@@ -122,6 +122,8 @@ struct Pestana {
     especial: Option<Especial>,
     /// Panel que ocupa toda la pestaña mientras los demás siguen vivos pero ocultos.
     ampliado: Option<usize>,
+    /// Lo que se escribe va a todos sus paneles.
+    en_todos: bool,
     /// Nombre puesto por el usuario; sin él, el título sale de la carpeta o del programa.
     nombre: Option<String>,
 }
@@ -617,6 +619,7 @@ impl AplicacionKrust {
             nodo,
             especial: None,
             ampliado: None,
+            en_todos: false,
             nombre: guardada.nombre.clone(),
         }
     }
@@ -837,6 +840,7 @@ impl AplicacionKrust {
             enfocado: id,
             especial: None,
             ampliado: None,
+            en_todos: false,
             nombre: None,
         });
         self.activa = self.pestanas.len() - 1;
@@ -862,10 +866,35 @@ impl AplicacionKrust {
             enfocado: cual.hoja(),
             especial: Some(cual),
             ampliado: None,
+            en_todos: false,
             nombre: None,
         });
         self.activa = self.pestanas.len() - 1;
         true
+    }
+
+    /// Abre cada perfil en su pestaña, o todos en paneles de una sola, de tamaño parecido.
+    fn abrir_varios(&mut self, ctx: &egui::Context, perfiles: Vec<Perfil>, en_paneles: bool) {
+        let mut abiertos: Vec<usize> = Vec::new();
+        for perfil in perfiles {
+            let cuantos = abiertos.len();
+            if !en_paneles || cuantos == 0 {
+                self.nueva_pestana_con(ctx, perfil);
+                abiertos.push(self.pestanas[self.activa].enfocado);
+                continue;
+            }
+            // Cada vuelta parte en dos los que había, una vez a lo ancho y otra a lo alto.
+            let vuelta = cuantos.ilog2();
+            let eje = if vuelta.is_multiple_of(2) {
+                Eje::Horizontal
+            } else {
+                Eje::Vertical
+            };
+            let nuevo = self.crear_panel(ctx, perfil, None);
+            let partido = abiertos[cuantos - (1 << vuelta)];
+            self.pestanas[self.activa].nodo.dividir(partido, eje, nuevo);
+            abiertos.push(nuevo);
+        }
     }
 
     fn dividir(&mut self, ctx: &egui::Context, eje: Eje) {
@@ -986,6 +1015,7 @@ impl AplicacionKrust {
             enfocado: id,
             especial: None,
             ampliado: None,
+            en_todos: false,
             nombre: None,
         });
         self.activa = self.pestanas.len() - 1;
@@ -1353,6 +1383,39 @@ impl AplicacionKrust {
         }
     }
 
+    /// Las terminales de la pestaña activa que se ven ahora.
+    fn terminales_a_la_vista(&self) -> Vec<usize> {
+        let pestana = &self.pestanas[self.activa];
+        let mut hojas = match pestana.ampliado {
+            Some(ampliado) => vec![ampliado],
+            None => pestana.nodo.hojas(),
+        };
+        hojas.retain(|id| self.paneles.contains_key(id));
+        hojas
+    }
+
+    /// Repite en las demás terminales a la vista lo que recibió la que tiene el foco.
+    fn escribir_en_los_demas(&mut self, ctx: &egui::Context, enfocado: usize) {
+        let replica = self
+            .paneles
+            .get_mut(&enfocado)
+            .and_then(|p| p.replica.take());
+        if !self.pestanas[self.activa].en_todos {
+            return;
+        }
+        let terminales = self.terminales_a_la_vista();
+        if self.pestanas[self.activa].ampliado.is_none() && terminales.len() < 2 {
+            // Que no vuelva solo al dividir otra vez.
+            self.pestanas[self.activa].en_todos = false;
+        }
+        let Some(replica) = replica else { return };
+        for id in terminales.into_iter().filter(|id| *id != enfocado) {
+            if let Some(panel) = self.paneles.get_mut(&id) {
+                panel.replicar(ctx, &replica);
+            }
+        }
+    }
+
     fn aplicar(&mut self, ctx: &egui::Context, orden: Orden) {
         if self.pestanas.is_empty() {
             return;
@@ -1409,6 +1472,15 @@ impl AplicacionKrust {
                     }
                     None => None,
                 };
+            }
+            Orden::EscribirEnTodos => {
+                let indice = self.activa;
+                if self.terminales_a_la_vista().len() > 1 {
+                    self.pestanas[indice].en_todos = !self.pestanas[indice].en_todos;
+                } else {
+                    self.pestanas[indice].en_todos = false;
+                    self.mostrar_nota(ctx, "Hacen falta dos terminales a la vista en la pestaña.");
+                }
             }
             Orden::Reabrir => self.reabrir_pestana(ctx),
             Orden::Renombrar => self.pedir_renombrar(self.activa),
@@ -1708,6 +1780,7 @@ impl AplicacionKrust {
             nodo,
             especial: None,
             ampliado: None,
+            en_todos: false,
             nombre: Some(proyecto.nombre),
         });
         self.activa = self.pestanas.len() - 1;
@@ -1782,6 +1855,16 @@ impl AplicacionKrust {
             && decision == Some(true)
         {
             panel.pegar(&duda.texto);
+            let pestana = &self.pestanas[self.activa];
+            if pestana.en_todos && pestana.enfocado == id {
+                for otro in self.terminales_a_la_vista() {
+                    if otro != id
+                        && let Some(panel) = self.paneles.get_mut(&otro)
+                    {
+                        panel.pegar(&duda.texto);
+                    }
+                }
+            }
         }
     }
 
@@ -1813,6 +1896,10 @@ impl AplicacionKrust {
             .clone()
             .find(|s| s.nombre == nombre && elegido == Some(s.perfil()))
             .cloned();
+        let mut grupos: Vec<String> = guardado.map(|s| s.grupo.clone()).collect();
+        grupos.retain(|g| !g.is_empty());
+        grupos.sort();
+        grupos.dedup();
         let conocidos = self.configuracion.perfiles_conocidos();
         let mut ocupados: Vec<String> = conocidos.into_iter().map(|p| p.nombre).collect();
         let nueva = |conexion| Perfil {
@@ -1821,7 +1908,11 @@ impl AplicacionKrust {
         };
         let conexion = match orden {
             Orden::Nuevo => {
-                self.abrir_dialogo_servidor(Dialogo::editar(None, Servidor::default(), ocupados));
+                let servidor = Servidor {
+                    mantener_viva: true,
+                    ..Servidor::default()
+                };
+                self.abrir_dialogo_servidor(Dialogo::editar(None, servidor, ocupados, grupos));
                 return;
             }
             Orden::NuevoTelnet => Some(nueva(Conexion::Telnet)),
@@ -1835,7 +1926,7 @@ impl AplicacionKrust {
             Orden::Convertir => {
                 ocupados.retain(|n| n != nombre);
                 if let Some(perfil) = elegido {
-                    self.abrir_dialogo_servidor(Dialogo::convertir(perfil, ocupados));
+                    self.abrir_dialogo_servidor(Dialogo::convertir(perfil, ocupados, grupos));
                 }
                 return;
             }
@@ -1901,11 +1992,11 @@ impl AplicacionKrust {
             Orden::Editar => {
                 ocupados.retain(|n| n != nombre);
                 let original = Some(nombre.to_owned());
-                self.abrir_dialogo_servidor(Dialogo::editar(original, servidor, ocupados));
+                self.abrir_dialogo_servidor(Dialogo::editar(original, servidor, ocupados, grupos));
             }
             Orden::Duplicar => {
                 servidor.nombre = format!("{nombre} (copia)");
-                self.abrir_dialogo_servidor(Dialogo::editar(None, servidor, ocupados));
+                self.abrir_dialogo_servidor(Dialogo::editar(None, servidor, ocupados, grupos));
             }
             Orden::Probar => {
                 self.abrir_dialogo_servidor(Dialogo::probar(ctx, servidor));
@@ -2653,6 +2744,10 @@ impl AplicacionKrust {
                 }
             }
             Some(lateral::Salida::NuevaPestana(perfil)) => self.nueva_pestana_con(ctx, perfil),
+            Some(lateral::Salida::AbrirVarios {
+                perfiles,
+                en_paneles,
+            }) => self.abrir_varios(ctx, perfiles, en_paneles),
             Some(lateral::Salida::ComoAdministrador(perfil)) => {
                 self.abrir_como_administrador(ctx, Some(&perfil));
             }
@@ -3449,6 +3544,7 @@ impl AplicacionKrust {
             divisores.clear();
         }
         let varios = rects.len() > 1;
+        let en_todos = self.pestanas[self.activa].en_todos && varios;
         let mut nuevo_foco = None;
         let mut pedido = None;
         let mut bordes = Vec::new();
@@ -3475,7 +3571,9 @@ impl AplicacionKrust {
         for (id, rect) in rects {
             let con_foco = id == enfocado;
             if varios {
-                let color = if con_foco {
+                let color = if en_todos && self.paneles.contains_key(&id) {
+                    paleta.advertencia
+                } else if con_foco {
                     paleta.primario
                 } else {
                     paleta.borde
@@ -3559,15 +3657,19 @@ impl AplicacionKrust {
             );
         }
 
-        if ampliado.is_some() {
+        let cartel = if ampliado.is_some() {
+            Some(("ampliar_panel", "Panel ampliado", paleta.texto))
+        } else if en_todos {
+            let texto = "Escribes en todos los paneles";
+            Some(("escribir_en_todos", texto, paleta.advertencia))
+        } else {
+            None
+        };
+        if let Some((nombre, texto, color)) = cartel {
             let galeria = ui.painter().layout_no_wrap(
-                atajos::con_atajo(
-                    &self.configuracion.atajos,
-                    "ampliar_panel",
-                    "Panel ampliado",
-                ),
+                atajos::con_atajo(&self.configuracion.atajos, nombre, texto),
                 tema::letra(ui, 12.0),
-                paleta.texto,
+                color,
             );
             let tam = galeria.size() + egui::vec2(16.0, 8.0);
             let rect = egui::Rect::from_min_size(
@@ -3576,7 +3678,7 @@ impl AplicacionKrust {
             );
             ui.painter().rect_filled(rect, 4.0, paleta.superficie_2);
             ui.painter()
-                .galley(rect.min + egui::vec2(8.0, 4.0), galeria, paleta.texto);
+                .galley(rect.min + egui::vec2(8.0, 4.0), galeria, color);
         }
 
         for divisor in &divisores {
@@ -3775,6 +3877,7 @@ impl AplicacionKrust {
             self.nota = Some((nota, Instant::now() + DURACION_DE_NOTA));
             ctx.request_repaint_after(DURACION_DE_NOTA);
         }
+        self.escribir_en_los_demas(&ctx, enfocado);
         if !ajustes_abiertos {
             self.recibir_archivos(&ctx);
         }

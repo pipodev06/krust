@@ -3,12 +3,13 @@
 use std::path::{Path, PathBuf};
 
 use eframe::egui;
+use egui_phosphor::regular as iconos;
 
 use super::ajustes::{self, campos_de_serie, campos_de_telnet, selector_de_color};
 use super::consulta::Consulta;
 use super::dialogo;
 use super::tema;
-use crate::configuracion::servidores::{self, PUERTO_SSH, Respuesta, Servidor};
+use crate::configuracion::servidores::{self, PUERTO_SSH, Respuesta, Servidor, TipoDeTunel, Tunel};
 use crate::configuracion::{Conexion, Perfil};
 
 const ANCHO: f32 = 260.0;
@@ -74,6 +75,10 @@ pub struct Edicion {
     llaves: Vec<PathBuf>,
     /// Nombres de los demás perfiles.
     ocupados: Vec<String>,
+    /// Los que ya usan otros servidores.
+    grupos: Vec<String>,
+    /// Se ven las opciones que no hacen falta para conectarse.
+    mas_opciones: bool,
     error: Option<String>,
     /// Perfil que pasa a ser este servidor, y sus argumentos que no se conservan.
     reemplaza: Option<Perfil>,
@@ -114,8 +119,15 @@ impl Dialogo {
         }))
     }
 
-    pub fn editar(original: Option<String>, servidor: Servidor, ocupados: Vec<String>) -> Self {
+    pub fn editar(
+        original: Option<String>,
+        servidor: Servidor,
+        ocupados: Vec<String>,
+        grupos: Vec<String>,
+    ) -> Self {
         Self::Editar(Box::new(Edicion {
+            grupos,
+            mas_opciones: usa_mas_opciones(&servidor),
             destino: servidor.destino.clone(),
             con_llave: original.is_none() || !servidor.llave.is_empty(),
             instalar: original.is_none(),
@@ -130,9 +142,11 @@ impl Dialogo {
     }
 
     /// Para guardar como servidor lo que hoy abre ese perfil.
-    pub fn convertir(perfil: Perfil, ocupados: Vec<String>) -> Self {
+    pub fn convertir(perfil: Perfil, ocupados: Vec<String>, grupos: Vec<String>) -> Self {
         let (servidor, sobran) = Servidor::desde_perfil(&perfil);
         Self::Editar(Box::new(Edicion {
+            grupos,
+            mas_opciones: usa_mas_opciones(&servidor),
             original: None,
             destino: servidor.destino.clone(),
             con_llave: !servidor.llave.is_empty(),
@@ -188,6 +202,14 @@ impl Dialogo {
     }
 }
 
+/// Tiene algo que solo se ve en «Más opciones».
+fn usa_mas_opciones(servidor: &Servidor) -> bool {
+    !servidor.salto.is_empty()
+        || !servidor.comando.is_empty()
+        || !servidor.tuneles.is_empty()
+        || servidor.comprimir
+}
+
 fn confirmar_quitar(ctx: &egui::Context, zona: egui::Rect, que: &mut Quitar) -> Option<bool> {
     let titulo = format!("¿Quitar «{}»?", que.perfil.nombre);
     let dialogo = dialogo::Dialogo {
@@ -214,7 +236,6 @@ fn confirmar_quitar(ctx: &egui::Context, zona: egui::Rect, que: &mut Quitar) -> 
 
 impl Prueba {
     fn mostrar(&mut self, ctx: &egui::Context, zona: egui::Rect) -> Resultado {
-        use egui_phosphor::regular as iconos;
         let paleta = tema::paleta_actual(ctx);
         let probando = self.consulta.is_some();
         let (titulo, icono, color) = match self.respuesta.0 {
@@ -335,6 +356,57 @@ fn campo_de_nombre(ui: &mut egui::Ui, nombre: &mut String, ancho: f32, repetido:
     }
 }
 
+const TUNELES: [(TipoDeTunel, &str, &str); 3] = [
+    (
+        TipoDeTunel::Local,
+        "Local",
+        "Este puerto de tu equipo lleva a un puerto que ve el servidor",
+    ),
+    (
+        TipoDeTunel::Remoto,
+        "Remoto",
+        "Este puerto del servidor lleva a un puerto que ve tu equipo",
+    ),
+    (
+        TipoDeTunel::Socks,
+        "SOCKS",
+        "Un proxy en este puerto de tu equipo, que sale por el servidor",
+    ),
+];
+
+/// Una fila por túnel. `true` si se pidió quitarlo.
+fn campos_de_tunel(ui: &mut egui::Ui, indice: usize, tunel: &mut Tunel) -> bool {
+    ui.horizontal(|ui| {
+        let actual = TUNELES.iter().find(|(tipo, ..)| *tipo == tunel.tipo);
+        let (_, nombre, ayuda) = actual.unwrap_or(&TUNELES[0]);
+        egui::ComboBox::from_id_salt(("tunel", indice))
+            .selected_text(*nombre)
+            .width(76.0)
+            .show_ui(ui, |ui| {
+                for (tipo, nombre, ayuda) in TUNELES {
+                    ui.selectable_value(&mut tunel.tipo, tipo, nombre)
+                        .on_hover_text(ayuda);
+                }
+            })
+            .response
+            .on_hover_text(*ayuda);
+        ui.add(egui::DragValue::new(&mut tunel.puerto).range(1..=u16::MAX))
+            .on_hover_text("Puerto que se abre");
+        if tunel.tipo != TipoDeTunel::Socks {
+            ui.label(iconos::ARROW_RIGHT);
+            ui.add(
+                tema::campo(&mut tunel.destino)
+                    .hint_text("localhost:5432")
+                    .desired_width(110.0),
+            )
+            .on_hover_text("A dónde lleva: servidor:puerto");
+        }
+        let quitar = ui.button(iconos::X).on_hover_text("Quitar el túnel");
+        quitar.clicked()
+    })
+    .inner
+}
+
 impl Edicion {
     fn mostrar(&mut self, ctx: &egui::Context, zona: egui::Rect) -> Resultado {
         let mut leido = self.servidor.clone();
@@ -343,7 +415,17 @@ impl Edicion {
         if leido.nombre.is_empty() {
             leido.nombre.clone_from(&leido.destino);
         }
+        for texto in [&mut leido.grupo, &mut leido.salto, &mut leido.comando] {
+            *texto = texto.trim().to_owned();
+        }
+        for tunel in &mut leido.tuneles {
+            tunel.destino = match tunel.tipo {
+                TipoDeTunel::Socks => String::new(),
+                _ => tunel.destino.trim().to_owned(),
+            };
+        }
         let error_de_destino = leido.error_de_destino();
+        let error_de_opciones = leido.error_de_opciones();
         let repetido = self
             .ocupados
             .iter()
@@ -364,16 +446,25 @@ impl Edicion {
             } else {
                 "Guardar"
             },
-            listo: error_de_destino.is_none() && !repetido,
-            ancho: 420.0,
+            listo: error_de_destino.is_none() && error_de_opciones.is_none() && !repetido,
+            ancho: 470.0,
             ..Default::default()
         };
         let decision = dialogo.mostrar(ctx, zona, |ui| {
             ui.add_space(4.0);
-            egui::Grid::new("servidor_ssh")
-                .num_columns(2)
-                .spacing([16.0, 10.0])
-                .show(ui, |ui| self.campos(ui, error_de_destino, repetido));
+            // Deja sitio para el título y los botones en una ventana baja.
+            egui::ScrollArea::vertical()
+                .max_height((zona.height() - 180.0).max(120.0))
+                .show(ui, |ui| {
+                    egui::Grid::new("servidor_ssh")
+                        .num_columns(2)
+                        .spacing([16.0, 10.0])
+                        .show(ui, |ui| self.campos(ui, error_de_destino, repetido));
+                });
+            if let Some(error) = error_de_opciones {
+                ui.add_space(4.0);
+                ui.colored_label(ui.visuals().warn_fg_color, error);
+            }
             if !self.sobran.is_empty() {
                 ui.add_space(4.0);
                 let texto = format!("No se conservará: {}", self.sobran.join(" "));
@@ -474,6 +565,108 @@ impl Edicion {
         ui.label("Color de pestaña");
         let base = tema::paleta_actual(ui.ctx()).peligro;
         selector_de_color(ui, &mut self.servidor.color, base);
+        ui.end_row();
+
+        tema::etiqueta_de_fila(ui, "Grupo");
+        self.elegir_grupo(ui);
+        ui.end_row();
+
+        ui.label("");
+        let icono = if self.mas_opciones {
+            iconos::CARET_DOWN
+        } else {
+            iconos::CARET_RIGHT
+        };
+        if ui.button(format!("{icono}  Más opciones")).clicked() {
+            self.mas_opciones = !self.mas_opciones;
+        }
+        ui.end_row();
+        if self.mas_opciones {
+            self.campos_de_mas_opciones(ui);
+        }
+    }
+
+    fn elegir_grupo(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let grupo = &mut self.servidor.grupo;
+            ui.add(
+                tema::campo(grupo)
+                    .hint_text("Sin grupo")
+                    .desired_width(ANCHO - 36.0),
+            );
+            if self.grupos.is_empty() {
+                return;
+            }
+            ui.menu_button(iconos::CARET_DOWN, |ui| {
+                for otro in &self.grupos {
+                    if ui.button(otro).clicked() {
+                        grupo.clone_from(otro);
+                    }
+                }
+            })
+            .response
+            .on_hover_text("Grupos que ya usas");
+        });
+    }
+
+    fn campos_de_mas_opciones(&mut self, ui: &mut egui::Ui) {
+        let servidor = &mut self.servidor;
+        tema::etiqueta_de_fila(ui, "Pasar por");
+        ui.vertical(|ui| {
+            ui.add(
+                tema::campo(&mut servidor.salto)
+                    .hint_text("usuario@servidor:22")
+                    .desired_width(ANCHO),
+            );
+            ui.weak("Servidor de salto, si a este no se llega directo.");
+        });
+        ui.end_row();
+
+        tema::etiqueta_de_fila(ui, "Al entrar");
+        ui.vertical(|ui| {
+            ui.add(
+                tema::campo(&mut servidor.comando)
+                    .hint_text("cd /srv/app && git status")
+                    .desired_width(ANCHO),
+            );
+            ui.weak("Se ejecuta y queda la terminal. Para Linux y macOS.");
+        });
+        ui.end_row();
+
+        tema::etiqueta_de_fila(ui, "Conexión");
+        ui.vertical(|ui| {
+            ui.checkbox(&mut servidor.mantener_viva, "Mantenerla viva")
+                .on_hover_text(
+                    "Avisa al servidor cada 30 segundos, para que no corte por inactividad",
+                );
+            ui.checkbox(&mut servidor.comprimir, "Comprimir")
+                .on_hover_text("Ayuda en una conexión lenta; en una rápida la frena");
+        });
+        ui.end_row();
+
+        tema::etiqueta_de_fila(ui, "Túneles");
+        ui.vertical(|ui| {
+            let mut quitar = None;
+            for (indice, tunel) in servidor.tuneles.iter_mut().enumerate() {
+                if campos_de_tunel(ui, indice, tunel) {
+                    quitar = Some(indice);
+                }
+            }
+            if let Some(indice) = quitar {
+                servidor.tuneles.remove(indice);
+            }
+            if ui
+                .button(format!("{}  Agregar túnel", iconos::PLUS))
+                .clicked()
+            {
+                servidor.tuneles.push(Tunel {
+                    puerto: 8080,
+                    destino: "localhost:80".to_owned(),
+                    ..Tunel::default()
+                });
+            }
+            ui.weak("Se abren con la sesión y se cierran con ella.");
+        });
         ui.end_row();
     }
 
