@@ -79,6 +79,11 @@ impl Explorador {
         }
     }
 
+    /// La terminal no está en una carpeta de este equipo.
+    pub fn sin_carpeta(&self) -> bool {
+        self.raiz.as_os_str().is_empty()
+    }
+
     fn ir_a(&mut self, carpeta: PathBuf) {
         self.raiz = carpeta;
         self.en_equipo = false;
@@ -121,7 +126,7 @@ impl Explorador {
     }
 
     pub fn mostrar(&mut self, ui: &mut egui::Ui, paleta: &Paleta) -> Option<Salida> {
-        if self.raiz.as_os_str().is_empty() {
+        if self.sin_carpeta() {
             tema::nota_centrada(ui, "Esta terminal no tiene una carpeta de este equipo.");
             return None;
         }
@@ -221,7 +226,17 @@ impl Explorador {
                     });
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.add_space(4.0);
-                    self.tramos(ui, paleta, &mut destino);
+                    let superiores: Vec<(String, String)> = self
+                        .raiz
+                        .ancestors()
+                        .skip(1)
+                        .map(|c| (nombre_de(c), c.to_string_lossy().into_owned()))
+                        .collect();
+                    let actual = nombre_de(&self.raiz);
+                    let completa = self.raiz.to_string_lossy();
+                    if let Some(lugar) = tramos(ui, paleta, &actual, &completa, &superiores) {
+                        destino = self.raiz.ancestors().nth(lugar + 1).map(Path::to_owned);
+                    }
                 });
             });
         });
@@ -238,46 +253,6 @@ impl Explorador {
         }
         ui.add_space(4.0);
         salida
-    }
-
-    /// Las últimas carpetas de la ruta que quepan; la que se muestra va siempre, cortada si hace falta.
-    fn tramos(&self, ui: &mut egui::Ui, paleta: &Paleta, destino: &mut Option<PathBuf>) {
-        const SEPARACION: f32 = 16.0;
-        let ancho = |texto: &str| {
-            recortado(ui, texto, 13.0, paleta.texto, f32::INFINITY)
-                .size()
-                .x
-        };
-        let mut libre = ui.available_width() - ancho(&nombre_de(&self.raiz));
-        let mut superiores = Vec::new();
-        for carpeta in self.raiz.ancestors().skip(1) {
-            let nombre = nombre_de(carpeta);
-            libre -= ancho(&nombre) + SEPARACION;
-            if libre < 0.0 || nombre.is_empty() {
-                break;
-            }
-            superiores.push((carpeta.to_owned(), nombre));
-        }
-        for (carpeta, nombre) in superiores.into_iter().rev() {
-            let texto = egui::RichText::new(nombre).font(tema::letra(ui, 13.0));
-            let boton = egui::Button::new(texto.color(paleta.texto_tenue)).frame(false);
-            let resp = ui.add(boton).on_hover_text(carpeta.to_string_lossy());
-            if resp.clicked() {
-                *destino = Some(carpeta);
-            }
-            ui.label(
-                egui::RichText::new(egui_phosphor::regular::CARET_RIGHT)
-                    .font(tema::letra(ui, 9.0))
-                    .color(paleta.texto_tenue),
-            );
-        }
-        let actual = egui::RichText::new(nombre_de(&self.raiz)).font(tema::letra(ui, 13.0));
-        ui.add(
-            egui::Label::new(actual.color(paleta.texto))
-                .truncate()
-                .selectable(false),
-        )
-        .on_hover_text(self.raiz.to_string_lossy());
     }
 
     /// Lo que se puede hacer con una carpeta o, si se da, con un `archivo` de ella. Devuelve si se
@@ -345,7 +320,14 @@ impl Explorador {
         };
         for entrada in entradas.iter() {
             let abierta = entrada.es_carpeta && self.abiertas.contains(&entrada.ruta);
-            let resp = fila(ui, paleta, entrada, nivel, abierta);
+            let resp = fila(
+                ui,
+                paleta,
+                (&entrada.nombre, entrada.es_carpeta),
+                &entrada.ruta,
+                nivel,
+                abierta,
+            );
             if resp.double_clicked() && entrada.es_carpeta {
                 self.ir_a(entrada.ruta.clone());
             } else if resp.clicked() {
@@ -385,7 +367,54 @@ impl Explorador {
     }
 }
 
-fn sangria(nivel: usize) -> f32 {
+/// Las últimas carpetas de la ruta que quepan; la que se muestra va siempre, cortada si hace falta.
+/// `superiores` lleva el nombre y la ruta de cada una, de la más cercana a la raíz. Devuelve cuál se
+/// pulsó.
+pub(super) fn tramos(
+    ui: &mut egui::Ui,
+    paleta: &Paleta,
+    actual: &str,
+    completa: &str,
+    superiores: &[(String, String)],
+) -> Option<usize> {
+    const SEPARACION: f32 = 16.0;
+    let ancho = |texto: &str| {
+        recortado(ui, texto, 13.0, paleta.texto, f32::INFINITY)
+            .size()
+            .x
+    };
+    let mut libre = ui.available_width() - ancho(actual);
+    let caben = superiores
+        .iter()
+        .take_while(|(nombre, _)| {
+            libre -= ancho(nombre) + SEPARACION;
+            libre >= 0.0 && !nombre.is_empty()
+        })
+        .count();
+    let mut elegida = None;
+    for (lugar, (nombre, ruta)) in superiores[..caben].iter().enumerate().rev() {
+        let texto = egui::RichText::new(nombre).font(tema::letra(ui, 13.0));
+        let boton = egui::Button::new(texto.color(paleta.texto_tenue)).frame(false);
+        if ui.add(boton).on_hover_text(ruta).clicked() {
+            elegida = Some(lugar);
+        }
+        ui.label(
+            egui::RichText::new(egui_phosphor::regular::CARET_RIGHT)
+                .font(tema::letra(ui, 9.0))
+                .color(paleta.texto_tenue),
+        );
+    }
+    let actual = egui::RichText::new(actual).font(tema::letra(ui, 13.0));
+    ui.add(
+        egui::Label::new(actual.color(paleta.texto))
+            .truncate()
+            .selectable(false),
+    )
+    .on_hover_text(completa);
+    elegida
+}
+
+pub(super) fn sangria(nivel: usize) -> f32 {
     4.0 + nivel as f32 * 14.0
 }
 
@@ -397,17 +426,19 @@ fn nombre_de(carpeta: &Path) -> String {
     }
 }
 
-fn fila(
+/// Un archivo o, si se indica, una carpeta. `ruta` la distingue de las demás.
+pub(super) fn fila(
     ui: &mut egui::Ui,
     paleta: &Paleta,
-    entrada: &Entrada,
+    (nombre, es_carpeta): (&str, bool),
+    ruta: impl egui::AsIdSalt,
     nivel: usize,
     abierta: bool,
 ) -> egui::Response {
     let tam = egui::vec2(ui.available_width(), tema::alto_de_fila(ui));
     let (_, rect) = ui.allocate_space(tam);
     // Con la ruta y no con la posición: si aparece otro archivo, el menú abierto sigue en el suyo.
-    let id = ui.scope_id().with(&entrada.ruta);
+    let id = ui.scope_id().with(ruta);
     let resp = ui.interact(rect, id, egui::Sense::click());
     if !ui.is_rect_visible(rect) {
         return resp;
@@ -423,7 +454,7 @@ fn fila(
         let centro = egui::Align2::CENTER_CENTER;
         ui.painter().text(donde, centro, icono, fuente, color);
     };
-    if entrada.es_carpeta {
+    if es_carpeta {
         let (flecha, carpeta) = if abierta {
             (
                 egui_phosphor::regular::CARET_DOWN,
@@ -446,18 +477,18 @@ fn fila(
         );
     }
     // Lo que empieza con punto suele ser configuración: se ve, pero más apagado.
-    let color = if entrada.nombre.starts_with('.') {
+    let color = if nombre.starts_with('.') {
         paleta.texto_tenue
     } else {
         paleta.texto
     };
     let inicio = x + 34.0;
-    let nombre = recortado(ui, &entrada.nombre, 13.0, color, rect.max.x - 6.0 - inicio);
-    let donde = egui::pos2(inicio, rect.center().y - nombre.size().y / 2.0);
-    let cortado = nombre.elided;
-    ui.painter().galley(donde, nombre, color);
+    let dibujado = recortado(ui, nombre, 13.0, color, rect.max.x - 6.0 - inicio);
+    let donde = egui::pos2(inicio, rect.center().y - dibujado.size().y / 2.0);
+    let cortado = dibujado.elided;
+    ui.painter().galley(donde, dibujado, color);
     if cortado {
-        resp.on_hover_text(&entrada.nombre)
+        resp.on_hover_text(nombre)
     } else {
         resp
     }

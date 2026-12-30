@@ -209,6 +209,8 @@ pub struct Panel {
     pub pegado_en_duda: Option<PegadoEnDuda>,
     /// Archivos que van al servidor de esta terminal, aceptados o no.
     pub envio: Option<Envio>,
+    /// Último servidor que se encontró en la terminal, y cuándo.
+    servidor_visto: Option<(Instant, Option<Destino>)>,
     /// Tamaño que tendrá la terminal cuando deje de cambiar, y desde cuándo se pide.
     tamano_pendiente: Option<((usize, usize), Instant)>,
     /// Ya recibió su primer tamaño real.
@@ -416,6 +418,7 @@ impl Panel {
             comando_inicial: None,
             pegado_en_duda: None,
             envio: None,
+            servidor_visto: None,
             replica: None,
             tamano_pendiente: None,
             medido: false,
@@ -963,6 +966,19 @@ impl Panel {
         } else {
             let (programa, argumentos) = self.sesion.as_ref()?.ssh_a_mano()?;
             Destino::de_orden(&programa, &argumentos)
+        }
+    }
+
+    /// El mismo, para mirarlo en cada cuadro: buscar el `ssh` escrito a mano recorre los procesos.
+    pub fn servidor_reciente(&mut self) -> Option<Destino> {
+        const VALE: Duration = Duration::from_secs(2);
+        match &self.servidor_visto {
+            Some((cuando, servidor)) if cuando.elapsed() < VALE => servidor.clone(),
+            _ => {
+                let servidor = self.servidor();
+                self.servidor_visto = Some((Instant::now(), servidor.clone()));
+                servidor
+            }
         }
     }
 

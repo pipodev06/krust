@@ -115,18 +115,43 @@ impl Destino {
         })
     }
 
+    /// Para correr algo en el servidor sin terminal ni preguntas.
+    pub(super) fn orden(&self, remota: &str) -> Command {
+        let mut orden = Command::new(&self.programa);
+        crate::pty::sin_ventana(&mut orden);
+        orden
+            .args(PROPIAS)
+            .args(&self.opciones)
+            .args([self.destino.as_str(), remota]);
+        orden
+    }
+
+    /// Por qué no contestó, según lo que dijo `ssh` y su código de salida.
+    pub(super) fn explicar(&self, error: &str, codigo: Option<i32>) -> String {
+        if error.contains("Permission denied") {
+            format!(
+                "{} pide contraseña. Instala una llave o cárgala en el agente desde el Gestor de \
+                 SSH.",
+                self.destino
+            )
+        } else if codigo == Some(255) {
+            format!("{} {}", self.destino, servidores::explicar(error))
+        } else {
+            format!(
+                "{} no lo admite. Solo funciona con Linux y macOS.",
+                self.destino
+            )
+        }
+    }
+
     /// Copia el archivo y devuelve su ruta en el servidor.
     pub fn enviar(&self, archivo: &Path, avance: &Avance) -> Result<String, String> {
         let nombre = nombre_seguro(archivo);
         let no_se_lee = |e: std::io::Error| format!("No se pudo leer {}: {e}", archivo.display());
         let mut origen = std::fs::File::open(archivo).map_err(no_se_lee)?;
         let tamano = origen.metadata().map_err(no_se_lee)?.len();
-        let mut orden = Command::new(&self.programa);
-        crate::pty::sin_ventana(&mut orden);
-        let mut proceso = orden
-            .args(PROPIAS)
-            .args(&self.opciones)
-            .args([self.destino.as_str(), &orden_de_guardar(&nombre, tamano)])
+        let mut proceso = self
+            .orden(&orden_de_guardar(&nombre, tamano))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -166,22 +191,10 @@ impl Destino {
                 "{} no pudo guardar {nombre}: puede faltar espacio.",
                 self.destino
             )
-        } else if error.contains("Permission denied") {
-            format!(
-                "No se envió: {} pide contraseña. Instala una llave o cárgala en el agente desde \
-                 el Gestor de SSH.",
-                self.destino
-            )
-        } else if salida.status.code() == Some(255) {
-            format!(
-                "No se envió: {} {}",
-                self.destino,
-                servidores::explicar(&error)
-            )
         } else {
             format!(
-                "No se envió: {} no lo admite. Solo funciona con Linux y macOS.",
-                self.destino
+                "No se envió: {}",
+                self.explicar(&error, salida.status.code())
             )
         })
     }

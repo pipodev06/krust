@@ -16,9 +16,11 @@ use super::botones::{self, Boton};
 use super::consulta::Consulta;
 use super::enlaces::{self, Destino, Editor};
 use super::explorador::Explorador;
+use super::explorador_remoto::Remotos;
 use super::git;
 use super::servidores;
 use super::tema::{self, Paleta};
+use crate::configuracion::remoto::Archivo;
 use crate::configuracion::servidores::{Servidor, nombre_de_llave};
 use crate::configuracion::{
     AbrirPerfiles, Conexion, Configuracion, Perfil, VistaLateral as Vista, ssh,
@@ -151,6 +153,12 @@ pub enum Salida {
     /// Contar los cambios del agente de ese panel desde ahora.
     MarcarRevisado(usize),
     Abrir(Destino),
+    /// Un archivo del servidor, en el visor.
+    VerRemoto(Archivo),
+    /// Bajarlo a la carpeta de descargas.
+    Descargar(Archivo),
+    /// Algo que el usuario debe saber.
+    Contar(String),
     /// Con el editor de Ajustes o el programa del sistema, no en el visor.
     AbrirFuera(Destino),
     /// Con el perfil que se eligió; ninguno al agregar.
@@ -181,6 +189,7 @@ pub struct Lateral {
     /// La abrió otra parte de Krust: se ve aunque el usuario la haya ocultado.
     de_paso: bool,
     pub explorador: Explorador,
+    pub remotos: Remotos,
     alcance: Arc<Mutex<HashMap<String, Alcance>>>,
     sondeado: HashMap<String, Instant>,
     /// Último estado de git consultado en segundo plano.
@@ -238,6 +247,7 @@ impl Lateral {
             vista: Vista::Sesiones,
             de_paso: false,
             explorador: Explorador::default(),
+            remotos: Remotos::default(),
             alcance: Arc::new(Mutex::new(HashMap::new())),
             sondeado: HashMap::new(),
             git: Arc::new(Mutex::new(None)),
@@ -256,6 +266,10 @@ impl Lateral {
         }
     }
 
+    pub fn muestra_archivos(&self) -> bool {
+        self.visible && self.vista == Vista::Archivos
+    }
+
     /// Pone al día la vista abierta con la carpeta de la terminal con foco.
     /// `inicial` es la carpeta en la que se abrió: vale mientras el shell no anuncie otra.
     pub fn refrescar(&mut self, ctx: &egui::Context, grilla: &Grilla, inicial: &str) {
@@ -270,6 +284,7 @@ impl Lateral {
         }
         if self.vista == Vista::Archivos {
             self.explorador.seguir(inicial);
+            self.remotos.seguir(ctx, &grilla.directorio);
         }
     }
 
@@ -304,7 +319,12 @@ impl Lateral {
                     }
                 }
                 Vista::Archivos => {
-                    if let Some(s) = self.explorador.mostrar(ui, paleta) {
+                    // En una conexión SSH no hay carpeta de este equipo que mostrar.
+                    let basta = self.remotos.mostrar(ui, paleta, &mut salida);
+                    if !basta
+                        && !(self.remotos.servidor.is_some() && self.explorador.sin_carpeta())
+                        && let Some(s) = self.explorador.mostrar(ui, paleta)
+                    {
                         salida = Some(s);
                     }
                 }

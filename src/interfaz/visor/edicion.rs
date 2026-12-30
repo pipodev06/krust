@@ -153,6 +153,11 @@ impl Edicion {
         self.borrador.push_str(texto);
     }
 
+    /// La de lo último que se leyó o se guardó.
+    pub fn suma(&self) -> String {
+        crate::configuracion::remoto::suma(&self.en_disco)
+    }
+
     pub fn hay_cambios(&self) -> bool {
         self.borrador != self.guardado
     }

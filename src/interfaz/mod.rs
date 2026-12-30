@@ -20,6 +20,7 @@ mod enlaces;
 mod entrada;
 mod envio;
 mod explorador;
+mod explorador_remoto;
 mod fuentes;
 mod gestor_ssh;
 mod git;
@@ -939,12 +940,16 @@ impl AplicacionKrust {
 
     /// Muestra el archivo junto al panel con foco, o en el visor que la pestaña ya tenga.
     fn ver_archivo(&mut self, ctx: &egui::Context, ruta: PathBuf, linea: Option<u32>) {
+        self.ver(ctx, visor::Origen::Local(ruta), linea);
+    }
+
+    fn ver(&mut self, ctx: &egui::Context, archivo: visor::Origen, linea: Option<u32>) {
         // Si se está editando, se vuelve a él: abrirlo otra vez perdería los cambios.
         for (indice, pestana) in self.pestanas.iter_mut().enumerate() {
             let mut hojas = pestana.nodo.hojas().into_iter();
             let editado = hojas.find(|id| {
                 let visor = self.visores.get(id);
-                visor.is_some_and(|v| v.sin_guardar() && v.ruta() == ruta)
+                visor.is_some_and(|v| v.sin_guardar() && v.es(&archivo))
             });
             if let Some(id) = editado {
                 pestana.enfocado = id;
@@ -954,7 +959,7 @@ impl AplicacionKrust {
             }
         }
         if self.configuracion.abrir_archivos == AbrirArchivos::Pestana {
-            return self.ver_en_pestana(ctx, ruta, linea);
+            return self.ver_en_pestana(ctx, archivo, linea);
         }
         if self.pestanas[self.activa].especial.is_some() {
             let otra = || self.pestanas.iter().position(|p| p.especial.is_none());
@@ -976,7 +981,7 @@ impl AplicacionKrust {
             };
             pestana.enfocado = id;
             self.visores
-                .insert(id, Visor::nuevo(ctx, ruta, linea, origen));
+                .insert(id, Visor::nuevo(ctx, archivo, linea, origen));
             return;
         }
         let origen = pestana.enfocado;
@@ -984,21 +989,17 @@ impl AplicacionKrust {
         if pestana.nodo.dividir(origen, Eje::Horizontal, id) {
             pestana.enfocado = id;
             self.visores
-                .insert(id, Visor::nuevo(ctx, ruta, linea, Some(origen)));
+                .insert(id, Visor::nuevo(ctx, archivo, linea, Some(origen)));
         }
     }
 
     /// Lo mismo, en su propia pestaña o en la que ya lo muestra.
-    fn ver_en_pestana(&mut self, ctx: &egui::Context, ruta: PathBuf, linea: Option<u32>) {
-        let visor = Visor::nuevo(ctx, ruta, linea, None);
+    fn ver_en_pestana(&mut self, ctx: &egui::Context, archivo: visor::Origen, linea: Option<u32>) {
         let abierta = self.pestanas.iter().position(|p| {
             let hojas = p.nodo.hojas();
-            hojas.len() == 1
-                && self
-                    .visores
-                    .get(&hojas[0])
-                    .is_some_and(|v| v.ruta() == visor.ruta())
+            hojas.len() == 1 && self.visores.get(&hojas[0]).is_some_and(|v| v.es(&archivo))
         });
+        let visor = Visor::nuevo(ctx, archivo, linea, None);
         if let Some(indice) = abierta {
             self.activa = indice;
             self.visores.insert(self.pestanas[indice].enfocado, visor);
@@ -2448,7 +2449,23 @@ impl AplicacionKrust {
         if self.ajustes.hay_pendiente()
             && let Some(nueva) = self.ajustes.guardar_pendiente()
         {
-            self.aplicar_configuracion(ctx, nueva);
+            self.aplicar_ajustes(ctx, nueva);
+        }
+    }
+
+    /// Lo guardado en Ajustes. Las contraseñas de telnet siguen a sus conexiones.
+    fn aplicar_ajustes(&mut self, ctx: &egui::Context, nueva: Configuracion) {
+        let cambios = cambios_de_claves(&self.configuracion.perfiles, &nueva.perfiles);
+        self.aplicar_configuracion(ctx, nueva);
+        for (anterior, siguiente) in cambios {
+            if let Some((nombre, usuario)) = siguiente
+                && let Some(clave) = clave::leer(&anterior)
+                && let Err(error) = clave::guardar(&nombre, &usuario, &clave)
+            {
+                self.aviso = Some(error);
+                continue;
+            }
+            clave::quitar(&anterior);
         }
     }
 
@@ -2717,7 +2734,10 @@ impl AplicacionKrust {
             Some(panel) => panel.puede_ir_a_otra_carpeta(),
             None => Err("Ve antes a la terminal."),
         };
-        if let Some(panel) = self.paneles.get(&enfocado) {
+        if let Some(panel) = self.paneles.get_mut(&enfocado) {
+            if self.lateral.muestra_archivos() {
+                self.lateral.remotos.servidor = panel.servidor_reciente();
+            }
             let inicial = panel.carpeta().unwrap_or_default();
             self.lateral.refrescar(&ctx, &panel.grilla, &inicial);
             self.ultima_terminal = self.pestanas[self.activa].id;
@@ -2830,6 +2850,14 @@ impl AplicacionKrust {
             Some(lateral::Salida::Abrir(destino)) => {
                 self.abrir_destino(ctx, destino);
             }
+            Some(lateral::Salida::VerRemoto(archivo)) => {
+                self.ver(ctx, visor::Origen::Remoto(archivo), None);
+            }
+            Some(lateral::Salida::Descargar(archivo)) => {
+                self.mostrar_nota(ctx, &format!("Descargando «{}»…", archivo.nombre()));
+                self.lateral.remotos.descargar(ctx, archivo);
+            }
+            Some(lateral::Salida::Contar(texto)) => self.mostrar_nota(ctx, &texto),
             Some(lateral::Salida::Servidor(orden, elegido)) => {
                 self.atender_servidor(ctx, orden, elegido);
             }
@@ -3517,7 +3545,7 @@ impl AplicacionKrust {
     fn dibujar_ajustes(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         match self.ajustes.mostrar(ui, &self.configuracion) {
-            Some(ajustes::Resultado::Guardada(nueva)) => self.aplicar_configuracion(&ctx, *nueva),
+            Some(ajustes::Resultado::Guardada(nueva)) => self.aplicar_ajustes(&ctx, *nueva),
             Some(ajustes::Resultado::Actualizar) => self.actualizar.abrir(),
             Some(ajustes::Resultado::Recargar) => {
                 let (nueva, aviso) = Configuracion::cargar();
@@ -3932,6 +3960,9 @@ impl AplicacionKrust {
         self.escribir_en_los_demas(&ctx, enfocado);
         if !ajustes_abiertos {
             self.recibir_archivos(&ctx);
+        }
+        if let Some(nota) = self.lateral.remotos.revisar(&ctx) {
+            self.mostrar_nota(&ctx, &nota);
         }
         for panel in self.paneles.values_mut() {
             if let Some(nota) = panel.revisar_envio(&ctx) {
@@ -4472,6 +4503,36 @@ fn bordes_de_ventana(ui: &mut egui::Ui, paleta: &tema::Paleta) {
         }
     }
 }
+/// Contraseñas que ya no usa ninguna conexión de telnet, con el nombre y el usuario que pasan a tener
+/// si la conexión solo cambió. Nunca lleva la de una conexión a otra.
+fn cambios_de_claves(
+    antes: &[Perfil],
+    ahora: &[Perfil],
+) -> Vec<(String, Option<(String, String)>)> {
+    let nombre = |p: &Perfil| (p.conexion == Conexion::Telnet).then(|| p.nombre_de_clave());
+    let esta = |lista: &[Perfil], cual: &str| {
+        let mut nombres = lista.iter().filter_map(nombre);
+        nombres.any(|n| n == cual)
+    };
+    let mut cambios: Vec<(String, Option<(String, String)>)> = Vec::new();
+    for (lugar, perfil) in antes.iter().enumerate() {
+        let Some(anterior) = nombre(perfil).filter(|n| !esta(ahora, n)) else {
+            continue;
+        };
+        if cambios.iter().any(|(ya, _)| *ya == anterior) {
+            continue;
+        }
+        // Si se quitó o agregó alguna, la del mismo lugar puede ser otra.
+        let siguiente = ahora
+            .get(lugar)
+            .filter(|_| antes.len() == ahora.len())
+            .and_then(|p| Some((nombre(p)?, p.usuario.clone())))
+            .filter(|(n, _)| !esta(antes, n));
+        cambios.push((anterior, siguiente));
+    }
+    cambios
+}
+
 #[cfg(test)]
 mod pruebas {
     use super::*;
@@ -4745,5 +4806,38 @@ mod pruebas {
         assert_eq!(nombre_corto("✳\u{fe0f} Clonar repo"), "Clonar repo");
         assert_eq!(nombre_corto("◐ Clonar repo"), "Clonar repo");
         assert_eq!(nombre_corto("¿Qué es ✳?"), "¿Qué es ✳?");
+    }
+
+    #[test]
+    fn la_clave_de_telnet_sigue_a_su_conexion_y_no_pasa_a_otra() {
+        let telnet = |destino: &str| Perfil {
+            conexion: Conexion::Telnet,
+            destino: destino.to_owned(),
+            usuario: "ana".to_owned(),
+            ..Perfil::default()
+        };
+        let clave = |destino: &str| telnet(destino).nombre_de_clave();
+        let (a, b, c) = (telnet("a"), telnet("b"), telnet("c"));
+        let antes = [a.clone(), b.clone()];
+        // Quitada, o cambiada por otro tipo de conexión.
+        assert_eq!(
+            cambios_de_claves(&antes, std::slice::from_ref(&b)),
+            [(clave("a"), None)]
+        );
+        let otra = [Perfil::default(), b.clone()];
+        assert_eq!(cambios_de_claves(&antes, &otra), [(clave("a"), None)]);
+        // Corregida en su lugar.
+        let corregida = Some((clave("c"), "ana".to_owned()));
+        assert_eq!(
+            cambios_de_claves(&antes, &[c, b.clone()]),
+            [(clave("a"), corregida)]
+        );
+        // Cambiar el orden no es quitar, y al coincidir con otra se queda la de la otra.
+        assert!(cambios_de_claves(&antes, &[b.clone(), a.clone()]).is_empty());
+        assert_eq!(
+            cambios_de_claves(&antes, &[b.clone(), b]),
+            [(clave("a"), None)]
+        );
+        assert!(cambios_de_claves(&[a.clone(), a.clone()], &[a]).is_empty());
     }
 }

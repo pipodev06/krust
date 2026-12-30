@@ -3,6 +3,7 @@
 pub mod envio;
 pub mod llaves;
 pub mod prompt;
+pub mod remoto;
 pub mod servidores;
 pub mod ssh;
 

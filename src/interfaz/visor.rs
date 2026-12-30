@@ -3,6 +3,8 @@
 use std::io::Read;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use eframe::egui::{self, ColorImage, Rect, Vec2, vec2};
 use egui_phosphor::regular as iconos;
@@ -13,6 +15,7 @@ use super::enlaces::{self, Destino, Editor};
 use super::lateral::{self, Salida};
 use super::tema::{self, Paleta};
 use super::vista_terminal::indexado;
+use crate::configuracion::remoto::{self, Archivo, Avance, CarpetaTemporal, Fallo, SiExiste};
 use colores::{Clase, Estado, Idioma, Trozos};
 use edicion::{Duda, Edicion};
 use markdown::Pagina;
@@ -413,8 +416,54 @@ struct Reparto {
     filas: Vec<Fila>,
 }
 
+/// De dónde sale el archivo.
+pub enum Origen {
+    Local(PathBuf),
+    Remoto(Archivo),
+}
+
+/// Un archivo de un servidor. Se ve y se edita una copia temporal, que se sube al guardar.
+struct Remoto {
+    archivo: Archivo,
+    /// La copia. Se conserva mientras se vea.
+    _carpeta: Arc<CarpetaTemporal>,
+    bajada: Arc<Avance>,
+    subida: Option<Consulta<Result<(), Fallo>>>,
+    /// La de lo que hay en el servidor, para no pisar lo que otro cambie.
+    suma: String,
+    /// Lo guardado en la copia aún no está en el servidor.
+    pendiente: bool,
+    /// Al terminar de subir se deja de editar y, si se indica, se cierra.
+    al_terminar: Option<bool>,
+}
+
+impl Remoto {
+    fn subir(&mut self, ctx: &egui::Context, copia: &Path, aunque_cambiara: bool) {
+        self.pendiente = true;
+        let (archivo, copia) = (self.archivo.clone(), copia.to_owned());
+        let carpeta = Arc::clone(&self._carpeta);
+        let si_existe = if aunque_cambiara {
+            SiExiste::Reemplazar
+        } else {
+            SiExiste::SiSigueIgual(self.suma.clone())
+        };
+        self.subida = Some(Consulta::nueva(ctx, move || {
+            let _carpeta = carpeta;
+            Some(archivo.subir(&copia, &si_existe, &Avance::default()))
+        }));
+    }
+}
+
+impl Drop for Remoto {
+    fn drop(&mut self) {
+        self.bajada.cancelado.store(true, Ordering::Relaxed);
+    }
+}
+
 pub struct Visor {
+    /// En este equipo: el archivo, o su copia si es de un servidor.
     ruta: PathBuf,
+    remoto: Option<Remoto>,
     linea: Option<u32>,
     /// Panel desde el que se abrió: recibe el foco al cerrar.
     pub origen: Option<usize>,
@@ -434,12 +483,20 @@ pub struct Visor {
 impl Visor {
     pub fn nuevo(
         ctx: &egui::Context,
-        ruta: PathBuf,
+        archivo: Origen,
         linea: Option<u32>,
         origen: Option<usize>,
     ) -> Self {
+        let (ruta, remoto, contenido) = match archivo {
+            Origen::Local(ruta) => {
+                let contenido = Self::pedir(ctx, &ruta);
+                (ruta, None, contenido)
+            }
+            Origen::Remoto(archivo) => Self::bajar(ctx, archivo),
+        };
         Self {
-            contenido: Self::pedir(ctx, &ruta),
+            contenido,
+            remoto,
             // El código se lee mejor sin partir.
             ajustar_lineas: matches!(extension(&ruta).as_str(), "" | "txt" | "log" | "csv")
                 || es_markdown(&ruta),
@@ -463,15 +520,78 @@ impl Visor {
         Contenido::Leyendo(Consulta::nueva(ctx, move || Some(leer(&ruta, lado))))
     }
 
+    /// Baja el archivo a una copia nueva y la lee.
+    fn bajar(ctx: &egui::Context, archivo: Archivo) -> (PathBuf, Option<Remoto>, Contenido) {
+        let nombre = remoto::nombre_local(archivo.nombre());
+        let carpeta = match CarpetaTemporal::nueva() {
+            Ok(carpeta) => Arc::new(carpeta),
+            Err(error) => {
+                let error = format!("No se pudo crear la copia temporal: {error}");
+                return (nombre.into(), None, Contenido::Error(error));
+            }
+        };
+        let ruta = carpeta.ruta().join(nombre);
+        let bajada = Arc::<Avance>::default();
+        let lado = ctx.input(|i| i.max_texture_side) as u32;
+        let maximo = if es_imagen(&ruta) {
+            MAX_IMAGEN
+        } else {
+            MAX_TEXTO
+        };
+        let (copia, suya, avance) = (ruta.clone(), Arc::clone(&carpeta), Arc::clone(&bajada));
+        let pedido = archivo.clone();
+        let consulta = Consulta::nueva(ctx, move || {
+            let _carpeta = suya;
+            let bajado = pedido.bajar(&copia, Some(maximo), &avance);
+            Some(bajado.and_then(|()| leer(&copia, lado)))
+        });
+        let remoto = Remoto {
+            archivo,
+            _carpeta: carpeta,
+            bajada,
+            subida: None,
+            suma: String::new(),
+            pendiente: false,
+            al_terminar: None,
+        };
+        (ruta, Some(remoto), Contenido::Leyendo(consulta))
+    }
+
+    /// Vuelve a leerlo de donde salió.
+    fn recargar(&mut self, ctx: &egui::Context) {
+        if let Some(remoto) = &self.remoto {
+            let archivo = remoto.archivo.clone();
+            (self.ruta, self.remoto, self.contenido) = Self::bajar(ctx, archivo);
+        } else {
+            self.contenido = Self::pedir(ctx, &self.ruta);
+        }
+    }
+
+    /// Muestra ese archivo.
+    pub fn es(&self, archivo: &Origen) -> bool {
+        match (archivo, &self.remoto) {
+            (Origen::Local(ruta), None) => *ruta == self.ruta,
+            (Origen::Remoto(archivo), Some(remoto)) => *archivo == remoto.archivo,
+            _ => false,
+        }
+    }
+
+    /// Lo distingue de los demás aunque se vuelva a bajar.
+    fn clave(&self) -> egui::IdSalt {
+        match &self.remoto {
+            Some(remoto) => egui::IdSalt::new(&remoto.archivo),
+            None => egui::IdSalt::new(&self.ruta),
+        }
+    }
+
     pub fn nombre(&self) -> String {
+        if let Some(remoto) = &self.remoto {
+            return remoto.archivo.nombre().to_owned();
+        }
         self.ruta
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default()
-    }
-
-    pub fn ruta(&self) -> &Path {
-        &self.ruta
     }
 
     /// Abre la barra de búsqueda, o vuelve a ella.
@@ -486,6 +606,7 @@ impl Visor {
     /// Hay cambios que se perderían al cerrarlo.
     pub fn sin_guardar(&self) -> bool {
         self.edicion.as_ref().is_some_and(Edicion::hay_cambios)
+            || self.remoto.as_ref().is_some_and(|r| r.pendiente)
     }
 
     #[cfg(test)]
@@ -502,6 +623,9 @@ impl Visor {
         self.sin_editar = None;
         match Edicion::nueva(&self.ruta, texto.idioma) {
             Ok(edicion) => {
+                if let Some(remoto) = &mut self.remoto {
+                    remoto.suma = edicion.suma();
+                }
                 self.edicion = Some(edicion);
                 self.buscador.abierto = false;
             }
@@ -513,11 +637,41 @@ impl Visor {
     fn dejar_de_editar(&mut self, ctx: &egui::Context) {
         self.edicion = None;
         self.tenia_foco = false;
-        self.contenido = Self::pedir(ctx, &self.ruta);
+        self.recargar(ctx);
     }
 
-    /// Carpeta del archivo.
+    /// Recoge lo que se subió. Devuelve si toca dejar de editar y, entonces, si también cerrar.
+    fn revisar_subida(&mut self) -> Option<bool> {
+        let (remoto, edicion) = (self.remoto.as_mut()?, self.edicion.as_mut()?);
+        let resultado = remoto.subida.as_mut()?.tomar()?;
+        remoto.subida = None;
+        let al_terminar = remoto.al_terminar.take();
+        let interrumpida = || Err(Fallo::Otro("se interrumpió.".to_owned()));
+        match resultado.unwrap_or_else(interrumpida) {
+            Ok(()) => {
+                remoto.pendiente = false;
+                remoto.suma = edicion.suma();
+                if let Some(cerrar) = al_terminar.filter(|_| edicion.hay_cambios()) {
+                    // Se siguió escribiendo mientras subía.
+                    edicion.duda = Some(Duda::SinGuardar { cerrar });
+                    return None;
+                }
+                return al_terminar;
+            }
+            Err(Fallo::Cambio) => edicion.duda = Some(Duda::Cambio),
+            Err(fallo) => {
+                let texto = format!("No se subió: {}", fallo.texto());
+                edicion.duda = Some(Duda::Error(texto));
+            }
+        }
+        None
+    }
+
+    /// Carpeta del archivo, si es de este equipo.
     pub fn carpeta(&self) -> Option<String> {
+        if self.remoto.is_some() {
+            return None;
+        }
         self.ruta.parent().map(|c| c.to_string_lossy().into_owned())
     }
 
@@ -621,6 +775,7 @@ impl Visor {
 
         let mut dentro = ui.new_child(egui::UiBuilder::new().max_rect(cuerpo.shrink(8.0)));
         dentro.set_clip_rect(cuerpo.intersect(ui.clip_rect()));
+        let clave = self.clave();
         match &mut self.contenido {
             Contenido::Leyendo(_) => {
                 dentro.weak("Leyendo…");
@@ -634,12 +789,15 @@ impl Visor {
             Contenido::Texto { texto, ir_a } => {
                 let paso = paso_del_teclado(&dentro, tamano_fuente, teclado && !escribiendo);
                 if let Some(pagina) = texto.pagina.as_ref().filter(|_| self.con_formato) {
-                    let salto = dentro.push_id((&self.ruta, "formato"), |ui| {
+                    let salto = dentro.push_id((clave, "formato"), |ui| {
                         pagina.mostrar(ui, paleta, tamano_fuente, paso.y)
                     });
                     if let Some(enlace) = salto.inner {
                         let carpeta = self.ruta.parent().unwrap_or(Path::new(""));
+                        // Los de un archivo remoto llevan a su servidor, no a este equipo.
+                        let remoto = self.remoto.is_some();
                         pedido = markdown::destino_de(&enlace, carpeta)
+                            .filter(|d| !remoto || matches!(d, Destino::Url(_)))
                             .map(Pedido::Enlace)
                             .or(pedido);
                     }
@@ -657,7 +815,7 @@ impl Visor {
                     ajustar: self.ajustar_lineas,
                 };
                 // Cada archivo recuerda su posición; si no, uno nuevo se abriría donde quedó el otro.
-                dentro.push_id(&self.ruta, |ui| {
+                dentro.push_id(clave, |ui| {
                     hoja.mostrar(
                         ui,
                         &mut self.reparto,
@@ -690,8 +848,12 @@ impl Visor {
         } = entorno;
         let ctx = ui.ctx().clone();
         let nombre = self.nombre();
+        let clave = self.clave();
+        let mut terminado = self.revisar_subida();
         let edicion = self.edicion.as_mut()?;
-        let cambios = edicion.hay_cambios();
+        let subiendo = self.remoto.as_ref().is_some_and(|r| r.subida.is_some());
+        let pendiente = self.remoto.as_ref().is_some_and(|r| r.pendiente);
+        let cambios = edicion.hay_cambios() || pendiente;
         let (mut guardar, mut salir, mut cerrar) = (false, false, false);
         if teclado {
             ctx.input_mut(|i| {
@@ -713,10 +875,12 @@ impl Visor {
         salir |= listo.angosto(con_texto < 2).mostrar(&mut barra).clicked();
         guardar |= boton_guardar
             .angosto(con_texto < 1)
-            .puede(cambios)
+            .puede(cambios && !subiendo)
             .mostrar(&mut barra)
             .clicked();
-        let titulo = if cambios {
+        let titulo = if subiendo {
+            format!("{nombre} · subiendo…")
+        } else if cambios {
             format!("{nombre} · sin guardar")
         } else {
             nombre
@@ -728,12 +892,15 @@ impl Visor {
             salir = false;
             edicion.enfocar = true;
         }
-        let mut terminado = None;
-        if guardar && cambios {
-            edicion.guardar(&self.ruta, false);
+        // Si se guarda aunque el archivo cambiara, y si después se deja de editar o se cierra.
+        let mut por_guardar = None;
+        if guardar && cambios && !subiendo {
+            por_guardar = Some((false, None));
         }
         if salir || cerrar {
-            if cambios {
+            if let Some(remoto) = self.remoto.as_mut().filter(|_| subiendo) {
+                remoto.al_terminar = Some(cerrar);
+            } else if cambios {
                 edicion.duda = Some(Duda::SinGuardar { cerrar });
             } else {
                 terminado = Some(cerrar);
@@ -752,10 +919,8 @@ impl Visor {
                     if pulsado(ui, iconos::TRASH, "Descartar") {
                         terminado = Some(cerrar);
                     }
-                    if pulsado(ui, iconos::FLOPPY_DISK, "Guardar")
-                        && edicion.guardar(&self.ruta, false)
-                    {
-                        terminado = Some(cerrar);
+                    if pulsado(ui, iconos::FLOPPY_DISK, "Guardar") {
+                        por_guardar = Some((false, Some(cerrar)));
                     }
                     "Hay cambios sin guardar.".to_owned()
                 }
@@ -764,9 +929,13 @@ impl Visor {
                         terminado = Some(false);
                     }
                     if pulsado(ui, iconos::FLOPPY_DISK, "Guardar igual") {
-                        edicion.guardar(&self.ruta, true);
+                        por_guardar = Some((true, None));
                     }
-                    "Otro programa cambió o borró el archivo.".to_owned()
+                    if self.remoto.is_some() {
+                        "Cambió en el servidor.".to_owned()
+                    } else {
+                        "Otro programa cambió o borró el archivo.".to_owned()
+                    }
                 }
                 Duda::Error(error) => {
                     if pulsado(ui, iconos::CHECK, "Entendido") {
@@ -776,6 +945,16 @@ impl Visor {
                 }
             };
             mensaje(ui, &texto, paleta.advertencia);
+        }
+        if let Some((aunque_cambiara, al_terminar)) = por_guardar
+            && edicion.guardar(&self.ruta, aunque_cambiara)
+        {
+            if let Some(remoto) = &mut self.remoto {
+                remoto.al_terminar = al_terminar;
+                remoto.subir(&ctx, &self.ruta, aunque_cambiara);
+            } else {
+                terminado = al_terminar;
+            }
         }
         if let Some(cerrar) = terminado {
             if cerrar {
@@ -791,7 +970,7 @@ impl Visor {
         let mut dentro = ui.new_child(egui::UiBuilder::new().max_rect(cuerpo.shrink(8.0)));
         dentro.set_clip_rect(cuerpo.intersect(ui.clip_rect()));
         let ajustar = self.ajustar_lineas;
-        dentro.push_id((&self.ruta, "edicion"), |ui| {
+        dentro.push_id((clave, "edicion"), |ui| {
             edicion.mostrar(ui, paleta, entorno.tamano_fuente, ajustar, teclado);
         });
         None
@@ -891,7 +1070,10 @@ impl Visor {
         ui.set_clip_rect(rect.intersect(ui.clip_rect()));
         ui.spacing_mut().item_spacing.x = 4.0;
         let cerrar = Boton::nuevo(iconos::X, "Cerrar").ayuda("Esc");
-        let abrir = Boton::nuevo(iconos::ARROW_SQUARE_OUT, "Abrir con");
+        let abrir = match self.remoto {
+            Some(_) => Boton::nuevo(iconos::DOWNLOAD_SIMPLE, "Descargar"),
+            None => Boton::nuevo(iconos::ARROW_SQUARE_OUT, "Abrir con"),
+        };
         let recargar = Boton::nuevo(iconos::ARROW_CLOCKWISE, "Recargar").ayuda("Leerlo de nuevo");
         let mas = Boton::nuevo(iconos::DOTS_THREE, "Más");
         let copiar = Boton::nuevo(iconos::COPY, "Copiar").ayuda("Copiar todo");
@@ -933,7 +1115,7 @@ impl Visor {
             }
         });
         if recargar.angosto(sin_texto(3)).mostrar(ui).clicked() {
-            self.contenido = Self::pedir(ui.ctx(), &self.ruta);
+            self.recargar(ui.ctx());
         }
         let destino = Destino::Archivo {
             ruta: self.ruta.clone(),
@@ -941,12 +1123,19 @@ impl Visor {
             columna: None,
         };
         let editores = self.editores.revisar().and_then(Option::as_ref);
-        abrir.angosto(sin_texto(4)).menu(ui, |ui| {
-            let propio = entorno.editor_propio;
-            if let Some(s) = lateral::menu_abrir_con(ui, editores, propio, &destino) {
-                pedido = Some(Pedido::Abrir(s));
+        let abrir = abrir.angosto(sin_texto(4));
+        if let Some(remoto) = &self.remoto {
+            if abrir.mostrar(ui).clicked() {
+                pedido = Some(Pedido::Abrir(Salida::Descargar(remoto.archivo.clone())));
             }
-        });
+        } else {
+            abrir.menu(ui, |ui| {
+                let propio = entorno.editor_propio;
+                if let Some(s) = lateral::menu_abrir_con(ui, editores, propio, &destino) {
+                    pedido = Some(Pedido::Abrir(s));
+                }
+            });
+        }
         let mut detalle = None;
         let (mut abrir_busqueda, mut empezar_a_editar) = (false, false);
         match &mut self.contenido {
@@ -998,10 +1187,18 @@ impl Visor {
                 .size()
                 .x;
             let cabe_carpeta = ui.available_width() > medida + 90.0;
-            let completa = self.ruta.to_string_lossy();
+            let de_servidor =
+                |r: &Remoto, ruta: &str| format!("{}:{ruta}", r.archivo.servidor.destino);
+            let (completa, carpeta) = match &self.remoto {
+                Some(r) => (
+                    de_servidor(r, &r.archivo.ruta).into(),
+                    Some(de_servidor(r, r.archivo.carpeta())),
+                ),
+                None => (self.ruta.to_string_lossy(), self.carpeta()),
+            };
             ui.add(egui::Label::new(nombre).truncate())
                 .on_hover_text(completa.as_ref());
-            if let Some(carpeta) = self.carpeta().filter(|_| cabe_carpeta) {
+            if let Some(carpeta) = carpeta.filter(|_| cabe_carpeta) {
                 ui.add_space(6.0);
                 let texto = egui::RichText::new(carpeta).weak();
                 ui.add(egui::Label::new(texto).truncate())
