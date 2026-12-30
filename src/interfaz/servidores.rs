@@ -26,6 +26,8 @@ pub enum Orden {
     Nuevo,
     NuevoTelnet,
     NuevoSerie,
+    /// Traer las de PuTTY y MobaXterm.
+    Importar,
     Editar,
     Duplicar,
     Probar,

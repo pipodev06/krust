@@ -146,7 +146,7 @@ impl Gestor {
                         con_clave: true,
                     });
                 }
-                if Boton::nuevo(iconos::DOWNLOAD_SIMPLE, "Importar")
+                if Boton::nuevo(iconos::DOWNLOAD_SIMPLE, "Importar llave")
                     .ayuda("Traer una llave exportada desde otro equipo")
                     .mostrar(ui)
                     .clicked()
@@ -160,6 +160,13 @@ impl Gestor {
                     .clicked()
                 {
                     pedido = Some(Pedido::Servidor(Orden::Nuevo, None));
+                }
+                if Boton::nuevo(iconos::TRAY_ARROW_DOWN, "Importar servidores")
+                    .ayuda("Los que tengas en PuTTY o MobaXterm")
+                    .mostrar(ui)
+                    .clicked()
+                {
+                    pedido = Some(Pedido::Servidor(Orden::Importar, None));
                 }
                 if Boton::nuevo(iconos::ARROWS_CLOCKWISE, "Actualizar")
                     .mostrar(ui)

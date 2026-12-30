@@ -37,6 +37,12 @@ pub enum Orden {
     Ampliar,
     /// Lo que se escribe va a todos los paneles de la pestaña.
     EscribirEnTodos,
+    /// Los comandos con nombre que escribió el usuario.
+    ComandosGuardados,
+    /// Empieza o deja de guardar en un archivo lo que sale en el panel con el foco.
+    GuardarSalida,
+    /// Traer las conexiones de PuTTY y MobaXterm.
+    Importar,
     /// Pide un nombre nuevo para la pestaña activa.
     Renombrar,
     /// Lleva la pestaña activa a una ventana nueva.
@@ -136,6 +142,9 @@ const DEFINICIONES: &[Definicion] = &[
     d("paleta_comandos", "ctrl+shift+p", Orden::Paleta),
     d("ampliar_panel", "ctrl+shift+z", Orden::Ampliar),
     d("escribir_en_todos", "ctrl+shift+x", Orden::EscribirEnTodos),
+    d("comandos_guardados", "", Orden::ComandosGuardados),
+    d("guardar_salida", "", Orden::GuardarSalida),
+    d("importar_conexiones", "", Orden::Importar),
     d("renombrar_pestana", "ctrl+shift+r", Orden::Renombrar),
     d("separar_pestana", "ctrl+shift+n", Orden::Separar),
     d("siguiente_agente", "ctrl+shift+a", Orden::SiguienteAgente),
@@ -245,6 +254,9 @@ fn etiqueta(orden: Orden) -> Option<&'static str> {
         Orden::Separar => "Mover la pestaña a una ventana nueva",
         Orden::SiguienteAgente => "Ir al agente que te espera",
         Orden::EscribirEnTodos => "Escribir en todos los paneles a la vez",
+        Orden::ComandosGuardados => "Comandos guardados: usar, agregar y editar",
+        Orden::GuardarSalida => "Guardar la salida en un archivo, o dejar de hacerlo",
+        Orden::Importar => "Importar conexiones de PuTTY o MobaXterm",
         Orden::Ampliar => "Ampliar o restaurar el panel",
         Orden::Marca(-1) => "Ir al prompt anterior",
         Orden::Marca(_) => "Ir al prompt siguiente",

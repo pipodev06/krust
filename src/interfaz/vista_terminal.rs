@@ -8,6 +8,7 @@ use super::glifos;
 use eframe::egui::{self, Align2, Color32, FontId, PointerButton, Pos2, Rect, Sense, Stroke, Vec2};
 
 use super::raton::{self, Accion, Boton, EventoRaton, Teclas};
+use super::resaltado::Resaltador;
 use super::tema::Paleta;
 use crate::terminal::grilla::{
     CONTINUACION, Celda, Color, Estilo, FormaCursor, Grilla, ModoRaton, atributo,
@@ -22,6 +23,8 @@ pub struct Apariencia {
     pub interlineado: f32,
     pub cursor_forma: FormaCursor,
     pub cursor_parpadeo: bool,
+    /// Color para las palabras que interesan. En la pantalla alterna (vim, htop) no se usa.
+    pub resaltador: Option<Resaltador>,
 }
 
 /// Coincidencia de búsqueda a resaltar, en coordenadas de la pantalla visible.
@@ -222,7 +225,12 @@ pub fn dibujar(
         // Se agrupan celdas contiguas con el mismo estilo para dibujar menos textos.
         // Un carácter ancho (emoji, CJK) va solo: su glifo no siempre mide dos celdas.
         // Lo que falte al final está vacío y no se dibuja.
-        let celdas = grilla.fila_visible(fila);
+        let mut celdas = grilla.fila_visible(fila);
+        if let Some(resaltador) = &apariencia.resaltador
+            && !grilla.en_alterna()
+        {
+            resaltador.aplicar(&mut celdas);
+        }
         let columnas = columnas.min(celdas.len());
         let es_ancho = |columna: usize| {
             celdas

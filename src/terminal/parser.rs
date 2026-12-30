@@ -373,6 +373,7 @@ impl Perform for Manejador<'_> {
                 let nueva_fila = parametro(&valores, 0, 1);
                 let nueva_columna = parametro(&valores, 1, 1);
                 self.grilla.mover_a(nueva_columna - 1, nueva_fila - 1);
+                self.grilla.grabar_al_ir_al_inicio();
             }
             'J' => {
                 let modo = valores.first().copied().unwrap_or(0);

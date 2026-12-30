@@ -7,6 +7,7 @@ mod argumentos;
 mod bloqueo;
 mod clave;
 mod configuracion;
+mod guardados;
 mod interfaz;
 mod monitor;
 mod papelera;

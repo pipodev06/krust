@@ -1,5 +1,7 @@
 //! Paleta de comandos: una lista filtrable con todo lo que se puede hacer desde el teclado.
 
+use std::borrow::Cow;
+
 use eframe::egui;
 
 use super::atajos::Orden;
@@ -19,6 +21,8 @@ pub enum Accion {
     QuitarProyecto(String),
     /// Ir a la pestaña abierta con ese identificador.
     IrAPestana(usize),
+    /// Escribir en la terminal el comando guardado con ese nombre.
+    UsarGuardado(String),
     /// Una opción de Ajustes.
     Ajuste(&'static Opcion),
 }
@@ -26,7 +30,7 @@ pub enum Accion {
 pub struct Entrada {
     pub etiqueta: String,
     /// Otras palabras con las que se encuentra. No se ven.
-    pub claves: &'static str,
+    pub claves: Cow<'static, str>,
     pub atajo: String,
     pub accion: Accion,
 }
@@ -176,7 +180,7 @@ mod pruebas {
     fn entrada(etiqueta: &str) -> Entrada {
         Entrada {
             etiqueta: etiqueta.to_owned(),
-            claves: "",
+            claves: "".into(),
             atajo: String::new(),
             accion: Accion::AbrirConfiguracion,
         }
@@ -195,7 +199,7 @@ mod pruebas {
         assert!(filtrar(&entradas, "zzz").is_empty());
 
         let con_claves = Entrada {
-            claves: "panel",
+            claves: "panel".into(),
             ..entrada("Otra cosa")
         };
         let entradas = [con_claves, entrada("Cerrar el panel")];

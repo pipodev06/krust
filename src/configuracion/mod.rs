@@ -1,6 +1,7 @@
 //! Configuración del usuario: un archivo TOML en la carpeta de configuración del sistema.
 
 pub mod envio;
+pub mod importar;
 pub mod llaves;
 pub mod prompt;
 pub mod remoto;
@@ -233,6 +234,39 @@ impl Default for ColoresPestanas {
     }
 }
 
+/// Color para lo que interesa en la salida, donde el programa no puso ninguno.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct Resaltado {
+    pub activo: bool,
+    pub errores: bool,
+    pub avisos: bool,
+    /// Direcciones IP.
+    pub direcciones: bool,
+    pub palabras: Vec<Palabra>,
+}
+
+impl Default for Resaltado {
+    fn default() -> Self {
+        Self {
+            activo: false,
+            errores: true,
+            avisos: true,
+            direcciones: true,
+            palabras: Vec::new(),
+        }
+    }
+}
+
+/// Una que elige el usuario. Puede ser una frase.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct Palabra {
+    pub texto: String,
+    /// `#rrggbb`; vacío, el de acento.
+    pub color: String,
+}
+
 /// Ancho de las pestañas: se ajustan al título o todas miden lo mismo.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[serde(rename_all = "lowercase")]
@@ -454,6 +488,9 @@ pub struct Configuracion {
     pub prompt: prompt::Prompt,
     /// Líneas que se conservan en el historial.
     pub lineas_historial: usize,
+    /// Dónde se guarda la salida de una terminal cuando se pide; vacía, en Descargas.
+    pub carpeta_salida: String,
+    pub resaltado: Resaltado,
 }
 
 impl Default for Configuracion {
@@ -504,6 +541,8 @@ impl Default for Configuracion {
             usar_starship: true,
             prompt: prompt::Prompt::default(),
             lineas_historial: crate::terminal::grilla::LIMITE_HISTORIAL,
+            carpeta_salida: String::new(),
+            resaltado: Resaltado::default(),
         }
     }
 }
@@ -647,6 +686,17 @@ usar_starship = true
 
 # Líneas de historial que se conservan
 lineas_historial = 10000
+
+# Dónde se guarda la salida de una terminal cuando lo pides. Vacía: en Descargas
+carpeta_salida = \"\"
+
+# Dar color a errores, avisos, direcciones IP y tus palabras cuando el programa no trae colores
+# [resaltado]
+# activo = true
+# errores = true
+# avisos = true
+# direcciones = true
+# palabras = [{ texto = \"listo\", color = \"#3fb76b\" }]
 
 # Botones de la barra superior. Los que se ocultan se siguen abriendo con su atajo
 # [barra]
@@ -862,6 +912,15 @@ impl Configuracion {
             if !texto.is_empty() && !crate::interfaz::es_color_valido(texto) {
                 return Err(format!(
                     "Configuración inválida: el color de pestaña «{texto}» debe ser como #1a2b3c."
+                ));
+            }
+        }
+        for palabra in &configuracion.resaltado.palabras {
+            let color = &palabra.color;
+            if !color.is_empty() && !crate::interfaz::es_color_valido(color) {
+                return Err(format!(
+                    "Configuración inválida: el color «{color}» de la palabra «{}» no es #rrggbb.",
+                    palabra.texto
                 ));
             }
         }

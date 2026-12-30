@@ -32,6 +32,7 @@ También puedes editar `config.toml`, en `%APPDATA%\krust`. Los cambios se aplic
 | `misma_carpeta` | `false` | Las pestañas nuevas empiezan en la carpeta de la actual. |
 | `integracion_shell` | `true` | PowerShell y cmd avisan de su carpeta, que se ve en la pestaña. |
 | `lineas_historial` | `10000` | Líneas que se conservan al desplazarse. |
+| `carpeta_salida` | `""` | Dónde se crea el archivo al guardar la salida de una terminal. Vacía: en Descargas. |
 | `reflujo_lineas` | `true` | Al cambiar el ancho, las líneas largas se vuelven a repartir. |
 | `usar_starship` | `true` | Usa Starship en PowerShell, si está instalado. Vale solo dentro de Krust. |
 
@@ -141,6 +142,18 @@ Color de las pestañas propias de Krust. Vacío: como las demás.
 | `avisos` | `"#e85a9b"` | Avisos |
 | `ssh` | `"#f0a030"` | Gestor de SSH |
 
+### `[resaltado]`
+
+Da color a lo que interesa en la salida. Solo cambia lo que el programa muestra sin color, y no actúa en programas a pantalla completa, como vim o htop. No modifica el texto que copias.
+
+| Clave | Por defecto | Qué hace |
+|---|---|---|
+| `activo` | `false` | Enciende el resaltado |
+| `errores` | `true` | `error`, `failed`, `fatal`, `denied`, `fallo` y similares, en rojo |
+| `avisos` | `true` | `warning`, `deprecated`, `timeout`, `advertencia` y similares, en ámbar |
+| `direcciones` | `true` | Direcciones IPv4 e IPv6 |
+| `palabras` | `[]` | Las tuyas, palabras o frases: `[{ texto = "listo", color = "#3fb76b" }]`. Sin `color`, el de acento |
+
 ### `[colores]`
 
 Se aplican encima del esquema.
@@ -207,6 +220,9 @@ Teclas: letras, números, `tab`, `izquierda`, `derecha`, `arriba`, `abajo`, `rep
 | `paleta_comandos` | `ctrl+shift+p` | Buscador general |
 | `ampliar_panel` | `ctrl+shift+z` | Ampliar el panel, o volver a repartir |
 | `escribir_en_todos` | `ctrl+shift+x` | Escribir en todos los paneles a la vez |
+| `comandos_guardados` | sin atajo | Usar, agregar y editar tus comandos guardados |
+| `guardar_salida` | sin atajo | Guardar la salida del panel en un archivo, o dejar de hacerlo |
+| `importar_conexiones` | sin atajo | Traer las conexiones de PuTTY o MobaXterm |
 | `renombrar_pestana` | `ctrl+shift+r` | Cambiar el nombre de la pestaña |
 | `separar_pestana` | `ctrl+shift+n` | Mover la pestaña a una ventana nueva |
 | `siguiente_agente` | `ctrl+shift+a` | Ir al agente que terminó o pide permiso |

@@ -25,6 +25,8 @@ mod fuentes;
 mod gestor_ssh;
 mod git;
 mod glifos;
+mod guardados;
+mod importar;
 mod lateral;
 mod lista_avisos;
 mod monitor;
@@ -33,11 +35,14 @@ mod pegado;
 mod proyectos;
 mod puertos;
 mod raton;
+mod resaltado;
+mod salida;
 mod servidores;
 pub mod tema;
 mod ventanas;
 mod visor;
 pub use atajos::validar as validar_atajos;
+pub use enlaces::es_de_red;
 pub use tema::{es_color_valido, es_esquema};
 pub use ventanas::{Ventanas, base_de_ventana};
 mod vista_terminal;
@@ -59,6 +64,7 @@ use crate::configuracion::{
     AbrirArchivos, AnchoPestanas, ColoresPestanas, Conexion, Configuracion, Perfil, QuitarAvisos,
     falta_powershell_7,
 };
+use crate::guardados::Guardado;
 use crate::proyectos::Proyecto;
 use crate::riesgos;
 use crate::sesion::{Guardian, NodoGuardado, PestanaGuardada, Sesion};
@@ -240,6 +246,10 @@ pub struct AplicacionKrust {
     /// Proyectos guardados, leídos al abrir la paleta o el menú de perfiles.
     proyectos: Vec<Proyecto>,
     dialogo_proyecto: Option<proyectos::Dialogo>,
+    /// Comandos guardados que ofrece el buscador general, y su diálogo.
+    guardados: Vec<Guardado>,
+    dialogo_guardados: Option<guardados::Dialogo>,
+    dialogo_importar: Option<importar::Dialogo>,
     /// El de cada pestaña: se ve en la que se abrió y no impide usar las demás.
     dialogos_servidor: HashMap<usize, servidores::Dialogo>,
     gestor_ssh: gestor_ssh::Gestor,
@@ -457,6 +467,9 @@ impl AplicacionKrust {
             monitor: monitor::Monitor::default(),
             proyectos: Vec::new(),
             dialogo_proyecto: None,
+            guardados: Vec::new(),
+            dialogo_guardados: None,
+            dialogo_importar: None,
             dialogos_servidor: HashMap::new(),
             gestor_ssh: gestor_ssh::Gestor::default(),
             en_uso: Vec::new(),
@@ -1084,7 +1097,15 @@ impl AplicacionKrust {
         if id == SIN_PANEL {
             self.terminar_ajustes(ctx);
         }
-        self.paneles.remove(&id);
+        if let Some(mut panel) = self.paneles.remove(&id) {
+            match panel.dejar_de_guardar() {
+                Ok(Some(ruta)) => {
+                    self.mostrar_nota(ctx, &format!("Salida guardada en {}", ruta.display()));
+                }
+                Ok(None) => {}
+                Err(error) => self.aviso = Some(error),
+            }
+        }
         avisos::terminal_cerrada(id);
         let origen = self.visores.remove(&id).and_then(|v| v.origen);
         let pestana = &mut self.pestanas[indice];
@@ -1463,6 +1484,7 @@ impl AplicacionKrust {
             }
             Orden::Paleta => {
                 self.leer_proyectos();
+                self.leer_guardados();
                 self.paleta_comandos = Some(comandos::Paleta::nueva());
             }
             Orden::Ampliar => {
@@ -1483,6 +1505,20 @@ impl AplicacionKrust {
                     self.pestanas[indice].en_todos = false;
                     self.mostrar_nota(ctx, "Hacen falta dos terminales a la vista en la pestaña.");
                 }
+            }
+            Orden::ComandosGuardados => {
+                // Con el archivo dañado no se abre: al guardar se perderían los demás.
+                if self.leer_guardados() {
+                    let comandos = self.guardados.clone();
+                    self.dialogo_guardados = Some(guardados::Dialogo::nuevo(comandos));
+                }
+            }
+            Orden::GuardarSalida => {
+                self.alternar_salida(ctx, self.pestanas[self.activa].enfocado);
+            }
+            Orden::Importar => {
+                self.terminar_ajustes(ctx);
+                self.dialogo_importar = Some(importar::Dialogo::nuevo(&self.configuracion));
             }
             Orden::Reabrir => self.reabrir_pestana(ctx),
             Orden::Renombrar => self.pedir_renombrar(self.activa),
@@ -1588,15 +1624,27 @@ impl AplicacionKrust {
             .into_iter()
             .map(|(orden, etiqueta, atajo)| comandos::Entrada {
                 etiqueta: etiqueta.to_owned(),
-                claves: "",
+                claves: "".into(),
                 atajo,
                 accion: comandos::Accion::Orden(orden),
             })
             .collect();
+        for guardado in &self.guardados {
+            let mut comando: String = guardados::resumen(&guardado.comando);
+            if comando.chars().count() > 32 {
+                comando = comando.chars().take(31).chain(['…']).collect();
+            }
+            entradas.push(comandos::Entrada {
+                etiqueta: format!("Comando: {}", guardado.nombre),
+                claves: guardado.comando.clone().into(),
+                atajo: comando,
+                accion: comandos::Accion::UsarGuardado(guardado.nombre.clone()),
+            });
+        }
         for (n, perfil) in self.configuracion.perfiles_disponibles().iter().enumerate() {
             entradas.push(comandos::Entrada {
                 etiqueta: format!("Nueva pestaña con {}", perfil.nombre),
-                claves: "",
+                claves: "".into(),
                 atajo: String::new(),
                 accion: comandos::Accion::NuevaPestanaCon(n),
             });
@@ -1604,7 +1652,7 @@ impl AplicacionKrust {
         let mut agregar = |etiqueta: String, accion| {
             entradas.push(comandos::Entrada {
                 etiqueta,
-                claves: "",
+                claves: "".into(),
                 atajo: String::new(),
                 accion,
             });
@@ -1629,7 +1677,7 @@ impl AplicacionKrust {
         }
         entradas.push(comandos::Entrada {
             etiqueta: "Abrir el archivo de configuración (config.toml)".to_owned(),
-            claves: "",
+            claves: "".into(),
             atajo: String::new(),
             accion: comandos::Accion::AbrirConfiguracion,
         });
@@ -1637,7 +1685,7 @@ impl AplicacionKrust {
             if i != self.activa {
                 entradas.push(comandos::Entrada {
                     etiqueta: format!("Ir a la pestaña {}", self.titulo_de(pestana)),
-                    claves: "abierta",
+                    claves: "abierta".into(),
                     atajo: String::new(),
                     accion: comandos::Accion::IrAPestana(pestana.id),
                 });
@@ -1646,7 +1694,7 @@ impl AplicacionKrust {
         for opcion in buscar_ajuste::OPCIONES {
             entradas.push(comandos::Entrada {
                 etiqueta: format!("Ajustes: {}", opcion.nombre),
-                claves: opcion.claves,
+                claves: opcion.claves.into(),
                 atajo: opcion.seccion.nombre().to_owned(),
                 accion: comandos::Accion::Ajuste(opcion),
             });
@@ -1681,6 +1729,12 @@ impl AplicacionKrust {
                         self.abrir_ajustes();
                         self.ajustes.ver_opcion(ctx, opcion);
                     }
+                    comandos::Accion::UsarGuardado(nombre) => {
+                        let guardado = self.guardados.iter().find(|g| g.nombre == nombre);
+                        if let Some(guardado) = guardado.cloned() {
+                            self.usar_guardado(ctx, &guardado);
+                        }
+                    }
                     comandos::Accion::GuardarProyecto => self.pedir_guardar_proyecto(ctx),
                     comandos::Accion::AbrirProyecto(nombre) => self.abrir_proyecto(ctx, &nombre),
                     comandos::Accion::QuitarProyecto(nombre) => {
@@ -1703,6 +1757,112 @@ impl AplicacionKrust {
                 self.proyectos.clear();
                 self.aviso = Some(error);
             }
+        }
+    }
+
+    /// `false` si no se pudieron leer.
+    fn leer_guardados(&mut self) -> bool {
+        match crate::guardados::leer() {
+            Ok(guardados) => {
+                self.guardados = guardados;
+                true
+            }
+            Err(error) => {
+                self.guardados.clear();
+                self.aviso = Some(error);
+                false
+            }
+        }
+    }
+
+    /// Escribe un comando guardado en la terminal con el foco, o en todas si así se escribe.
+    fn usar_guardado(&mut self, ctx: &egui::Context, guardado: &Guardado) {
+        let pestana = &self.pestanas[self.activa];
+        let destinos = if pestana.en_todos {
+            self.terminales_a_la_vista()
+        } else {
+            vec![pestana.enfocado]
+        };
+        let mut hay_terminal = false;
+        let mut escrito = false;
+        for id in destinos {
+            if let Some(panel) = self.paneles.get_mut(&id) {
+                hay_terminal = true;
+                escrito |= panel.escribir_comando(&guardado.comando, guardado.ejecutar);
+            }
+        }
+        if !hay_terminal {
+            self.mostrar_nota(ctx, "Pasa a una terminal para usar un comando guardado.");
+        } else if !escrito {
+            self.mostrar_nota(ctx, "No se escribió: esa terminal no está conectada.");
+        }
+    }
+
+    fn mostrar_dialogo_guardados(&mut self, ctx: &egui::Context, zona: egui::Rect) {
+        let Some(dialogo) = &mut self.dialogo_guardados else {
+            return;
+        };
+        match dialogo.mostrar(ctx, zona) {
+            guardados::Resultado::Abierto => return,
+            guardados::Resultado::Cerrar => {}
+            guardados::Resultado::Usar(guardado) => self.usar_guardado(ctx, &guardado),
+            guardados::Resultado::Fallo(error) => self.aviso = Some(error),
+        }
+        self.dialogo_guardados = None;
+    }
+
+    fn mostrar_dialogo_importar(&mut self, ctx: &egui::Context, zona: egui::Rect) {
+        let Some(dialogo) = &mut self.dialogo_importar else {
+            return;
+        };
+        match dialogo.mostrar(ctx, zona, &self.configuracion) {
+            importar::Resultado::Abierto => return,
+            importar::Resultado::Cerrar => {}
+            importar::Resultado::Importar(elegidas) => {
+                let mut cuantas = 0;
+                let guardado = self.cambiar_servidores(ctx, |c| {
+                    cuantas = crate::configuracion::importar::agregar(c, elegidas);
+                });
+                if guardado {
+                    let texto = match cuantas {
+                        1 => "Se importó 1 conexión.".to_owned(),
+                        n => format!("Se importaron {n} conexiones."),
+                    };
+                    self.mostrar_nota(ctx, &format!("{texto} Están en Perfiles."));
+                }
+            }
+        }
+        self.dialogo_importar = None;
+    }
+
+    /// Hay un diálogo que ocupa toda la ventana.
+    fn hay_dialogo_de_ventana(&self) -> bool {
+        self.dialogo_proyecto.is_some()
+            || self.dialogo_guardados.is_some()
+            || self.dialogo_importar.is_some()
+    }
+
+    /// Empieza a guardar en un archivo lo que sale en ese panel, o termina.
+    fn alternar_salida(&mut self, ctx: &egui::Context, id: usize) {
+        let de_este = |p: &&Pestana| p.nodo.hojas().contains(&id);
+        let titulo = self.pestanas.iter().find(de_este);
+        let titulo = titulo.map(|p| self.titulo_de(p)).unwrap_or_default();
+        let Some(panel) = self.paneles.get_mut(&id) else {
+            self.mostrar_nota(ctx, "Pasa a una terminal para guardar su salida.");
+            return;
+        };
+        let resultado = if panel.archivo_de_salida().is_some() {
+            panel
+                .dejar_de_guardar()
+                .map(|ruta| (ruta.unwrap_or_default(), "Salida guardada en"))
+        } else {
+            panel
+                .guardar_salida(&self.configuracion.carpeta_salida, &titulo)
+                .map(|ruta| (ruta, "Puede incluir datos privados. Se guarda en"))
+        };
+        match resultado {
+            Ok((ruta, texto)) => self.mostrar_nota(ctx, &format!("{texto} {}", ruta.display())),
+            Err(error) => self.aviso = Some(error),
         }
     }
 
@@ -1902,6 +2062,10 @@ impl AplicacionKrust {
         grupos.retain(|g| !g.is_empty());
         grupos.sort();
         grupos.dedup();
+        if orden == Orden::Importar {
+            self.aplicar(ctx, atajos::Orden::Importar);
+            return;
+        }
         let conocidos = self.configuracion.perfiles_conocidos();
         let mut ocupados: Vec<String> = conocidos.into_iter().map(|p| p.nombre).collect();
         let nueva = |conexion| Perfil {
@@ -2018,6 +2182,7 @@ impl AplicacionKrust {
             Orden::Nuevo
             | Orden::NuevoTelnet
             | Orden::NuevoSerie
+            | Orden::Importar
             | Orden::Quitar
             | Orden::Convertir
             | Orden::EnAjustes
@@ -2914,6 +3079,9 @@ impl AplicacionKrust {
             Duplicar(usize),
             CerrarDemas(usize),
             Reabrir,
+            /// Empezar o dejar de guardar su salida, y ver el archivo.
+            GuardarSalida(usize),
+            MostrarSalida(usize),
             /// Ir a esa terminal.
             Ir(usize),
             Monitor,
@@ -3066,6 +3234,10 @@ impl AplicacionKrust {
                                     color,
                                 );
                             };
+                            let guardando = hojas.iter().any(|id| {
+                                let panel = self.paneles.get(id);
+                                panel.is_some_and(|p| p.archivo_de_salida().is_some())
+                            });
                             let mut suyos = sin_ver.iter().filter(|(id, _)| hojas.contains(id));
                             if let Some(primero) = suyos.next() {
                                 let de_riesgo = primero.1 || suyos.any(|(_, riesgo)| *riesgo);
@@ -3077,6 +3249,9 @@ impl AplicacionKrust {
                                     let color = punto.unwrap_or(paleta.primario);
                                     icono(egui_phosphor::regular::BELL, color);
                                 }
+                            } else if guardando && mayor != Actividad::Campana {
+                                estado = Some("Se guarda su salida en un archivo");
+                                icono(egui_phosphor::regular::RECORD, paleta.peligro);
                             } else if let Some(color) = punto {
                                 // Cada estado con su forma, para no depender del color.
                                 let centro = egui::pos2(rect.max.x - 36.0, rect.center().y);
@@ -3198,6 +3373,27 @@ impl AplicacionKrust {
                                     Accion::Renombrar(i),
                                 );
                                 opcion("Duplicar", None, es_terminal, Accion::Duplicar(i));
+                                let panel = self.paneles.get(&self.pestanas[i].enfocado);
+                                let archivo = panel.and_then(|p| p.archivo_de_salida());
+                                let texto = if archivo.is_some() {
+                                    "Dejar de guardar la salida"
+                                } else {
+                                    "Guardar la salida en un archivo"
+                                };
+                                opcion(
+                                    texto,
+                                    Some(Orden::GuardarSalida),
+                                    panel.is_some(),
+                                    Accion::GuardarSalida(i),
+                                );
+                                if archivo.is_some() {
+                                    opcion(
+                                        "Mostrar ese archivo en su carpeta",
+                                        None,
+                                        true,
+                                        Accion::MostrarSalida(i),
+                                    );
+                                }
                                 opcion(
                                     "Mover a una ventana nueva",
                                     Some(Orden::Separar),
@@ -3381,6 +3577,15 @@ impl AplicacionKrust {
             }
             Some(Accion::Ir(panel)) => self.saltar_a(panel),
             Some(Accion::Reabrir) => self.reabrir_pestana(&ctx),
+            Some(Accion::GuardarSalida(i)) => {
+                self.alternar_salida(&ctx, self.pestanas[i].enfocado);
+            }
+            Some(Accion::MostrarSalida(i)) => {
+                let panel = self.paneles.get(&self.pestanas[i].enfocado);
+                if let Some(ruta) = panel.and_then(|p| p.archivo_de_salida()) {
+                    self.aviso = enlaces::mostrar_en_carpeta(ruta).err();
+                }
+            }
             Some(Accion::Separar(i)) => {
                 self.mudanza = Some(Mudanza {
                     pestana: self.pestanas[i].id,
@@ -3478,6 +3683,17 @@ impl AplicacionKrust {
                             ui.colored_label(paleta.advertencia, texto).on_hover_text(
                                 "Telnet envía todo a la vista, contraseñas incluidas.",
                             );
+                        }
+                    }
+                    if let Some(ruta) = enfocado.and_then(|p| p.archivo_de_salida()) {
+                        let icono = egui_phosphor::regular::RECORD;
+                        let ayuda = format!(
+                            "Se guarda en {}.\nPuede incluir datos privados. Clic para terminar.",
+                            ruta.display()
+                        );
+                        let texto = format!("{icono}  Guardando la salida");
+                        if texto_pulsable(ui, texto, paleta.peligro, &ayuda) {
+                            clic = Some(ClicEnEstado::Salida);
                         }
                     }
                     if administrador::es_administrador() {
@@ -3628,11 +3844,12 @@ impl AplicacionKrust {
         let mut nuevo_foco = None;
         let mut pedido = None;
         let mut bordes = Vec::new();
+        let mut guardando = Vec::new();
         let sin_dialogos = self.menu_perfiles.is_none()
             && !egui::Popup::is_any_open(&ctx)
             && self.paleta_comandos.is_none()
             && self.renombrando.is_none()
-            && self.dialogo_proyecto.is_none()
+            && !self.hay_dialogo_de_ventana()
             && !self.hay_dialogo_servidor()
             && self.panel_con_pregunta().is_none()
             && !self.hay_confirmacion_a_la_vista()
@@ -3646,6 +3863,7 @@ impl AplicacionKrust {
             interlineado: self.configuracion.interlineado,
             cursor_forma: self.configuracion.cursor_forma,
             cursor_parpadeo: self.configuracion.cursor_parpadeo,
+            resaltador: resaltado::Resaltador::nuevo(&self.configuracion.resaltado, paleta),
         };
 
         for (id, rect) in rects {
@@ -3682,6 +3900,9 @@ impl AplicacionKrust {
             let Some(panel) = self.paneles.get_mut(&id) else {
                 continue;
             };
+            if panel.archivo_de_salida().is_some() {
+                guardando.push(rect);
+            }
             let mut hijo = ui.new_child(egui::UiBuilder::new().max_rect(rect));
             panel.vista.resaltados = match &mut panel.busqueda {
                 Some(b) if con_foco => {
@@ -3745,20 +3966,19 @@ impl AplicacionKrust {
         } else {
             None
         };
+        let mut ocupado = None;
         if let Some((nombre, texto, color)) = cartel {
-            let galeria = ui.painter().layout_no_wrap(
-                atajos::con_atajo(&self.configuracion.atajos, nombre, texto),
-                tema::letra(ui, 12.0),
-                color,
-            );
-            let tam = galeria.size() + egui::vec2(16.0, 8.0);
-            let rect = egui::Rect::from_min_size(
-                egui::pos2(area.max.x - tam.x - 12.0, area.min.y + 8.0),
-                tam,
-            );
-            ui.painter().rect_filled(rect, 4.0, paleta.superficie_2);
-            ui.painter()
-                .galley(rect.min + egui::vec2(8.0, 4.0), galeria, color);
+            let texto = atajos::con_atajo(&self.configuracion.atajos, nombre, texto);
+            ocupado = Some(dibujar_cartel(ui, paleta, area, 0.0, texto, color));
+        }
+        for rect in guardando {
+            // Debajo del otro cartel, si le toca el mismo lugar.
+            let baja = match ocupado {
+                Some(otro) if otro.intersects(rect) => otro.max.y - rect.min.y,
+                _ => 0.0,
+            };
+            let texto = format!("{}  Guardando", egui_phosphor::regular::RECORD);
+            dibujar_cartel(ui, paleta, rect, baja, texto, paleta.peligro);
         }
 
         for divisor in &divisores {
@@ -3911,7 +4131,7 @@ impl AplicacionKrust {
             || self.actualizar.abierto
             || self.paleta_comandos.is_some()
             || self.renombrando.is_some()
-            || self.dialogo_proyecto.is_some()
+            || self.hay_dialogo_de_ventana()
             || self.lateral.hay_diferencia();
         let ajustes_abiertos = de_la_pestana || de_la_ventana;
         // Mientras se graba un atajo en Ajustes, las teclas son para él.
@@ -3991,6 +4211,7 @@ impl AplicacionKrust {
             Some(ClicEnEstado::Agentes) if !self.ir_al_siguiente_agente() => {
                 self.lateral.ver_agentes();
             }
+            Some(ClicEnEstado::Salida) => self.alternar_salida(&ctx, enfocado),
             Some(ClicEnEstado::Actualizacion) => self.actualizar.abrir(),
             Some(ClicEnEstado::Administrador) => self.abrir_como_administrador(&ctx, None),
             _ => {}
@@ -4073,6 +4294,8 @@ impl AplicacionKrust {
             actualizar::mostrar(&ctx, zonas.ventana, &mut self.actualizar);
         self.mostrar_paleta(&ctx);
         self.mostrar_dialogo_proyecto(&ctx, zonas.ventana);
+        self.mostrar_dialogo_guardados(&ctx, zonas.ventana);
+        self.mostrar_dialogo_importar(&ctx, zonas.ventana);
         self.mostrar_dialogo_servidor(&ctx, zonas.ventana);
         self.mostrar_pegado_en_duda(&ctx, zonas.pestana);
         let editor_propio = !self.configuracion.editor.trim().is_empty();
@@ -4175,6 +4398,28 @@ enum ClicEnEstado {
     Agentes,
     Actualizacion,
     Administrador,
+    /// Dejar de guardar la salida.
+    Salida,
+}
+
+/// Texto con fondo en la esquina superior derecha de `area`. Devuelve lo que ocupa.
+fn dibujar_cartel(
+    ui: &egui::Ui,
+    paleta: &tema::Paleta,
+    area: egui::Rect,
+    baja: f32,
+    texto: String,
+    color: egui::Color32,
+) -> egui::Rect {
+    let letra = tema::letra(ui, 12.0);
+    let galeria = ui.painter().layout_no_wrap(texto, letra, color);
+    let tam = galeria.size() + egui::vec2(16.0, 8.0);
+    let esquina = egui::pos2(area.max.x - tam.x - 12.0, area.min.y + 8.0 + baja);
+    let rect = egui::Rect::from_min_size(esquina, tam);
+    let pintor = ui.painter();
+    pintor.rect_filled(rect, 4.0, paleta.superficie_2);
+    pintor.galley(rect.min + egui::vec2(8.0, 4.0), galeria, color);
+    rect
 }
 
 fn texto_pulsable(ui: &mut egui::Ui, texto: String, color: egui::Color32, ayuda: &str) -> bool {

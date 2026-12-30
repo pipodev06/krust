@@ -29,9 +29,9 @@ Descárgalo de la [última versión](https://github.com/pipodev06/krust/releases
 
 | Sesiones | Panel lateral |
 |---|---|
-| **Pestañas y paneles divididos** · **escribir en todos los paneles** a la vez · mover una pestaña a otra ventana · **proyectos** que abren sus carpetas y comandos · recuperar la sesión al abrir · perfiles de shell (PowerShell, cmd, Git Bash, WSL) | **Qué hace cada sesión** (trabajando, lista, aviso) · aviso cuando un agente de IA termina o pide permiso, o al acabar un comando largo · **historial de avisos** · **monitor** de CPU, memoria y **puertos** del equipo · explorador de archivos · **visor** de Markdown, código e imágenes, que también edita |
+| **Pestañas y paneles divididos** · **escribir en todos los paneles** a la vez · mover una pestaña a otra ventana · **proyectos** que abren sus carpetas y comandos · **guardar la salida** de una terminal en un archivo · recuperar la sesión al abrir · perfiles de shell (PowerShell, cmd, Git Bash, WSL) | **Qué hace cada sesión** (trabajando, lista, aviso) · aviso cuando un agente de IA termina o pide permiso, o al acabar un comando largo · **historial de avisos** · **monitor** de CPU, memoria y **puertos** del equipo · explorador de archivos · **visor** de Markdown, código e imágenes, que también edita |
 | **Git y SSH** | **Herramientas** |
-| **Vista Git** de solo lectura: rama, cambios, árbol de commits y diferencias · **servidores SSH** propios o de `~/.ssh/config`, en grupos y con aviso si responden · **túneles** y servidor de salto · **gestor de llaves SSH**: crear, instalar, exportar y quitar · pegar una imagen o soltar un archivo en una terminal SSH lo **envía al servidor** y escribe su ruta · **archivos del servidor** en el panel lateral: ver, editar, descargar y subir · telnet, con usuario y contraseña si hacen falta, y puerto serie | **Buscador general** · búsqueda en el historial · resultado y duración de cada comando, con su salida plegable · enlaces con Ctrl+clic · **editor del prompt** (Starship) · temas (Dracula, Nord, Gruvbox, Tokyo Night, Solarized) |
+| **Vista Git** de solo lectura: rama, cambios, árbol de commits y diferencias · **servidores SSH** propios o de `~/.ssh/config`, en grupos y con aviso si responden · **túneles** y servidor de salto · **gestor de llaves SSH**: crear, instalar, exportar y quitar · pegar una imagen o soltar un archivo en una terminal SSH lo **envía al servidor** y escribe su ruta · **archivos del servidor** en el panel lateral: ver, editar, descargar y subir · **importar** las conexiones de PuTTY y MobaXterm · telnet, con usuario y contraseña si hacen falta, y puerto serie | **Buscador general** · **comandos guardados** con nombre · **resaltar** errores, avisos, direcciones IP y tus palabras · búsqueda en el historial · resultado y duración de cada comando, con su salida plegable · enlaces con Ctrl+clic · **editor del prompt** (Starship) · temas (Dracula, Nord, Gruvbox, Tokyo Night, Solarized) |
 
 <details>
 <summary>Ajustes</summary>
@@ -112,6 +112,7 @@ Cada opción, con su valor por defecto, está en la [guía de configuración](CO
 | `ssh.toml` | Con qué llave se entró a cada servidor y cuándo. No guarda contraseñas ni llaves. |
 | `sesion.toml` | Pestañas, paneles y carpetas para recuperar la sesión. No guarda la salida ni los comandos. Se apaga con `restaurar_sesion = false`. |
 | `proyectos.toml` | Pestañas que guardas como proyecto, con el comando que escribas para cada panel. Va sin cifrar: no pongas contraseñas. |
+| `comandos.toml` | Tus comandos guardados. Va sin cifrar: no pongas contraseñas. |
 | `fuentes` | Fuentes que añades en Ajustes. |
 | `repositorios-de-confianza.txt` | Repos que aprobaste para la vista Git. |
 | `errores.log` | Cierres inesperados. |
@@ -128,6 +129,8 @@ Cada opción, con su valor por defecto, está en la [guía de configuración](CO
 - **Pegado revisado:** Krust pregunta antes de pegar comandos con trucos conocidos (descargar y ejecutar, codificados, borrado masivo). No reemplaza a un antivirus.
 - **Procesos vigilados:** si en una terminal se lanza un programa que parece peligroso, avisa con una notificación. No lo detiene.
 - **Contraseñas de telnet:** si eliges guardarlas, las cifra Windows con tu cuenta, en su Administrador de credenciales. Krust las envía una sola vez, cuando el equipo las pide. Telnet no cifra: en la red viajan a la vista.
+- **Salida en un archivo:** se guarda solo si lo pides, por terminal y con un aviso a la vista. El archivo va sin cifrar y puede incluir lo que se vio en pantalla.
+- **Importar conexiones:** de PuTTY y MobaXterm se leen las sesiones, nunca sus contraseñas. Los comandos que ejecutaban al entrar no se traen.
 - **Administrador:** Krust abre una ventana aparte, marcada, después del aviso de Windows. Nunca mezcla en una misma ventana terminales con y sin permisos.
 - **Portapapeles (OSC 52):** un programa puede escribir en él solo desde el panel con foco, con aviso; nunca leerlo.
 

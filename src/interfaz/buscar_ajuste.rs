@@ -109,6 +109,17 @@ pub const OPCIONES: &[Opcion] = &[
         "repartir líneas largas reflujo",
     ),
     o(
+        Terminal,
+        "Guardar la salida en",
+        "carpeta archivo registro log grabar",
+    ),
+    o(
+        Terminal,
+        "Resaltar",
+        "palabras color error warning aviso ip direcciones",
+    ),
+    o(Terminal, "Palabras propias", "resaltar color"),
+    o(
         Prompt,
         "Prompt",
         "starship git hora usuario íconos lenguajes",

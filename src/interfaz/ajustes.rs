@@ -22,7 +22,7 @@ use super::vista_terminal::indexado;
 use crate::actualizaciones::{self, Estado, Version};
 use crate::configuracion::{
     AbrirArchivos, AbrirPerfiles, AnchoPestanas, Botones, Colores, Conexion, Configuracion,
-    INSTALAR_POWERSHELL, Indicadores, MAX_AVISO, MAX_HISTORIAL, PERSONALIZADO, Perfil,
+    INSTALAR_POWERSHELL, Indicadores, MAX_AVISO, MAX_HISTORIAL, PERSONALIZADO, Palabra, Perfil,
     QuitarAvisos, TamanoInterfaz, Tema, VistaLateral, falta_powershell_7,
 };
 use crate::terminal::grilla::FormaCursor;
@@ -146,6 +146,38 @@ pub fn selector_de_color(ui: &mut egui::Ui, campo: &mut String, base: egui::Colo
             ui.weak(campo.as_str());
         }
     });
+}
+
+/// Las que se resaltan además de las de Krust, cada una con su color.
+fn palabras_propias(ui: &mut egui::Ui, palabras: &mut Vec<Palabra>) {
+    let acento = tema::paleta_actual(ui.ctx()).primario;
+    let mut quitar = None;
+    for (i, palabra) in palabras.iter_mut().enumerate() {
+        ui.push_id(i, |ui| {
+            ui.horizontal(|ui| {
+                let campo = tema::campo(&mut palabra.texto).hint_text("Palabra o frase");
+                ui.add(campo.desired_width(220.0));
+                let mut rgb = rgb_de(&palabra.color, acento);
+                let color = ui.color_edit_button_srgb(&mut rgb);
+                if color.on_hover_text("Color").changed() {
+                    palabra.color = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
+                }
+                let boton = Boton::nuevo(iconos::TRASH, "Quitar").angosto(true);
+                if boton.mostrar(ui).clicked() {
+                    quitar = Some(i);
+                }
+            });
+        });
+    }
+    if let Some(i) = quitar {
+        palabras.remove(i);
+    }
+    if Boton::nuevo(iconos::PLUS, "Agregar palabra")
+        .mostrar(ui)
+        .clicked()
+    {
+        palabras.push(Palabra::default());
+    }
 }
 
 /// Un color para elegir, con una marca si es el elegido.
@@ -1515,6 +1547,47 @@ impl Ajustes {
                     "Volver a repartir las líneas largas",
                 );
                 ui.end_row();
+
+                etiqueta(ui, "Guardar la salida en");
+                ui.vertical(|ui| {
+                    let carpeta = &mut self.borrador.carpeta_salida;
+                    let campo = tema::campo(carpeta)
+                        .hint_text("Descargas")
+                        .desired_width(ANCHO);
+                    ui.add(campo).on_hover_text(
+                        "Para «Guardar la salida en un archivo», en el menú de la pestaña",
+                    );
+                    let ruta = Path::new(carpeta.trim());
+                    if !carpeta.trim().is_empty() && !enlaces::es_de_red(ruta) && !ruta.is_dir() {
+                        advertencia(ui, "Esa carpeta no existe.");
+                    }
+                });
+                ui.end_row();
+
+                etiqueta(ui, "Resaltar");
+                let r = &mut self.borrador.resaltado;
+                ui.vertical(|ui| {
+                    ui.checkbox(
+                        &mut r.activo,
+                        "Dar color a palabras cuando el programa no trae ninguno",
+                    );
+                    ui.add_enabled_ui(r.activo, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.checkbox(&mut r.errores, "Errores")
+                                .on_hover_text("error, failed, fatal, denied, fallo…");
+                            ui.checkbox(&mut r.avisos, "Avisos")
+                                .on_hover_text("warning, deprecated, timeout, advertencia…");
+                            ui.checkbox(&mut r.direcciones, "Direcciones IP");
+                        });
+                    });
+                });
+                ui.end_row();
+
+                etiqueta(ui, "Palabras propias");
+                ui.add_enabled_ui(r.activo, |ui| {
+                    ui.vertical(|ui| palabras_propias(ui, &mut r.palabras));
+                });
+                ui.end_row();
             });
         ui.add_space(12.0);
         ui.weak("La integración y el historial se aplican a las pestañas y paneles nuevos.");
@@ -1531,6 +1604,8 @@ impl Ajustes {
             b.integracion_shell = d.integracion_shell;
             b.lineas_historial = d.lineas_historial;
             b.reflujo_lineas = d.reflujo_lineas;
+            b.carpeta_salida = d.carpeta_salida;
+            b.resaltado = d.resaltado;
         });
     }
 

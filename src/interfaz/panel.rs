@@ -13,6 +13,7 @@ use super::enlaces;
 use super::entrada;
 use super::envio::{self, Envio};
 use super::pegado;
+use super::salida;
 use super::vista_terminal::EstadoVista;
 use crate::configuracion::envio::Destino;
 use crate::configuracion::{Conexion, Configuracion, Perfil};
@@ -216,6 +217,15 @@ pub struct Panel {
     /// Ya recibió su primer tamaño real.
     medido: bool,
     abierta: Arc<Abierta>,
+    /// Archivo en el que se guarda lo que sale.
+    salida: Option<salida::Archivo>,
+}
+
+impl Drop for Panel {
+    /// Lo que quedaba en la pantalla también va al archivo.
+    fn drop(&mut self) {
+        let _ = self.dejar_de_guardar();
+    }
 }
 
 /// Tiempo en el que un programa que termina con error se considera que falló al abrirse.
@@ -422,6 +432,7 @@ impl Panel {
             replica: None,
             tamano_pendiente: None,
             medido: false,
+            salida: None,
         }
     }
 
@@ -448,6 +459,43 @@ impl Panel {
     /// Devuelve `true` si el shell terminó. Pasado `limite` deja el resto para el cuadro
     /// siguiente, para que una salida continua no congele la ventana.
     pub fn leer_salida(&mut self, limite: Instant) -> bool {
+        let termino = self.leer_eventos(limite);
+        if let Some(archivo) = &mut self.salida {
+            let texto = self.grilla.tomar_grabado();
+            if !texto.is_empty()
+                && let Err(error) = archivo.escribir(&texto)
+            {
+                self.salida = None;
+                self.grilla.terminar_de_grabar();
+                self.aviso = Some(error);
+            }
+        }
+        termino
+    }
+
+    /// Guarda en un archivo lo que salga desde ahora. Devuelve cuál.
+    pub fn guardar_salida(&mut self, carpeta: &str, titulo: &str) -> Result<PathBuf, String> {
+        let archivo = salida::Archivo::nuevo(carpeta, titulo)?;
+        let ruta = archivo.ruta.clone();
+        self.grilla.empezar_a_grabar();
+        self.salida = Some(archivo);
+        Ok(ruta)
+    }
+
+    pub fn archivo_de_salida(&self) -> Option<&Path> {
+        self.salida.as_ref().map(|a| a.ruta.as_path())
+    }
+
+    /// Termina el archivo con lo que hay en la pantalla.
+    pub fn dejar_de_guardar(&mut self) -> Result<Option<PathBuf>, String> {
+        let Some(mut archivo) = self.salida.take() else {
+            return Ok(None);
+        };
+        archivo.escribir(&self.grilla.terminar_de_grabar())?;
+        Ok(Some(archivo.ruta))
+    }
+
+    fn leer_eventos(&mut self, limite: Instant) -> bool {
         let Some(sesion) = &mut self.sesion else {
             return false;
         };
@@ -948,6 +996,20 @@ impl Panel {
             self.hubo_entrada = true;
             sesion.escribir(bytes);
         }
+    }
+
+    /// Escribe un comando guardado. `false` si la terminal no puede recibirlo.
+    pub fn escribir_comando(&mut self, comando: &str, ejecutar: bool) -> bool {
+        if self.sesion.is_none() || self.esperando_reconexion || self.pegado_en_duda.is_some() {
+            return false;
+        }
+        let con_corchetes = self.grilla.pegado_con_corchetes;
+        let mut bytes = entrada::preparar_pegado(comando, con_corchetes);
+        if ejecutar {
+            bytes.push(b'\r');
+        }
+        self.escribir(&bytes);
+        true
     }
 
     /// Pega el texto sin revisarlo.

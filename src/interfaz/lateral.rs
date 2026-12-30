@@ -1283,6 +1283,10 @@ pub fn menu_agregar_conexion(ui: &mut egui::Ui) -> Option<servidores::Orden> {
                 elegida = Some(orden);
             }
         }
+        ui.separator();
+        if ui.button("Importar de PuTTY o MobaXterm").clicked() {
+            elegida = Some(Orden::Importar);
+        }
     });
     elegida
 }

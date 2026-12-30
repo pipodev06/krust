@@ -1,6 +1,7 @@
 //! Grilla de celdas: lo que la terminal muestra en pantalla.
 
 mod bloques;
+mod grabacion;
 mod historial;
 mod pantalla;
 
@@ -193,6 +194,8 @@ pub struct Grilla {
     pliegues: Vec<std::ops::Range<usize>>,
     /// Líneas que el historial ya descartó.
     descartadas: usize,
+    /// Lo que sale se está guardando en un archivo.
+    grabacion: Option<grabacion::Grabacion>,
 }
 
 /// Zona seleccionada. Cada punto es (columna, línea absoluta); la línea absoluta
@@ -310,6 +313,7 @@ impl Grilla {
             marcas: Vec::new(),
             pliegues: Vec::new(),
             descartadas: 0,
+            grabacion: None,
         }
     }
 
@@ -430,6 +434,7 @@ impl Grilla {
     }
 
     fn guardar_en_historial(&mut self, linea: &[Celda]) {
+        self.grabar_fila(linea);
         if self.limite_historial == 0 {
             self.descartar_linea();
             return;
@@ -560,6 +565,12 @@ impl Grilla {
         let mut logicas: Vec<Vec<Celda>> = Vec::new();
         let mut actual: Vec<Celda> = Vec::new();
         let mut cursor_logico: Option<(usize, usize)> = None;
+        // Hasta dónde se guardó en el archivo, para seguir en el mismo texto.
+        let grabada = self
+            .grabacion
+            .as_ref()
+            .map(|g| (g.desde.saturating_sub(self.descartadas), g.saltar));
+        let mut grabada_logica: Option<(usize, usize)> = None;
         for absoluta in 0..en_historial + ultima + 1 {
             let fila: Cow<[Celda]> = if absoluta < en_historial {
                 self.historial[absoluta].celdas().into()
@@ -569,6 +580,11 @@ impl Grilla {
             };
             if absoluta == en_historial + self.cursor.1 {
                 cursor_logico = Some((logicas.len(), actual.len() + columna_cursor));
+            }
+            if let Some((linea, saltar)) = grabada
+                && linea == absoluta
+            {
+                grabada_logica = Some((logicas.len(), actual.len() + saltar));
             }
             let envuelta = fila
                 .last()
@@ -604,6 +620,7 @@ impl Grilla {
         // 2. Se parten al ancho nuevo, marcando las filas que continúan.
         let mut nuevas: Vec<Vec<Celda>> = Vec::new();
         let mut cursor_nuevo = (0, 0);
+        let mut grabada_nueva = None;
         for (i, linea) in logicas.iter().enumerate() {
             let trozos = partir(linea, columnas);
             let ultimo = trozos.len() - 1;
@@ -614,6 +631,13 @@ impl Grilla {
                     && (desplazado < fin || (k == ultimo && desplazado <= fin))
                 {
                     cursor_nuevo = (desplazado - inicio, nuevas.len());
+                }
+                if let Some((l, desplazado)) = grabada_logica
+                    && l == i
+                    && desplazado >= inicio
+                    && (desplazado < fin || k == ultimo)
+                {
+                    grabada_nueva = Some((nuevas.len(), desplazado - inicio));
                 }
                 let mut fila = linea[inicio..fin].to_vec();
                 if k < ultimo {
@@ -627,6 +651,12 @@ impl Grilla {
         // 3. Lo que no cabe en la pantalla pasa al historial; el cursor debe quedar a la vista.
         let inicio_pantalla = nuevas.len().saturating_sub(filas).min(cursor_nuevo.1);
         let pantalla = nuevas.split_off(inicio_pantalla);
+        if let Some(g) = &mut self.grabacion {
+            // Más allá de lo escrito, lo próximo que salga.
+            let (linea, saltar) = grabada_nueva.unwrap_or((nuevas.len() + pantalla.len(), 0));
+            g.desde = self.descartadas + linea;
+            g.saltar = saltar;
+        }
         self.historial.clear();
         self.olvidar_bloques();
         for linea in &nuevas {
@@ -930,12 +960,16 @@ impl Grilla {
         };
         let blanco = self.celda_borrada();
         self.celdas[rango].fill(blanco);
+        if fila + 1 == self.filas {
+            self.grabar_si_quedo_vacia();
+        }
     }
 
     /// Borra parte de la pantalla: 0 desde el cursor, 1 hasta el cursor, 2 toda y
     /// 3 el historial (sin tocar la pantalla).
     pub fn borrar_pantalla(&mut self, modo: usize) {
         if modo == 3 {
+            self.grabar_sin_historial(self.historial.len());
             self.historial.clear();
             self.olvidar_bloques();
             self.desplazamiento = 0;
@@ -953,6 +987,9 @@ impl Grilla {
             0 => self.olvidar_bloques_desde(fila + 1),
             1 => {}
             _ => self.olvidar_bloques_desde(0),
+        }
+        if rango.len() == self.celdas.len() {
+            self.grabar_antes_de_borrar();
         }
         let blanco = self.celda_borrada();
         self.celdas[rango].fill(blanco);
@@ -1026,6 +1063,7 @@ impl Grilla {
     /// Vuelve al estado inicial (`ESC c`).
     pub fn reiniciar(&mut self) {
         self.restablecer_modos();
+        self.grabar_antes_de_borrar();
         self.celdas.fill(Celda::VACIA);
         self.cursor = (0, 0);
     }
