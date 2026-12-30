@@ -31,7 +31,7 @@ Descárgalo de la [última versión](https://github.com/pipodev06/krust/releases
 |---|---|
 | **Pestañas y paneles divididos** · **escribir en todos los paneles** a la vez · mover una pestaña a otra ventana · **proyectos** que abren sus carpetas y comandos · recuperar la sesión al abrir · perfiles de shell (PowerShell, cmd, Git Bash, WSL) | **Qué hace cada sesión** (trabajando, lista, aviso) · aviso cuando un agente de IA termina o pide permiso, o al acabar un comando largo · **historial de avisos** · **monitor** de CPU, memoria y **puertos** del equipo · explorador de archivos · **visor** de Markdown, código e imágenes, que también edita |
 | **Git y SSH** | **Herramientas** |
-| **Vista Git** de solo lectura: rama, cambios, árbol de commits y diferencias · **servidores SSH** propios o de `~/.ssh/config`, en grupos y con aviso si responden · **túneles** y servidor de salto · **gestor de llaves SSH**: crear, instalar, exportar y quitar · pegar una imagen o soltar un archivo en una terminal SSH lo **envía al servidor** y escribe su ruta · telnet y puerto serie | **Buscador general** · búsqueda en el historial · resultado y duración de cada comando, con su salida plegable · enlaces con Ctrl+clic · **editor del prompt** (Starship) · temas (Dracula, Nord, Gruvbox, Tokyo Night, Solarized) |
+| **Vista Git** de solo lectura: rama, cambios, árbol de commits y diferencias · **servidores SSH** propios o de `~/.ssh/config`, en grupos y con aviso si responden · **túneles** y servidor de salto · **gestor de llaves SSH**: crear, instalar, exportar y quitar · pegar una imagen o soltar un archivo en una terminal SSH lo **envía al servidor** y escribe su ruta · telnet, con usuario y contraseña si hacen falta, y puerto serie | **Buscador general** · búsqueda en el historial · resultado y duración de cada comando, con su salida plegable · enlaces con Ctrl+clic · **editor del prompt** (Starship) · temas (Dracula, Nord, Gruvbox, Tokyo Night, Solarized) |
 
 <details>
 <summary>Ajustes</summary>
@@ -127,6 +127,7 @@ Cada opción, con su valor por defecto, está en la [guía de configuración](CO
 - **Enlaces:** Ctrl+clic abre direcciones web y solo tipos de archivo conocidos; los demás se muestran en el Explorador.
 - **Pegado revisado:** Krust pregunta antes de pegar comandos con trucos conocidos (descargar y ejecutar, codificados, borrado masivo). No reemplaza a un antivirus.
 - **Procesos vigilados:** si en una terminal se lanza un programa que parece peligroso, avisa con una notificación. No lo detiene.
+- **Contraseñas de telnet:** si eliges guardarlas, las cifra Windows con tu cuenta, en su Administrador de credenciales. Krust las envía una sola vez, cuando el equipo las pide. Telnet no cifra: en la red viajan a la vista.
 - **Administrador:** Krust abre una ventana aparte, marcada, después del aviso de Windows. Nunca mezcla en una misma ventana terminales con y sin permisos.
 - **Portapapeles (OSC 52):** un programa puede escribir en él solo desde el panel con foco, con aviso; nunca leerlo.
 

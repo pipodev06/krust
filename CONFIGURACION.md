@@ -78,6 +78,7 @@ Con el nombre de un perfil detectado, lo reemplaza.
 | `conexion` | `"telnet"` o `"serie"`. Sin ella, es un programa. Telnet no cifra lo que escribes. |
 | `destino` | Servidor de telnet o puerto serie: `"192.168.1.1"`, `"COM3"`. |
 | `puerto` | Puerto de telnet. Sin él, 23. |
+| `usuario` | Con el que se entra en telnet, si lo pide. La contraseña se pone en el panel lateral, en «Editar»: la guarda el Administrador de credenciales de Windows, no este archivo. |
 | `velocidad` | Baudios del puerto serie. Sin ella, 9600. |
 | `retroceso_ctrl_h` | Si al borrar aparece `^H` o no borra, cámbialo (`true` o `false`). |
 

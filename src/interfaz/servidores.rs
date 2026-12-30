@@ -5,12 +5,17 @@ use std::path::{Path, PathBuf};
 use eframe::egui;
 use egui_phosphor::regular as iconos;
 
-use super::ajustes::{self, campos_de_serie, campos_de_telnet, selector_de_color};
+use super::ajustes::{
+    self, campo_de_retroceso, campos_de_serie, campos_de_telnet, selector_de_color,
+};
+use super::botones::Boton;
 use super::consulta::Consulta;
 use super::dialogo;
 use super::tema;
+use crate::clave;
 use crate::configuracion::servidores::{self, PUERTO_SSH, Respuesta, Servidor, TipoDeTunel, Tunel};
 use crate::configuracion::{Conexion, Perfil};
+use crate::pty::{Acceso, probar_telnet};
 
 const ANCHO: f32 = 260.0;
 
@@ -91,6 +96,22 @@ pub struct EdicionDeConexion {
     perfil: Perfil,
     ocupados: Vec<String>,
     puertos: Option<Vec<String>>,
+    /// La que se está escribiendo.
+    clave: String,
+    /// Hay una guardada para `original`, y se conserva si no se escribe otra.
+    clave_guardada: bool,
+    prueba: Option<Consulta<Respuesta>>,
+    probado: Option<Respuesta>,
+    /// Con qué servidor, usuario y contraseña se probó: si cambian, el resultado ya no vale.
+    probado_con: (String, String),
+}
+
+/// Qué hacer con la contraseña de una conexión al guardarla.
+pub enum Clave {
+    /// La que hubiera, si la había.
+    Conservar,
+    Nueva(String),
+    Olvidar,
 }
 
 pub enum Resultado {
@@ -105,13 +126,23 @@ pub enum Resultado {
     GuardarConexion {
         original: Option<Perfil>,
         perfil: Perfil,
+        clave: Clave,
     },
     Quitar(Box<Quitar>),
 }
 
 impl Dialogo {
     pub fn conexion(original: Option<Perfil>, perfil: Perfil, ocupados: Vec<String>) -> Self {
+        let clave_guardada = original
+            .as_ref()
+            .filter(|p| p.conexion == Conexion::Telnet)
+            .is_some_and(|p| clave::leer(&p.nombre_de_clave()).is_some());
         Self::Conexion(Box::new(EdicionDeConexion {
+            clave: String::new(),
+            clave_guardada,
+            prueba: None,
+            probado: None,
+            probado_con: Default::default(),
             original,
             perfil,
             ocupados,
@@ -288,8 +319,13 @@ impl EdicionDeConexion {
         let mut leido = self.perfil.clone();
         leido.destino = leido.destino.trim().to_owned();
         leido.nombre = leido.nombre.trim().to_owned();
+        leido.usuario = leido.usuario.trim().to_owned();
         if leido.nombre.is_empty() {
             leido.nombre.clone_from(&leido.destino);
+        }
+        if let Some(respuesta) = self.prueba.as_mut().and_then(Consulta::tomar) {
+            self.prueba = None;
+            self.probado = respuesta;
         }
         let repetido = self
             .ocupados
@@ -316,6 +352,8 @@ impl EdicionDeConexion {
                 .show(ui, |ui| {
                     if telnet {
                         campos_de_telnet(ui, &mut self.perfil, true);
+                        self.campos_de_acceso(ui, &leido);
+                        campo_de_retroceso(ui, &mut self.perfil);
                     } else {
                         let clave = egui::Id::unique("conexion_serie");
                         campos_de_serie(ui, clave, &mut self.perfil, &mut self.puertos);
@@ -337,8 +375,89 @@ impl EdicionDeConexion {
             Some(true) => Resultado::GuardarConexion {
                 original: self.original.clone(),
                 perfil: leido,
+                clave: if !self.clave.is_empty() {
+                    Clave::Nueva(std::mem::take(&mut self.clave))
+                } else if self.clave_guardada || self.original.is_none() {
+                    Clave::Conservar
+                } else {
+                    Clave::Olvidar
+                },
             },
         }
+    }
+
+    /// Contraseña opcional, y un botón para saber si el equipo la pide.
+    fn campos_de_acceso(&mut self, ui: &mut egui::Ui, leido: &Perfil) {
+        tema::etiqueta_de_fila(ui, "Contraseña");
+        ui.vertical(|ui| {
+            if !clave::SE_PUEDE {
+                ui.weak("La pide el equipo al conectar. Aquí Krust no la guarda.");
+                return;
+            }
+            ui.horizontal(|ui| {
+                let quitar = if self.clave_guardada { 90.0 } else { 0.0 };
+                ui.add(
+                    tema::campo(&mut self.clave)
+                        .password(true)
+                        .hint_text(if self.clave_guardada {
+                            "Guardada: escribe otra para cambiarla"
+                        } else {
+                            "Opcional"
+                        })
+                        .desired_width(ajustes::ANCHO - quitar),
+                );
+                if self.clave_guardada && ui.button("Olvidar").clicked() {
+                    self.clave_guardada = false;
+                }
+            });
+            ui.weak("La guarda Windows, cifrada con tu cuenta. No sale de este equipo salvo para entrar.");
+        });
+        ui.end_row();
+
+        ui.label("");
+        ui.vertical(|ui| {
+            let actual = (leido.nombre_de_clave(), self.clave.clone());
+            if actual != self.probado_con {
+                self.prueba = None;
+                self.probado = None;
+            }
+            let libre = self.prueba.is_none() && !leido.destino.is_empty();
+            let boton = Boton::nuevo(iconos::PLUGS_CONNECTED, "Probar conexión")
+                .ayuda("Dice si el equipo pide usuario o contraseña")
+                .puede(libre);
+            if boton.mostrar(ui).clicked() {
+                let clave = if !self.clave.is_empty() {
+                    Some(self.clave.clone())
+                } else if self.clave_guardada {
+                    let original = self.original.as_ref();
+                    original.and_then(|p| clave::leer(&p.nombre_de_clave()))
+                } else {
+                    None
+                };
+                let acceso = Acceso::nuevo(&leido.usuario, clave);
+                let (destino, puerto) = (leido.destino.clone(), leido.puerto_telnet());
+                self.probado = None;
+                self.probado_con = actual;
+                self.prueba = Some(Consulta::nueva(ui.ctx(), move || {
+                    Some(probar_telnet(&destino, puerto, acceso))
+                }));
+            }
+            let paleta = tema::paleta_actual(ui.ctx());
+            if self.prueba.is_some() {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().size(16.0));
+                    ui.label("Probando…");
+                });
+            } else if let Some((entra, texto)) = &self.probado {
+                let (icono, color) = match entra {
+                    Some(true) => (iconos::CHECK_CIRCLE, paleta.exito),
+                    Some(false) => (iconos::WARNING, paleta.advertencia),
+                    None => (iconos::X_CIRCLE, paleta.peligro),
+                };
+                ui.colored_label(color, format!("{icono}  {texto}"));
+            }
+        });
+        ui.end_row();
     }
 }
 

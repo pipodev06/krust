@@ -4,6 +4,7 @@
 //! La lectura corre en un hilo aparte y entrega los bytes por un canal; la
 //! grilla nunca se comparte entre hilos: la modifica solo el hilo de la interfaz.
 
+mod acceso;
 mod conexion;
 mod telnet;
 
@@ -18,8 +19,9 @@ use std::time::{Duration, Instant};
 
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
+pub use acceso::Acceso;
 use conexion::EnlaceTelnet;
-pub use conexion::puertos_serie;
+pub use conexion::{probar_telnet, puertos_serie};
 
 /// Tamaño de lectura desde el que se considera una ráfaga de salida (un `cat` grande).
 const RAFAGA: usize = 1_024;

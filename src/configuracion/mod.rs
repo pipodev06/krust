@@ -60,6 +60,9 @@ pub struct Perfil {
     /// Puerto de telnet; 0 es el 23.
     #[serde(skip_serializing_if = "es_cero")]
     pub puerto: u16,
+    /// Con el que se entra en telnet. Su contraseña la guarda Windows (`clave.rs`).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub usuario: String,
     /// Baudios del puerto serie; 0 son 9600.
     #[serde(skip_serializing_if = "es_cero")]
     pub velocidad: u32,
@@ -106,6 +109,17 @@ impl Perfil {
         } else {
             self.puerto
         }
+    }
+
+    /// Con qué nombre se guarda su contraseña de telnet. Lleva el servidor: si se
+    /// cambia en el archivo, la que había no se envía a otro equipo.
+    pub fn nombre_de_clave(&self) -> String {
+        format!(
+            "Krust/telnet/{}@{}:{}",
+            self.usuario.trim(),
+            self.destino.trim().to_lowercase(),
+            self.puerto_telnet()
+        )
     }
 
     pub fn baudios(&self) -> u32 {

@@ -6,9 +6,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use super::telnet::Telnet;
+use super::acceso::{Acceso, Contestacion, Pide, UltimaLinea};
+use super::telnet::{self, Telnet};
 use super::{COLA, COLA_DE_ESCRITURA, Entrega, Extremo, Prisa, SesionPty};
 
 const ESPERA_DE_CONEXION: Duration = Duration::from_secs(10);
@@ -23,6 +24,7 @@ pub struct EnlaceTelnet {
     /// Vacío hasta que se conecta.
     socket: Mutex<Option<TcpStream>>,
     cerrado: AtomicBool,
+    acceso: Mutex<Acceso>,
     /// Para mostrar lo que se escribe cuando el servidor no hace eco.
     eco: Mutex<Entrega>,
 }
@@ -34,6 +36,9 @@ fn tomar<T>(candado: &Mutex<T>) -> MutexGuard<'_, T> {
 impl EnlaceTelnet {
     /// Convierte lo escrito en lo que espera el servidor.
     pub fn enviar(&self, bytes: &[u8]) -> Vec<u8> {
+        if !telnet::es_respuesta(bytes) {
+            tomar(&self.acceso).olvidar();
+        }
         let resultado = tomar(&self.protocolo).enviar(bytes);
         if !resultado.texto.is_empty() {
             // Con la cola llena no se espera: esto corre en el hilo de la ventana, que la vacía.
@@ -78,6 +83,7 @@ impl SesionPty {
     pub fn telnet(
         servidor: &str,
         puerto: u16,
+        acceso: Acceso,
         columnas: u16,
         filas: u16,
         al_recibir: impl Fn(Prisa) + Send + Sync + 'static,
@@ -93,6 +99,7 @@ impl SesionPty {
             protocolo: Mutex::new(Telnet::nuevo(columnas, filas)),
             socket: Mutex::new(None),
             cerrado: AtomicBool::new(false),
+            acceso: Mutex::new(acceso),
             eco: Mutex::new(entrega.clone()),
         });
         let suyo = Arc::clone(&enlace);
@@ -194,9 +201,114 @@ fn atender_telnet(
         {
             break;
         }
+        let contestacion = tomar(&enlace.acceso).contestar(&recibido.texto);
+        if let Some(contestacion) = contestacion {
+            let envio = preparar(&mut tomar(&enlace.protocolo), contestacion);
+            if !enlace.escribir(&escritura, &envio.red)
+                || (!envio.texto.is_empty() && !entrega.datos(&envio.texto))
+            {
+                break;
+            }
+        }
     }
     let _ = lector.shutdown(Shutdown::Both);
     Ok(())
+}
+
+/// El usuario se ve como si se escribiera; la contraseña, nunca.
+fn preparar(protocolo: &mut Telnet, contestacion: Contestacion) -> telnet::Resultado {
+    match contestacion {
+        Contestacion::Usuario(usuario) => protocolo.enviar(format!("{usuario}\r").as_bytes()),
+        Contestacion::Clave(clave) => telnet::Resultado {
+            texto: Vec::new(),
+            red: telnet::linea_directa(&clave),
+        },
+    }
+}
+
+/// Se conecta y mira qué pide el servidor. Con `acceso`, también si lo acepta. Devuelve si se entra
+/// (`None` si no se llegó a saber) y cómo decirlo.
+pub fn probar_telnet(servidor: &str, puerto: u16, mut acceso: Acceso) -> (Option<bool>, String) {
+    /// Silencio con el que se da por terminado lo que el servidor tenía que decir. Tras la
+    /// contraseña se espera más: muchos demoran a propósito el rechazo.
+    const SILENCIO: Duration = Duration::from_millis(1_500);
+    const SILENCIO_TRAS_LA_CLAVE: Duration = Duration::from_secs(4);
+    const TODO: Duration = Duration::from_secs(20);
+
+    let mut socket = match conectar(servidor.trim(), puerto) {
+        Ok(socket) => socket,
+        Err(error) => return (None, format!("No se pudo conectar: {error}")),
+    };
+    let _ = socket.set_read_timeout(Some(Duration::from_millis(200)));
+    let mut protocolo = Telnet::nuevo(80, 24);
+    let mut linea = UltimaLinea::default();
+    let mut bufer = [0; 4_096];
+    let (mut dijo_algo, mut con_clave, mut cortado) = (false, false, false);
+    let mut tras_la_clave = Vec::new();
+    let empezo = Instant::now();
+    let mut ultimo = Instant::now();
+    while empezo.elapsed() < TODO {
+        let silencio = match (dijo_algo, con_clave) {
+            (false, _) => TODO / 2,
+            (true, false) => SILENCIO,
+            (true, true) => SILENCIO_TRAS_LA_CLAVE,
+        };
+        if ultimo.elapsed() > silencio {
+            break;
+        }
+        let n = match socket.read(&mut bufer) {
+            Ok(0) => {
+                cortado = true;
+                break;
+            }
+            Ok(n) => n,
+            Err(e) if es_pasajero(&e) => continue,
+            Err(_) => {
+                cortado = true;
+                break;
+            }
+        };
+        ultimo = Instant::now();
+        let recibido = protocolo.recibir(&bufer[..n]);
+        dijo_algo |= !recibido.texto.is_empty();
+        linea.agregar(&recibido.texto);
+        if con_clave && tras_la_clave.len() < bufer.len() {
+            tras_la_clave.extend(&recibido.texto);
+        }
+        let mut red = recibido.red;
+        if let Some(contestacion) = acceso.contestar(&recibido.texto) {
+            con_clave |= matches!(contestacion, Contestacion::Clave(_));
+            red.extend(preparar(&mut protocolo, contestacion).red);
+        }
+        if !red.is_empty() && socket.write_all(&red).is_err() {
+            cortado = true;
+            break;
+        }
+    }
+    let _ = socket.shutdown(Shutdown::Both);
+
+    let pide = linea.pide();
+    if con_clave {
+        let dicho = String::from_utf8_lossy(&tras_la_clave).to_lowercase();
+        let rechazo = ["incorrect", "denied", "fail", "invalid", "bad password"];
+        return if pide.is_some() || rechazo.iter().any(|r| dicho.contains(r)) {
+            (Some(false), "No aceptó ese usuario o contraseña.".into())
+        } else if cortado || linea.texto().is_empty() {
+            (
+                None,
+                "Recibió la contraseña, pero no se sabe si la aceptó.".into(),
+            )
+        } else {
+            (Some(true), "Entra con ese usuario y contraseña.".into())
+        };
+    }
+    match pide {
+        Some(Pide::Usuario) => (Some(false), "Pide usuario.".into()),
+        Some(Pide::Clave) => (Some(false), "Pide contraseña.".into()),
+        None if cortado => (None, "Se conectó, pero el servidor cortó.".into()),
+        None if !dijo_algo => (None, "Se conectó, pero el servidor no dijo nada.".into()),
+        None => (Some(true), "Entra sin pedir usuario ni contraseña.".into()),
+    }
 }
 
 /// Alterna entre escribir lo pendiente y leer, hasta que el puerto falle o se cierre el panel.
@@ -298,7 +410,9 @@ mod pruebas {
             }
             recibido
         });
-        let mut sesion = SesionPty::telnet("127.0.0.1", puerto, 90, 30, |_| {}).unwrap();
+        let mut sesion =
+            SesionPty::telnet("127.0.0.1", puerto, Acceso::nuevo("", None), 90, 30, |_| {})
+                .unwrap();
         let inicio = leer_hasta(&sesion, "clave: ");
         assert!(inicio.contains("no cifra"));
         sesion.escribir(b"hola\r");
@@ -306,6 +420,71 @@ mod pruebas {
         let recibido = hilo.join().unwrap();
         let tamano = [255, 250, 31, 0, 90, 0, 30, 255, 240];
         assert!(recibido.windows(tamano.len()).any(|v| v == tamano));
+    }
+
+    /// Un servidor que pide usuario y contraseña, y no hace eco. Atiende dos conexiones.
+    fn servidor_con_clave() -> u16 {
+        let servidor = TcpListener::bind("127.0.0.1:0").unwrap();
+        let puerto = servidor.local_addr().unwrap().port();
+        thread::spawn(move || {
+            for cliente in servidor.incoming().take(2) {
+                let mut cliente = cliente.unwrap();
+                let espera = Some(Duration::from_secs(5));
+                cliente.set_read_timeout(espera).unwrap();
+                let mut leer = |pregunta: &str| {
+                    let _ = cliente.write_all(pregunta.as_bytes());
+                    let (mut linea, mut b) = (Vec::new(), [0]);
+                    while !linea.ends_with(b"\r\n") {
+                        // La prueba puede cortar sin contestar.
+                        if cliente.read_exact(&mut b).is_err() {
+                            break;
+                        }
+                        linea.push(b[0]);
+                    }
+                    String::from_utf8(linea).unwrap().trim().to_owned()
+                };
+                let datos = (leer("srv login: "), leer("Password: "));
+                let entra = datos == ("ana".into(), "secreta".into());
+                let respuesta = if entra {
+                    "\r\nsrv> "
+                } else {
+                    "\r\nLogin incorrect\r\n"
+                };
+                let _ = cliente.write_all(respuesta.as_bytes());
+                let _ = cliente.read(&mut [0; 16]);
+            }
+        });
+        puerto
+    }
+
+    #[test]
+    fn entra_solo_y_la_clave_no_se_ve() {
+        let acceso = Acceso::nuevo("ana", Some("secreta".into()));
+        let puerto = servidor_con_clave();
+        let sesion = SesionPty::telnet("127.0.0.1", puerto, acceso, 90, 30, |_| {}).unwrap();
+        let texto = leer_hasta(&sesion, "srv> ");
+        assert!(texto.contains("login: ana"), "{texto}");
+        assert!(!texto.contains("secreta"), "{texto}");
+    }
+
+    #[test]
+    fn la_prueba_dice_si_pide_clave_y_si_la_acepta() {
+        let probar = |puerto, usuario, clave: Option<&str>| {
+            let acceso = Acceso::nuevo(usuario, clave.map(str::to_owned));
+            probar_telnet("127.0.0.1", puerto, acceso)
+        };
+        let puerto = servidor_con_clave();
+        assert_eq!(probar(puerto, "ana", None).1, "Pide contraseña.");
+        assert_eq!(probar(puerto, "ana", Some("mala")).0, Some(false));
+
+        let abierto = TcpListener::bind("127.0.0.1:0").unwrap();
+        let puerto = abierto.local_addr().unwrap().port();
+        thread::spawn(move || {
+            let (mut cliente, _) = abierto.accept().unwrap();
+            cliente.write_all(b"Bienvenido\r\nrouter> ").unwrap();
+            let _ = cliente.read(&mut [0; 16]);
+        });
+        assert_eq!(probar(puerto, "", None).0, Some(true));
     }
 
     #[test]

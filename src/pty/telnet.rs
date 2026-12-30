@@ -221,8 +221,17 @@ impl Telnet {
     }
 }
 
+/// Una línea completa, tal cual y sin eco: así viaja una contraseña que Krust ya tiene.
+pub fn linea_directa(texto: &str) -> Vec<u8> {
+    let mut red = Vec::new();
+    for b in texto.bytes().chain(*b"\r") {
+        agregar(b, &mut red);
+    }
+    red
+}
+
 /// Lo que la terminal contesta sola, y no una tecla: posición, identidad, foco o un color.
-fn es_respuesta(bytes: &[u8]) -> bool {
+pub fn es_respuesta(bytes: &[u8]) -> bool {
     match bytes {
         [0x1b, b']' | b'P', _, ..] => true,
         [0x1b, b'[', .., fin] => b"RcnytuIOMm".contains(fin),

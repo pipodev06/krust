@@ -51,6 +51,7 @@ use eframe::egui;
 
 use crate::administrador;
 use crate::argumentos::Argumentos;
+use crate::clave;
 use crate::configuracion::llaves;
 use crate::configuracion::servidores::Servidor;
 use crate::configuracion::{
@@ -2099,8 +2100,14 @@ impl AplicacionKrust {
                     self.instalar_llave(ctx, &servidor);
                 }
             }
-            servidores::Resultado::GuardarConexion { original, perfil } => {
-                self.cambiar_servidores(ctx, |c| {
+            servidores::Resultado::GuardarConexion {
+                original,
+                perfil,
+                clave,
+            } => {
+                let nueva = perfil.clone();
+                let anterior = original.clone();
+                let guardado = self.cambiar_servidores(ctx, |c| {
                     let lugar = original
                         .as_ref()
                         .and_then(|o| c.perfiles.iter().position(|p| p == o));
@@ -2115,6 +2122,9 @@ impl AplicacionKrust {
                         None => c.perfiles.push(perfil),
                     }
                 });
+                if guardado && nueva.conexion == Conexion::Telnet {
+                    self.guardar_clave(anterior.as_ref(), &nueva, clave);
+                }
             }
             servidores::Resultado::Quitar(que) => {
                 let perfil = &que.perfil;
@@ -2126,6 +2136,9 @@ impl AplicacionKrust {
                         c.perfiles.remove(lugar);
                     }
                 });
+                if guardado {
+                    self.olvidar_clave(perfil);
+                }
                 if guardado && que.cerrar_sesiones {
                     panel::pedir_cierre_de(perfil);
                     let ventanas: Vec<_> = ctx.input(|i| i.raw.viewports.keys().copied().collect());
@@ -2140,6 +2153,45 @@ impl AplicacionKrust {
             }
         }
         self.dialogos_servidor.remove(&pestana);
+    }
+
+    fn guardar_clave(
+        &mut self,
+        anterior: Option<&Perfil>,
+        perfil: &Perfil,
+        que: servidores::Clave,
+    ) {
+        use servidores::Clave;
+        let nombre = perfil.nombre_de_clave();
+        let cambia = anterior.filter(|p| p.nombre_de_clave() != nombre);
+        let clave = match que {
+            Clave::Nueva(clave) => Some(clave),
+            // Se corrigió el usuario o el servidor: su contraseña va con él.
+            Clave::Conservar => cambia.and_then(|p| clave::leer(&p.nombre_de_clave())),
+            Clave::Olvidar => {
+                clave::quitar(&nombre);
+                None
+            }
+        };
+        if let Some(clave) = clave
+            && let Err(error) = clave::guardar(&nombre, &perfil.usuario, &clave)
+        {
+            self.aviso = Some(error);
+            return;
+        }
+        if let Some(anterior) = cambia {
+            self.olvidar_clave(anterior);
+        }
+    }
+
+    /// Borra la contraseña de una conexión que ya no está, salvo que otra igual la use.
+    fn olvidar_clave(&self, perfil: &Perfil) {
+        let nombre = perfil.nombre_de_clave();
+        let mut perfiles = self.configuracion.perfiles.iter();
+        let es_telnet = |p: &Perfil| p.conexion == Conexion::Telnet;
+        if es_telnet(perfil) && !perfiles.any(|p| es_telnet(p) && p.nombre_de_clave() == nombre) {
+            clave::quitar(&nombre);
+        }
     }
 
     /// Cambia los servidores y guarda. `false` si no se pudo.

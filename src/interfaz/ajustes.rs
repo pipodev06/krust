@@ -542,10 +542,25 @@ pub fn campos_de_telnet(ui: &mut egui::Ui, perfil: &mut Perfil, en_dialogo: bool
         perfil.puerto = puerto;
     }
     ui.end_row();
-    campo_de_retroceso(ui, perfil);
+
+    tema::etiqueta_de_fila(ui, "Usuario");
+    ui.vertical(|ui| {
+        ui.add(
+            tema::campo(&mut perfil.usuario)
+                .hint_text("Opcional")
+                .desired_width(ANCHO),
+        );
+        if !en_dialogo && crate::clave::SE_PUEDE {
+            ui.weak("La contraseña se pone en el panel lateral, en «Editar».");
+        }
+    });
+    ui.end_row();
+    if !en_dialogo {
+        campo_de_retroceso(ui, perfil);
+    }
 }
 
-fn campo_de_retroceso(ui: &mut egui::Ui, perfil: &mut Perfil) {
+pub fn campo_de_retroceso(ui: &mut egui::Ui, perfil: &mut Perfil) {
     ui.label("Retroceso");
     let mut ctrl_h = perfil.envia_ctrl_h();
     let casilla = ui

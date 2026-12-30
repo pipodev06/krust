@@ -16,7 +16,7 @@ use super::pegado;
 use super::vista_terminal::EstadoVista;
 use crate::configuracion::envio::Destino;
 use crate::configuracion::{Conexion, Configuracion, Perfil};
-use crate::pty::{EventoPty, Integracion, Prisa, SesionPty};
+use crate::pty::{Acceso, EventoPty, Integracion, Prisa, SesionPty};
 use crate::riesgos;
 use crate::terminal::grilla::Grilla;
 use crate::terminal::parser::{Emulador, Rgb};
@@ -89,6 +89,10 @@ fn abrir_sesion(
         Conexion::Telnet => SesionPty::telnet(
             &perfil.destino,
             perfil.puerto_telnet(),
+            Acceso::nuevo(
+                &perfil.usuario,
+                crate::clave::leer(&perfil.nombre_de_clave()),
+            ),
             columnas,
             filas,
             al_recibir,

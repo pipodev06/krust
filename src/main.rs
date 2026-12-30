@@ -5,6 +5,7 @@ mod actualizaciones;
 mod administrador;
 mod argumentos;
 mod bloqueo;
+mod clave;
 mod configuracion;
 mod interfaz;
 mod monitor;
